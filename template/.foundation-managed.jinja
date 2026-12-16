@@ -4,7 +4,10 @@
 .githooks/pyfind
 {% if with_engine -%}
 .githooks/pre-commit
+.githooks/commit-msg
 .github/workflows/ci.yml
+.github/workflows/monthly.yml
+ruff.toml
 foundation.mk
 docs/keys-runbook.md
 docs/guard.md
@@ -20,5 +23,6 @@ tools/foundation/__main__.py
 tools/foundation/guard.py
 tools/foundation/policy.py
 tools/foundation/runs.py
+tools/foundation/scan.py
 tools/foundation/seal.py
 {% endif -%}

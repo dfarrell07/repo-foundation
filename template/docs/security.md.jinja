@@ -32,3 +32,19 @@ Unlocked plaintext lives only in `{{ units_dir }}/*/unlocked/` (git-ignored, nev
 
 Never rely on obscurity, a private fork, a deleted file or a rewritten history for privacy. If plaintext secret material was
 committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) are in `docs/keys-runbook.md`; agents never run them.
+
+## Checks
+
+| Check | What it catches | Where it runs |
+| --- | --- | --- |
+| `make drift` (`.githooks/manifest check`) | a shared file edited in this repository | gate, pre-commit hook, CI `Gate` |
+| `make check` (`tools.<package> check`) | a tracked file that policy.toml does not allow, a sealed bundle that is stale or sealed to the wrong keys | gate, pre-commit hook (on the staged files), CI `Gate` |
+| `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI `Gate` (shellcheck is skipped locally when not installed) |
+| `make test` | the unit tests, including the sealed-bundle and guard tests | gate, CI `Gate` |
+| commit-msg hook (`tools/foundation/scan.py`) | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
+| `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks detect` over the history | CI `Lint extra` (locally on request; a missing tool is skipped) |
+| `All Checks Pass` | any of the CI jobs above not succeeding | CI; the one required branch-protection check |
+| monthly workflow | `pip-audit` on the pinned requirements, the gate on macOS | CI, monthly and on demand |
+
+Dependabot proposes weekly bumps of the pinned actions and Python packages. A bump to a shared workflow shows as drift: make it
+in repo-foundation and run `copier update`.

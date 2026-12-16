@@ -20,6 +20,13 @@ _exclude:
   - "{% if not with_engine %}foundation.mk{% endif %}"
   - "{% if not with_engine %}.github{% endif %}"
   - "{% if not with_engine %}.githooks/pre-commit{% endif %}"
+  - "{% if not with_engine %}.githooks/commit-msg{% endif %}"
+  - "{% if not with_engine %}ruff.toml{% endif %}"
+  - "{% if not with_engine %}SECURITY.md{% endif %}"
+  - "{% if not with_engine %}requirements-lint.in{% endif %}"
+  - "{% if not with_engine %}requirements-lint.txt{% endif %}"
+  - "{% if not with_engine %}requirements-audit.in{% endif %}"
+  - "{% if not with_engine %}requirements-audit.txt{% endif %}"
 
 # Files the project owns: written once, never overwritten by `copier update`.
 _skip_if_exists:
@@ -30,6 +37,13 @@ _skip_if_exists:
   - Makefile
   - .gitignore
   - requirements-dev.txt
+  - requirements-lint.in
+  - requirements-lint.txt
+  - requirements-audit.in
+  - requirements-audit.txt
+  - SECURITY.md
+  - .gitattributes
+  - .github/dependabot.yml
   - docs/decisions.md
   - .claude/settings.json
   - "tools/{{ package }}"
