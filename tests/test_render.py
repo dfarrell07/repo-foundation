@@ -90,6 +90,68 @@ class Render(unittest.TestCase):
         done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
         self.assertIn('add "*.sealed-to"', done.stderr)
 
+    def test_pre_commit_hook_runs_the_projects_own_package(self):
+        dest = self.copy("acme-app", project_name="acme-app", package="acme_app")
+        hook = (dest / ".githooks" / "pre-commit").read_text()
+        self.assertIn("-m tools.acme_app check", hook)
+        self.assertNotIn("tools.house", hook)
+        self.assertNotIn("tools.foundation check", hook)
+
+    def test_policy_allows_gitattributes_and_requirements_in(self):
+        dest = self.copy("demo", project_name="demo")
+        text = (dest / "policy.toml").read_text()
+        self.assertIn('".gitattributes"', text)
+        self.assertIn('"requirements*.in"', text)
+        self.assertIn("owners = []", text)
+        sh(["make", "gate", f"PY={sys.executable}"], dest)
+
+    def test_owners_come_from_a_question(self):
+        dest = self.copy("demo", project_name="demo", owners="alpha, beta")
+        self.assertIn('owners = ["alpha", "beta"]', (dest / "policy.toml").read_text())
+        bad = self.tmp / "badowners"
+        bad.mkdir()
+        git_init(bad)
+        done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", "owners=Bad Name",
+                   str(self.tpl), str(bad)], bad, check=False)
+        self.assertNotEqual(done.returncode, 0)
+
+    def test_runbook_names_the_unit_variable_of_foundation_mk(self):
+        dest = self.copy("demo", project_name="demo")
+        runbook = (dest / "docs" / "keys-runbook.md").read_text()
+        self.assertIn("HOUSE=", (dest / "foundation.mk").read_text())
+        self.assertIn("HOUSE=<unit id>", runbook)
+
+    def test_make_install_git_sets_fsync_and_hooks_path_idempotently(self):
+        dest = self.copy("demo", project_name="demo")
+        for _ in range(2):
+            sh(["make", "install-git"], dest)
+            self.assertEqual(sh(["git", "config", "--local", "core.fsync"], dest).stdout.strip(), "committed")
+            self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], dest).stdout.strip(), ".githooks")
+            self.assertEqual(sh(["git", "config", "--local", "--get-all", "core.fsync"], dest).stdout.split(), ["committed"])
+
+    def test_security_and_restore_drill_docs(self):
+        dest = self.copy("demo", project_name="demo", units_dir="plots")
+        sec = (dest / "docs" / "security.md").read_text()
+        for needle in ("T0", "T1", "T2", "cleanupPeriodDays", "14", "--strict-mcp-config", "--setting-sources project,local",
+                       "Time Machine", "plots/*/unlocked/", "restore drill", "encryption"):
+            self.assertIn(needle, sec)
+        drill = (dest / "docs" / "restore-drill.md").read_text()
+        self.assertIn("Agents never run", drill)
+        self.assertIn("make verify-backup", drill)
+        managed = (dest / ".foundation-managed").read_text()
+        self.assertIn("docs/security.md", managed)
+        self.assertIn("docs/restore-drill.md", managed)
+        sh(["sh", ".githooks/manifest", "check"], dest)
+        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
+        self.assertFalse((lite / "docs" / "security.md").exists())
+        self.assertFalse((lite / "docs" / "restore-drill.md").exists())
+
+    def test_readme_documents_update_hand_merge(self):
+        text = (ROOT / "README.md").read_text()
+        self.assertIn("## Updating", text)
+        for name in ("policy.toml", "Makefile", ".gitignore", "requirements-dev.txt"):
+            self.assertIn(name, text.split("## Updating")[1])
+
     def test_without_engine_make_help_works(self):
         dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
         done = sh(["make", "help"], dest)

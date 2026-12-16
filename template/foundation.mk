@@ -1,4 +1,8 @@
-.PHONY: seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+.PHONY: install-git seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+
+install-git: ## set core.fsync committed and core.hooksPath .githooks (safe to repeat; `make install` runs it)
+	git config core.fsync committed
+	git config core.hooksPath .githooks
 
 # Sealed bundles (docs/keys-runbook.md). HOUSE=<unit id> B=human|agent. Key steps need a person at a terminal.
 F = $(PY) -m tools.foundation $(if $(HOUSE),--house "$(HOUSE)")

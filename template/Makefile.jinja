@@ -8,8 +8,9 @@ help: ## list the targets
 install: ## create .venv from requirements-dev.txt and install the git hooks
 	python3 -m venv .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
-	git config core.hooksPath .githooks
-
+{% if with_engine %}	$(MAKE) install-git
+{% else %}	git config core.hooksPath .githooks
+{% endif %}
 {% if with_engine %}check: ## policy and project checks (what the pre-commit hook and CI run)
 	$(PY) -m tools.{{ package }} check
 

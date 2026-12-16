@@ -9,10 +9,10 @@ units_dir = "{{ units_dir }}"
 # "**/" matches zero or more directories. A path passes when it matches allow and not deny.
 [files]
 allow = ["*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
-         ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", "foundation.mk", "requirements*.txt"]
+         ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", "foundation.mk", "requirements*.txt", "requirements*.in", ".gitattributes"]
 deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*"]
 max_mib = 5
 
 [keys]
-# Owners who each need a primary key in the human bundle.
-owners = []
+# Owners who each need a primary key in the human bundle (lowercase letters; set from the `owners` question, empty until named).
+owners = [{% for o in owners.split(',') | map('trim') | reject('equalto', '') %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]

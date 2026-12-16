@@ -1,0 +1,34 @@
+# Security
+
+This repository may be public. Privacy comes only from encryption: anything not sealed to a key is readable by everyone who can
+reach the repository, today and in its history. Keep that in mind before any commit.
+
+## Tiers
+
+- T0, public: code, tooling and docs that are safe for anyone to read. Tracked in plain text.
+- T1, sealed for agents: the agent bundle (`{{ units_dir }}/<unit id>/sealed/agent.age`). Anything an agent may read; losing
+  it costs little. Agents may unlock it.
+- T2, sealed for people: the human bundle (`human.age`), sealed to the owners' YubiKeys and the offline recovery key.
+  Unlock needs a person, a terminal and a touch, and refuses while an agent program runs.
+
+Unlocked plaintext lives only in `{{ units_dir }}/*/unlocked/` (git-ignored, never committed). Lock when done.
+
+## Agent sessions leave plaintext behind
+
+- Session logs under `~/.claude` hold the plaintext of everything an agent read or ran. Set `cleanupPeriodDays` to 14 or less
+  in the user settings, and keep unlocked data out of agent sessions: unlock the human bundle only with no agent running,
+  and lock it before starting one.
+- `--strict-mcp-config` drops the claude.ai connectors, and `--setting-sources project,local` drops user-level deny rules.
+  Both change what a session can reach, so decide explicitly for this project which flags its launcher uses; do not inherit
+  them by accident.
+
+## Backups
+
+- Keep `{{ units_dir }}/*/unlocked/` out of Time Machine and every other backup or sync (`make unlock` and `make seal` add the
+  Time Machine exclusion on macOS; check it with `tmutil isexcluded`). Back up the ciphertext (`make backup`), not the plaintext.
+- Run the restore drill (`docs/restore-drill.md`) on a schedule. A backup that was never restored is not a backup.
+
+## Public-repository rule
+
+Never rely on obscurity, a private fork, a deleted file or a rewritten history for privacy. If plaintext secret material was
+committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) are in `docs/keys-runbook.md`; agents never run them.
