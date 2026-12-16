@@ -127,7 +127,8 @@ def mapped_notes(root):
     return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
 
 
-SOURCE = re.compile(r"gh:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_NAME = r"(?!\.\.?(?:/|\Z))[A-Za-z0-9._-]+"  # not "." or ".."
+SOURCE = re.compile(rf"(?:gh:|https://github\.com/){_NAME}/{_NAME}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
@@ -295,6 +296,7 @@ def update(root, ref=None, python=None):
     check_source(answers.get("_src_path") or "", answers.get("_commit"))
     if ref:
         check_source(answers["_src_path"], ref)
+    check_source_unchanged(root, answers["_src_path"], ref or answers["_commit"])
     refuse_downgrade(root, ref)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():

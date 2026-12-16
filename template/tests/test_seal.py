@@ -1671,6 +1671,55 @@ class Drift(unittest.TestCase):
                 drift.update(self.root)
             self.assertFalse([c for c in ran if "copier" in c], ran)
 
+    def run_update(self, ref=None):
+        """update() with copier faked (every other command runs): the copier commands it would have run, and what it raised."""
+        ran, real = [], subprocess.run
+
+        def fake(cmd, **kwargs):
+            if "copier" not in cmd:
+                return real(cmd, **kwargs)
+            ran.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with mock.patch.dict(os.environ, {"CI": ""}), mock.patch.object(drift.subprocess, "run", fake):
+            try:
+                drift.update(self.root, ref)
+            except seal.SealError as err:
+                return ran, str(err)
+        return ran, ""
+
+    def committed_answers(self, src, commit="v0.5.0"):
+        (self.root / ".copier-answers.yml").write_text(f"_src_path: {src}\n_commit: {commit}\n")
+        for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                     "commit.gpgsign=false", "commit", "-qm", "x", "--no-verify"]):
+            subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, check=True)
+
+    def test_update_refuses_a_source_other_than_origin_mains_before_copier_runs(self):
+        self.committed_answers("gh:owner/name")
+        subprocess.run(["git", "-C", str(self.root), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.committed_answers("gh:someone/else")
+        ran, raised = self.run_update()
+        self.assertEqual(ran, [])
+        self.assertIn("differs from origin/main", raised)
+
+    def test_update_refuses_a_bad_ref_and_runs_copier_for_a_described_pin(self):
+        self.committed_answers("gh:owner/name", "v0.5.1-4-gabc1234")
+        for bad in ("-x", "a b"):
+            with self.subTest(ref=bad):
+                ran, raised = self.run_update(bad)
+                self.assertEqual(ran, [])
+                self.assertIn("not a plain commit", raised)
+        ran, raised = self.run_update("v0.5.2")
+        self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "v0.5.2"]], raised)
+
+    def test_dot_segments_are_not_a_github_source(self):
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": ""}):
+            for bad in ("gh:../x", "gh:x/..", "gh:./x", "https://github.com/../x", "https://github.com/x/."):
+                with self.subTest(src=bad), self.assertRaises(seal.SealError):
+                    drift.check_source(bad, "v0.5.0")
+            for fine in ("gh:o/.github", "gh:o/a..b", "https://github.com/o/repo-foundation"):
+                drift.check_source(fine, "v0.5.0")
+
     def test_a_describe_form_that_is_older_is_refused_without_the_repository(self):
         (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1-4-gabc1234\n")
         for older in ("v0.5.1-3-gdef5678", "v0.5.0", "v0.5.1"):
