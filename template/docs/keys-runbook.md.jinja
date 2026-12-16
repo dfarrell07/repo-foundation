@@ -41,7 +41,7 @@ looking for a cable does not decrypt what `human` holds. A unit without `invento
 Then `make unlock {{ unit_word | upper }}=<unit id> B=inventory`, edit, seal and lock as for `human`. Unlock uses `identity-inventory.txt` in the
 config folder if there is one and else `identity-human.txt`, so no second copy is needed. `make add-yubikey` and `make recovery-key`
 add the new key to both bundles, and `make remove-key` and `make remove-owner` take it out of both; approve, unlock, seal and lock
-each one afterwards. `make check` warns when the two lists of keys differ.
+each one afterwards. `make check` fails when the two lists of keys differ.
 
 ## Two owners edit
 

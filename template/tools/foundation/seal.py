@@ -146,27 +146,16 @@ def check_recipients(name, entries, owners):
 
 
 def bundle_warnings(unit, name):
-    """Things that are allowed but should not last: two recovery keys in an owner-only bundle (the old paper still opens it), and
-    an inventory sealed to other keys than the human bundle (a key change reached only one of them)."""
-    if name not in OWNER_ONLY:
+    """Things that are allowed but should not last: two recovery keys in an owner-only bundle (the old paper still opens it)."""
+    rec = paths(unit, name)[1]
+    try:
+        entries = parse_recipients(rec.read_text()) if rec.exists() else []
+    except (OSError, SealError):
         return []
-
-    def entries(bundle):
-        rec = paths(unit, bundle)[1]
-        try:
-            return parse_recipients(rec.read_text()) if rec.exists() else []
-        except (OSError, SealError):
-            return []
-
-    mine, where, out = entries(name), f"{Path(unit).name}/{name}", []
-    if [kind for _, kind, _ in mine].count("recovery") > 1:
-        out.append(f"{where}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
-                   "(make remove-key, then seal again; docs/keys-runbook.md)")
-    human = entries("human") if name == "inventory" else []
-    if mine and human and set(mine) != set(human):
-        out.append(f"{where}: its keys differ from the human bundle's: a key change reached only one of them "
-                   "(docs/keys-runbook.md, section 'Inventory')")
-    return out
+    if name in OWNER_ONLY and [kind for _, kind, _ in entries].count("recovery") > 1:
+        return [f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
+                "(make remove-key, then seal again; docs/keys-runbook.md)"]
+    return []
 
 
 def stanza_count(ciphertext):
@@ -210,6 +199,14 @@ def check_bundle(unit, name, owners):
     except SealError as e:
         return [f"{where}: {e}"]
     problems = [f"{where}: {p}" for p in check_recipients(name, entries, owners)]
+    if name == "inventory" and paths(unit, "human")[1].exists():
+        try:
+            human = parse_recipients(paths(unit, "human")[1].read_text())
+        except SealError:
+            human = entries  # the human bundle's own check reports it
+        if {key for _, _, key in entries} != {key for _, _, key in human}:  # a removed key could otherwise still open it
+            problems.append(f"{where}: its keys differ from the human bundle's: a key change reached only one of them "
+                            "(docs/keys-runbook.md, section 'Inventory')")
     if age.exists():
         data = age.read_bytes()
         if not data.startswith(MAGIC):

@@ -1308,7 +1308,7 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Docs: move box-ab12", root=repo), [])  # no unit keeps an inventory: nothing changes
         (repo / "plots" / "a" / "sealed").mkdir(parents=True)
         (repo / "plots" / "a" / "sealed" / "inventory.recipients").write_text("")
-        for text in ("Docs: move box-ab12", "Docs: it-000z is gone", "fix/box-1abc-label", "Docs: (box-ab1c)."):
+        for text in ("Docs: move box-ab12", "Docs: it-000z is gone", "fix/box-1abc-label", "Docs: (box-ab1c).", "Box-AB12 moved"):
             self.assertEqual(scan(text, root=repo), ["line 1: an inventory id"], text)
         for text in ("Docs: box-abcd", "Docs: the sandbox-ab12", "Docs: box-ab123", "Docs: box-ab1", "Docs: commit-msg", "Docs: x\n# box-ab12"):
             self.assertEqual(scan(text, root=repo), [], text)
