@@ -1,5 +1,6 @@
 """Render the template into scratch repositories and run what a generated project runs."""
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -458,6 +459,53 @@ class Render(unittest.TestCase):
         self.assertIn("# new in template", (dest / "tools" / "foundation" / "seal.py").read_text())
         self.assertIn("# mine", (dest / "policy.toml").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+
+class HouseScanCompat(unittest.TestCase):
+    """The advisory value-shape scan of the first instance (house) must keep its behavior in the template's scan.py: these are
+    its own test cases (tests/test_hardening.py there), run against the template file."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("template_scan", ROOT / "template" / "tools" / "foundation" / "scan.py")
+        cls.scan = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.scan)
+
+    def kinds(self, text):
+        return self.scan.scan_text(text)
+
+    def test_secret_shapes_are_found(self):
+        self.assertTrue(self.kinds("k: AGE-SECRET-KEY-1ABCDEF"))
+        self.assertTrue(self.kinds("k: " + "Ab3/" * 12))
+        self.assertTrue(self.kinds("h: " + "0123456789abcdef" * 2))
+        self.assertTrue(self.kinds("ssn: 123-45-6789"))
+        self.assertTrue(self.kinds("tel: (555) 123-4567"))
+        self.assertTrue(self.kinds("tel: 555-123-4567"))
+        self.assertTrue(self.kinds("iban: DE89 3704 0044 0532 0130 00"))
+        self.assertTrue(self.kinds("iban: GB82WEST12345698765432"))
+
+    def test_ordinary_text_is_quiet(self):
+        for text in ("width: 3.2 m", "id: rm-living-room", "date: 2026-12-15", "note: see docs/some-long-file-name.md",
+                     "ref: 0123456789abcdef", "sha: abc", "x: " + "word-" * 12):
+            self.assertEqual(self.kinds(text), [], text)
+
+    def test_scan_files_names_the_file_and_skips_other_suffixes(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "a.yml").write_text("ssn: 123-45-6789\n")
+        (tmp / "b.bin").write_text("ssn: 123-45-6789\n")
+        out = self.scan.scan_files(tmp, ["a.yml", "b.bin", "missing.yml"])
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0].startswith("a.yml:"))
+        self.assertEqual(out[0], "a.yml: looks like a social-security-like number")
+
+    def test_fixed_clean_text_has_no_findings(self):
+        self.assertEqual(self.scan.scan_text("name: front door\ncount: 3\n"), [])
+
+    def test_message_scan_leaves_the_file_scan_alone(self):
+        self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])
+        self.assertEqual(self.scan.scan_message("Docs: x\n# unlocked/a in a comment\n"), [])
+        self.assertEqual(self.scan.scan_message("Docs: see houses/a/unlocked/b"), ["line 1: a path into a folder of unsealed data"])
 
 
 if __name__ == "__main__":
