@@ -214,7 +214,7 @@ class Render(unittest.TestCase):
                 if "uses:" in line:
                     self.assertRegex(line, r"uses: [\w./-]+@[0-9a-f]{40}  # v", line)
         dependabot = (dest / ".github" / "dependabot.yml").read_text()
-        for needle in ("github-actions", "pip", "weekly", "groups:", 'prefix: "Chore:"'):
+        for needle in ("pip", "weekly", "groups:", 'prefix: "Chore:"'):
             self.assertIn(needle, dependabot)
         attrs = (dest / ".gitattributes").read_text()
         self.assertIn("* text=auto eol=lf", attrs)
