@@ -745,7 +745,7 @@ class Render(unittest.TestCase):
         security = (dest / "docs" / "security.md").read_text()
         self.assertIn("## Limits", security)
         self.assertIn("Bash is a soft boundary", security)
-        self.assertIn("owner reviews every pull request that touches", security)
+        self.assertIn("owner reviews every pull request that touches", " ".join(security.split()))
         self.assertIn("Drift re-render", security)
         agents = (dest / "AGENTS.md").read_text()
         self.assertIn("Sealed facts said in chat go nowhere", agents)
@@ -1064,7 +1064,8 @@ class Render(unittest.TestCase):
         settings = dest / ".claude" / "settings.json"
         text = settings.read_text().replace("~/.config/house/", "~/.config/legacy/")
         text = text.replace('"Edit(/tools/foundation/guard.py)",', '"Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)", '
-                            '"Edit(/foundation.mk)", "Edit(/GNUmakefile)",')
+                            '"Edit(/foundation.mk)", "Edit(/GNUmakefile)", '
+                            '"Edit(/policy.toml)", "Edit(/.githooks/**)", "Edit(/tools/foundation/**)",')
         settings.write_text(text)
         sh(["make", "gate", f"PY={sys.executable}"], dest)
 
