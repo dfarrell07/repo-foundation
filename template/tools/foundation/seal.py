@@ -1,8 +1,9 @@
 """Sealed bundles: private data as `age` ciphertext in normal Git.
 
-Per unit, `sealed/` holds up to two bundles, each `<name>.age` (the ciphertext) beside `<name>.recipients` (the public
-keys it is sealed to, one per key, each under a `# <owner> <kind>` comment). `human` is for the owners; `agent` is the
-only one an agent session may unlock. The plain working copy lives in `unlocked/<name>/` (git-ignored, denied by
+Per unit, `sealed/` holds up to three bundles, each `<name>.age` (the ciphertext) beside `<name>.recipients` (the public
+keys it is sealed to, one per key, each under a `# <owner> <kind>` comment). `human` and the optional `inventory` (what
+is stored where) are for the owners only, apart so that opening one does not decrypt the other; `agent` is the only one
+an agent session may unlock. The plain working copy lives in `unlocked/<name>/` (git-ignored, denied by
 policy.toml). No custom crypto: this wraps the `age` CLI and age-plugin-yubikey, and unpacks only plain, once-named,
 size-capped files from a decrypted tar."""
 
@@ -23,7 +24,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-BUNDLES = ("human", "agent")
+BUNDLES = ("human", "agent", "inventory")
+OWNER_ONLY = ("human", "inventory")  # the same key rules; never unlocked under an agent
 KINDS = ("primary", "spare", "recovery", "agent")
 MAGIC = b"age-encryption.org/v1"
 RECIPIENT = re.compile(r"age1[a-z0-9]{20,}")  # age1... and age1yubikey1...; the bech32 charset is lowercase and digits
@@ -118,22 +120,22 @@ def parse_recipients(text):
 
 
 def check_recipients(name, entries, owners):
-    """Problems with a bundle's recipients (the rules of docs/foundation.md): the human bundle names a primary for every
-    owner and one offline recovery key; the agent bundle has an agent key (and may list the owners' keys) and never the
+    """Problems with a bundle's recipients (the rules of docs/foundation.md): an owner-only bundle names a primary for
+    every owner and one offline recovery key; the agent bundle has an agent key (and may list the owners' keys) and never the
     recovery key."""
     problems = []
     keys = [k for _, _, k in entries]
     if len(set(keys)) != len(keys):
         problems.append(f"{name}: a recipient is listed twice")
     kinds = [kind for _, kind, _ in entries]
-    if name == "human":
+    if name in OWNER_ONLY:
         for owner in owners:
             if not any(o == owner and kind == "primary" for o, kind, _ in entries):
-                problems.append(f"human: no primary key for {owner}")
+                problems.append(f"{name}: no primary key for {owner}")
         if kinds.count("recovery") not in (1, 2):  # two only while the recovery paper is being replaced (old + new)
-            problems.append("human: one recovery key is required (two only while replacing the paper)")
-        problems += [f"human: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
-        problems += ["human: an agent key must not read it" for kind in kinds if kind == "agent"]
+            problems.append(f"{name}: one recovery key is required (two only while replacing the paper)")
+        problems += [f"{name}: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
+        problems += [f"{name}: an agent key must not read it" for kind in kinds if kind == "agent"]
     elif name == "agent":
         problems += ["agent: the recovery key must not read it" for kind in kinds if kind == "recovery"]
         named = {o for o, kind, _ in entries if kind not in ("agent", "recovery")}
@@ -144,16 +146,27 @@ def check_recipients(name, entries, owners):
 
 
 def bundle_warnings(unit, name):
-    """Things that are allowed but should not last: two recovery keys in the human bundle (the old paper still opens it)."""
-    rec = paths(unit, name)[1]
-    try:
-        entries = parse_recipients(rec.read_text()) if rec.exists() else []
-    except (OSError, SealError):
+    """Things that are allowed but should not last: two recovery keys in an owner-only bundle (the old paper still opens it), and
+    an inventory sealed to other keys than the human bundle (a key change reached only one of them)."""
+    if name not in OWNER_ONLY:
         return []
-    if name == "human" and [kind for _, kind, _ in entries].count("recovery") > 1:
-        return [f"{Path(unit).name}/human: two recovery keys are listed, so the old paper still opens it: finish replacing it "
-                "(make remove-key, then seal again; docs/keys-runbook.md)"]
-    return []
+
+    def entries(bundle):
+        rec = paths(unit, bundle)[1]
+        try:
+            return parse_recipients(rec.read_text()) if rec.exists() else []
+        except (OSError, SealError):
+            return []
+
+    mine, where, out = entries(name), f"{Path(unit).name}/{name}", []
+    if [kind for _, kind, _ in mine].count("recovery") > 1:
+        out.append(f"{where}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
+                   "(make remove-key, then seal again; docs/keys-runbook.md)")
+    human = entries("human") if name == "inventory" else []
+    if mine and human and set(mine) != set(human):
+        out.append(f"{where}: its keys differ from the human bundle's: a key change reached only one of them "
+                   "(docs/keys-runbook.md, section 'Inventory')")
+    return out
 
 
 def stanza_count(ciphertext):
@@ -699,19 +712,19 @@ def seal(unit, name, owners, force=False):
 @locked
 def unlock(unit, name, identity, owners):
     """Decrypt the bundle into unlocked/<name>/ with an identity file (a plain age identity, or one printed by
-    `age-plugin-yubikey --identity`). The human bundle is refused while an agent program runs."""
+    `age-plugin-yubikey --identity`). An owner-only bundle is refused while an agent program runs."""
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_symlinks(unit, plain)
     refuse_unmerged(unit, name)
     refuse_unreviewed_engine(unit)
     if not age_path.exists():
         raise SealError(f"{age_path.name} does not exist")
-    if name == "human":
+    if name in OWNER_ONLY:
         if os.environ.get("CLAUDECODE"):
-            raise SealError("human data stays locked under an agent session (CLAUDECODE is set); unlock from a plain terminal")
+            raise SealError(f"{name} data stays locked under an agent session (CLAUDECODE is set); unlock from a plain terminal")
         running = agents_running()
         if running:
-            raise SealError(f"human data stays locked while agent programs run ({', '.join(running)}); stop them first")
+            raise SealError(f"{name} data stays locked while agent programs run ({', '.join(running)}); stop them first")
     if not approved(unit, name):
         raise SealError(f"{rec.name} changed or was never approved on this computer: verify its keys, then make approve")
     if plain.exists():
@@ -907,7 +920,7 @@ def remove_key(unit, key, owners):
             raise SealError("that is the only recovery key: make the new one first (make recovery-key), then remove the old one")
         if kind == "agent" and not any(k == "agent" for _, k, _ in rest):
             raise SealError("that is the only agent key: make the new one first (make agent-key), then remove the old one")
-        if kind == "primary" and name == "human" and not any(o == who and k == "primary" for o, k, _ in rest):
+        if kind == "primary" and name in OWNER_ONLY and not any(o == who and k == "primary" for o, k, _ in rest):
             spare = next((e for e in rest if e[0] == who and e[1] == "spare"), None)
             if not spare:
                 raise SealError(f"{who} has no spare key to take over: enroll a replacement first "

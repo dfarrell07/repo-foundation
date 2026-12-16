@@ -1,4 +1,4 @@
-.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
+.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-inventory add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
 # not change. In lint-extra a missing tool is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool
@@ -44,14 +44,14 @@ drift-rerender: ## render the template again at the pinned commit and compare th
 foundation-update: ## [V=vX.Y.Z]  copier update on a clean tree, then show how policy.toml, Makefile, .claude/settings.json ... differ from the template
 	$(RUN) tools.foundation foundation-update $(if $(V),--ref "$(V)")
 
-# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent. Key steps need a person at a terminal.
+# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent|inventory. Key steps need a person at a terminal.
 RUN = $(PY) -I -P tools/foundation/launch.py
 F = $(RUN) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 
 seal: ## UNIT= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
 	$(F) seal "$(B)" $(if $(FORCE),--force)
 
-unlock: ## UNIT= B=  decrypt a bundle (human: only with no agent programs running; needs the key)
+unlock: ## UNIT= B=  decrypt a bundle (human, inventory: only with no agent programs running; needs the key)
 	$(F) unlock "$(B)"
 
 lock: ## UNIT= B= [DISCARD=1]  remove the plain working copy
@@ -63,7 +63,10 @@ backup: ## DEST=  copy the ciphertext and recipients outside the repo, with chec
 approve: ## UNIT=  approve the recipients on this computer after checking them with the other owner
 	$(F) approve
 
-add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bundle recipient (person at the key)
+add-inventory: ## UNIT=  start the optional inventory bundle with the human bundle's keys (person; approve follows)
+	$(F) add-inventory
+
+add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human bundle, and inventory if the unit has it (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"
 
 remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
@@ -72,7 +75,7 @@ remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bund
 remove-key: ## UNIT= KEY=age1...  a key is lost or retired: take it out of every bundle (a lost primary is replaced by its owner's spare)
 	$(F) remove-key "$(KEY)"
 
-recovery-key: ## UNIT=  make the offline recovery recipient and print its passphrase-protected paper copy
+recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventory if any) and print its passphrase-protected paper copy
 	$(F) recovery-key
 
 verify-backup: ## DEST=  check a backup folder against its checksums

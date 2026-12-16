@@ -45,8 +45,8 @@ def check_all(root):
         problems += seal.check_sealed_folder(d)
         for name in seal.BUNDLES:
             found = seal.check_bundle(d, name, own)
-            if name == "human" and not own and (d / "sealed" / "human.age").exists():
-                found.append(f"{d.name}/human: policy.toml [keys] owners is empty")
+            if name in seal.OWNER_ONLY and not own and (d / "sealed" / f"{name}.age").exists():
+                found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
             problems += found
     return problems
 
@@ -89,10 +89,13 @@ def cmd_scan_push(args):
         fields = line.split()
         if len(fields) != 4:
             continue
-        _, local, _, remote = fields
+        _, local, ref, remote = fields
         if history.ZERO.fullmatch(local):
             continue  # a deletion pushes no commits
         status |= report_range(remote, local, args.remote)
+        if scan.names_inventory_id(ref, ROOT):
+            print("refused: the branch or tag name holds an inventory id (never printed). Rename it, then push.", file=sys.stderr)
+            status = 1
     return status
 
 
@@ -141,7 +144,43 @@ def need_person():
 
 
 def identity_path(name):
-    return os.environ.get(seal.IDENTITY_ENV) or str(seal.config_dir() / f"identity-{name}.txt")
+    chosen = os.environ.get(seal.IDENTITY_ENV)
+    if chosen:
+        return chosen
+    path = seal.config_dir() / f"identity-{name}.txt"
+    # The same person's key opens both owner-only bundles, so inventory needs no second copy of the identity file. The file only
+    # names the key (a YubiKey still asks for its touch at each unlock) and each bundle is still decrypted on its own.
+    if name == "inventory" and not path.exists():
+        path = seal.config_dir() / "identity-human.txt"
+    return str(path)
+
+
+def owner_bundles(unit):
+    """The owner-only bundles a new owner key goes into: human, and inventory where the unit keeps one."""
+    return [name for name in seal.OWNER_ONLY if name == "human" or seal.paths(unit, name)[1].exists()]
+
+
+def added_to(names):
+    return " and ".join(f"{name}.recipients" for name in names)
+
+
+def cmd_add_inventory(args):
+    """Start the optional inventory bundle of a unit: the keys of the human bundle, copied as they are. It is sealed only after
+    the usual approval on this computer."""
+    need_person()
+    d = unit_dir(ROOT, args.unit)
+    age_path, rec, _, _ = seal.paths(d, "inventory")
+    if age_path.exists() or rec.exists():
+        raise seal.SealError("this unit already has an inventory bundle")
+    if not seal.paths(d, "human")[1].exists():
+        raise seal.SealError("no human.recipients to copy: enroll the owners' keys first")
+    raw = seal.read_recipients(d, "human")
+    problems = seal.check_recipients("inventory", seal.parse_recipients(raw.decode(errors="replace")), owners())
+    if problems:
+        raise seal.SealError("; ".join(problems))
+    seal.atomic_write(rec, raw, 0o644)
+    print("Wrote inventory.recipients with the keys of human.recipients. Next: make approve, create unlocked/inventory/ with the")
+    print("data, then make seal B=inventory and make lock B=inventory.")
 
 
 def cmd_add_yubikey(args):
@@ -158,8 +197,10 @@ def cmd_add_yubikey(args):
     seal.prove_key(key, ["-j", "yubikey"])  # the recipients file is written only after this succeeds
     if input(f"Type the last 8 characters ({key[-8:]}) to add it: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing added")
-    seal.add_recipient(d, ["human"], args.owner, args.kind, key)
-    print("Added to human.recipients. Next: make approve, then make unlock, make seal (re-wraps the data), make lock.")
+    names = owner_bundles(d)
+    seal.add_recipient(d, names, args.owner, args.kind, key)
+    print(f"Added to {added_to(names)}. Next: make approve, then for each of {', '.join(names)}: make unlock, make seal (re-wraps the")
+    print("data), make lock.")
 
 
 def cmd_remove_owner(args):
@@ -213,8 +254,10 @@ def cmd_recovery_key(args):
     print(block)
     print("Now prove the paper: type the same passphrase once more; the block is decrypted again and compared.")
     seal.verify_paper(block, secret)
-    seal.add_recipient(d, ["human"], "offline", "recovery", pub.group(1))
-    print("Added to human.recipients (the paper decrypts back to the key). Next: make approve, make unlock, make seal, make lock.")
+    names = owner_bundles(d)
+    seal.add_recipient(d, names, "offline", "recovery", pub.group(1))
+    print(f"Added to {added_to(names)} (the paper decrypts back to the key). Next: make approve, then for each of {', '.join(names)}:")
+    print("make unlock, make seal, make lock.")
     print("Replacing an old paper: the old and the new key may both be listed until make seal; then make remove-key KEY=<the old one>.")
 
 
@@ -291,6 +334,7 @@ def main(argv=None):
     p = sub.add_parser("agent-key")
     p.add_argument("--out", required=True)
     sub.add_parser("approve")
+    sub.add_parser("add-inventory")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check":
@@ -319,7 +363,8 @@ def main(argv=None):
                 print("locked" if seal.lock(d, args.bundle, args.discard) else "already locked")
         else:
             {"add-yubikey": cmd_add_yubikey, "remove-owner": cmd_remove_owner, "remove-key": cmd_remove_key,
-             "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key, "approve": cmd_approve}[args.cmd](args)
+             "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key, "approve": cmd_approve,
+             "add-inventory": cmd_add_inventory}[args.cmd](args)
     except seal.SealError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

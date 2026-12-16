@@ -11,6 +11,7 @@ keys or backup place, and note the date and the result in `docs/decisions.md`.
 3. Paper alone, without the checkout: decrypt the paper block with its passphrase (`age -d paper-block.txt > recovery.key`), and
    check that this works on its own. Then `age -d -i recovery.key <folder>/{{ units_dir }}/<unit id>/sealed/human.age | tar -x` in an empty
    folder. This is the path when the repository is gone.
+   Where a unit has `inventory.age`, open it the same way.
 4. Open `human.age` of one unit with one owner's YubiKey as well (needs the checkout's tooling or `age-plugin-yubikey`).
 5. Check that the files are the ones you expect (names, sizes, a spot read of a few). The agent key lives in the agent tier of the
    password manager, not on paper: fetch it from there and check that `agent.age` opens with it.

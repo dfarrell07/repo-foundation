@@ -1182,6 +1182,185 @@ class Bundles(unittest.TestCase):
 
     # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
 
+    # --- the optional inventory bundle (owner-only, like human) ------------------------------------------------------
+
+    def bundle_problems(self):
+        """check_all without the findings about the test's own identity files, which sit in the scanned folder."""
+        return [p for p in cli.check_all(self.tmp) if "holds an age secret key" not in p]
+
+    def with_inventory(self, content="box-ab12: cables\n"):
+        """A unit with both owner-only bundles sealed and locked."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
+        seal.approve(self.house, "inventory", OWNERS)
+        plain = self.house / "unlocked" / "inventory"
+        plain.mkdir(parents=True)
+        (plain / "boxes.yml").write_text(content)
+        seal.seal(self.house, "inventory", OWNERS)
+        seal.lock(self.house, "inventory")
+
+    def rec_path(self, name="inventory"):
+        return self.house / "sealed" / f"{name}.recipients"
+
+    def test_add_inventory_copies_the_human_keys_and_still_needs_an_approval(self):
+        self.policy_with_owners()
+        self.make()
+        out = self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
+        self.assertEqual(out, [])
+        self.assertEqual(self.rec_path().read_bytes(), self.rec_path("human").read_bytes())
+        self.assertFalse(seal.approved(self.house, "inventory"))
+        (self.house / "unlocked" / "inventory").mkdir(parents=True)
+        (self.house / "unlocked" / "inventory" / "boxes.yml").write_text("a: 1\n")
+        with self.assertRaises(seal.SealError):
+            seal.seal(self.house, "inventory", OWNERS)
+        with self.assertRaises(seal.SealError):  # it exists already
+            self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
+        self.run_cli_step(cli.cmd_approve, mock.Mock(unit="x"), ["yes"])
+        self.assertTrue(seal.approved(self.house, "inventory"))
+
+    def test_add_inventory_refuses_without_good_human_keys_and_writes_nothing(self):
+        self.policy_with_owners('owners = ["alpha", "beta", "gamma"]')  # the human keys lack a primary for gamma
+        with mock.patch.object(cli, "owners", return_value=["alpha", "beta", "gamma"]), mock.patch.object(cli, "need_person"), \
+                mock.patch.object(cli, "unit_dir", return_value=self.house):
+            with self.assertRaises(seal.SealError):
+                cli.cmd_add_inventory(mock.Mock(unit="x"))
+            self.assertFalse(self.rec_path().exists())
+            self.rec_path("human").unlink()
+            with self.assertRaises(seal.SealError):
+                cli.cmd_add_inventory(mock.Mock(unit="x"))
+        self.assertFalse(self.rec_path().exists())
+
+    def test_add_inventory_is_for_a_person(self):
+        self.make()
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), mock.patch.object(cli, "unit_dir", return_value=self.house):
+            with self.assertRaises(seal.SealError):
+                cli.cmd_add_inventory(mock.Mock(unit="x"))
+        self.assertFalse(self.rec_path().exists())
+
+    def test_inventory_round_trip_and_the_gate_passes(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        self.assertEqual(self.bundle_problems(), [])
+        self.assertEqual(cli.warn_all(self.tmp), [])
+        self.assertEqual(seal.unlock(self.house, "inventory", self.keys["beta"][0], OWNERS), ["boxes.yml"])
+        self.assertFalse((self.house / "unlocked" / "human").exists())  # looking in a box does not open the alarm codes
+
+    def test_unlock_of_inventory_is_refused_under_an_agent_session(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
+        self.assertIn("inventory data stays locked", str(caught.exception))
+        with mock.patch.object(seal, "agents_running", return_value=["codex"]):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
+        self.assertIn("inventory data stays locked", str(caught.exception))
+        self.assertFalse((self.house / "unlocked" / "inventory").exists())
+
+    def test_inventory_follows_the_owner_only_recipient_rules(self):
+        owners = [("alpha", "primary", "age1" + "d" * 30), ("beta", "primary", "age1" + "e" * 30)]
+        recovery = ("offline", "recovery", "age1" + "p" * 30)
+        self.assertEqual(seal.check_recipients("inventory", [*owners, recovery], OWNERS), [])
+        for bad in ([*owners],  # no recovery key
+                    [owners[0], recovery],  # no primary for beta
+                    [*owners, recovery, ("agent", "agent", "age1" + "q" * 30)],
+                    [*owners, recovery, ("gamma", "spare", "age1" + "s" * 30)],
+                    [*owners, recovery, ("offline", "recovery", "age1" + "t" * 30), ("offline", "recovery", "age1" + "u" * 30)]):
+            self.assertTrue(seal.check_recipients("inventory", bad, OWNERS), bad)
+
+    def test_the_gate_refuses_an_agent_key_on_inventory(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        seal.add_recipient(self.house, ["inventory"], "agent", "agent", keygen(self.tmp / "agent.txt"))
+        self.assertTrue([p for p in cli.check_all(self.tmp) if "inventory: an agent key" in p])
+        with self.assertRaises(seal.SealError):
+            seal.approve(self.house, "inventory", OWNERS)
+
+    def test_an_empty_owner_list_fails_a_sealed_inventory(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        self.policy_with_owners("owners = []")
+        self.assertIn("x/inventory: policy.toml [keys] owners is empty", cli.check_all(self.tmp))
+
+    def test_a_unit_without_inventory_is_as_before(self):
+        self.policy_with_owners()
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        self.assertEqual(self.bundle_problems(), [])
+        self.assertEqual(cli.warn_all(self.tmp), [])
+        key = "age1yubikey1q" + "q" * 40
+        with mock.patch.object(seal, "new_yubikey", return_value=key), mock.patch.object(seal, "prove_key"):
+            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [key[-8:]])
+        self.assertIn(key, self.recipients_text())
+        self.assertFalse(self.rec_path().exists())
+        _, fake, _ = self.paper()
+        self.read_back = "AGE-SECRET-KEY-1" + "Q" * 40
+        self.run_cmd_recovery_key(fake)
+        self.assertFalse(self.rec_path().exists())
+
+    def test_add_yubikey_and_recovery_key_also_write_an_existing_inventory(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        key = "age1yubikey1q" + "q" * 40
+        with mock.patch.object(seal, "new_yubikey", return_value=key), mock.patch.object(seal, "prove_key"):
+            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [key[-8:]])
+        self.assertIn(key, self.recipients_text("human"))
+        self.assertIn(key, self.recipients_text("inventory"))
+        self.assertFalse(seal.approved(self.house, "inventory"))  # a changed list needs a new approval before unlock
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
+        pub, fake, _ = self.paper()
+        self.read_back = "AGE-SECRET-KEY-1" + "Q" * 40
+        self.run_cmd_recovery_key(fake)
+        self.assertIn(pub, self.recipients_text("human"))
+        self.assertIn(pub, self.recipients_text("inventory"))
+
+    def test_remove_key_and_remove_owner_cover_inventory(self):
+        self.policy_with_owners()
+        _, spare = self.spare_for("alpha")
+        self.with_inventory()
+        primary = self.keys["alpha"][1]
+        done = seal.remove_key(self.house, primary, OWNERS)
+        self.assertEqual([d[0] for d in done], ["human", "inventory"])
+        for name in seal.OWNER_ONLY:
+            self.assertNotIn(primary, self.recipients_text(name))
+            self.assertIn(f"# alpha primary\n{spare}", self.recipients_text(name))
+        removed = seal.remove_owner(self.tmp, "alpha")
+        self.assertIn(("x", "inventory", "alpha", "primary", spare), removed)
+        self.assertNotIn(spare, self.recipients_text("inventory"))
+
+    def test_the_gate_warns_when_inventory_and_human_keys_differ(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        self.spare_for("alpha")  # added to human only
+        warnings = cli.warn_all(self.tmp)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("x/inventory: its keys differ from the human bundle's", warnings[0])
+
+    def test_inventory_uses_the_human_identity_file_unless_it_has_its_own(self):
+        cfg = seal.config_dir()
+        cfg.mkdir(parents=True, exist_ok=True)
+        with mock.patch.dict(os.environ):
+            os.environ.pop(seal.IDENTITY_ENV, None)
+            self.assertEqual(cli.identity_path("inventory"), str(cfg / "identity-human.txt"))
+            self.assertEqual(cli.identity_path("agent"), str(cfg / "identity-agent.txt"))
+            (cfg / "identity-inventory.txt").write_text("x\n")
+            self.assertEqual(cli.identity_path("inventory"), str(cfg / "identity-inventory.txt"))
+
+    def test_backup_and_verify_cover_inventory(self):
+        self.policy_with_owners()
+        self.with_inventory()
+        dest = self.tmp.parent / ("bk-inv-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        self.assertEqual(seal.backup(self.tmp, dest), 6)
+        (dest / UNITS / "x" / "sealed" / "inventory.age").unlink()
+        with self.assertRaises(seal.SealError):
+            seal.verify_backup(dest, self.tmp)
+
     def spare_for(self, owner, bundles=("human",)):
         path = self.tmp / f"{owner}-spare.txt"
         key = keygen(path)

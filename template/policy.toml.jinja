@@ -35,5 +35,5 @@ words = []
 allow = []
 
 [keys]
-# Owners who each need a primary key in the human bundle (lowercase letters; set from the `owners` question, empty until named).
+# Owners who each need a primary key in the human and inventory bundles (lowercase letters; set from the `owners` question, empty until named).
 owners = [{% for o in owners.split(',') | map('trim') | reject('equalto', '') %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]

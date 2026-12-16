@@ -8,7 +8,7 @@ reach the repository, today and in its history. Keep that in mind before any com
 - T0, public: code, tooling and docs that are safe for anyone to read. Tracked in plain text.
 - T1, sealed for agents: the agent bundle (`{{ units_dir }}/<unit id>/sealed/agent.age`). Anything an agent may read; losing
   it costs little. Agents may unlock it.
-- T2, sealed for people: the human bundle (`human.age`), sealed to the owners' YubiKeys and the offline recovery key.
+- T2, sealed for people: the human bundle (`human.age`), sealed to the owners' YubiKeys and the offline recovery key. The optional inventory bundle (`inventory.age`) is the same class, sealed apart.
   Unlock needs a person, a terminal and a touch, and refuses while an agent program runs.
 
 Unlocked plaintext lives only in `{{ units_dir }}/*/unlocked/` (git-ignored, never committed). Lock when done.
@@ -16,7 +16,7 @@ Unlocked plaintext lives only in `{{ units_dir }}/*/unlocked/` (git-ignored, nev
 ## Agent sessions leave plaintext behind
 
 - Session logs under `~/.claude` hold the plaintext of everything an agent read or ran. Set `cleanupPeriodDays` to 14 or less
-  in the user settings, and keep unlocked data out of agent sessions: unlock the human bundle only with no agent running,
+  in the user settings, and keep unlocked data out of agent sessions: unlock the human or inventory bundle only with no agent running,
   and lock it before starting one.
 - `--strict-mcp-config` drops the claude.ai connectors, and `--setting-sources project,local` drops user-level deny rules.
   Both change what a session can reach, so decide explicitly for this project which flags its launcher uses; do not inherit

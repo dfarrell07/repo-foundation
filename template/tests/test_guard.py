@@ -527,6 +527,7 @@ class Shell(GuardCase):
         "cat Private/A.pdf", "tar c houses/h/unlocked | wc -c",
         "make seal HOUSE=h B=human", "make unlock HOUSE=h B=agent", "make approve HOUSE=h", "make -s lock HOUSE=h B=human",
         "make add-yubikey OWNER=a KIND=primary", "make agent-key OUT=x", "gmake recovery-key", "make HOUSE=h B=human seal",
+        "make approve-trust", "make -s approve-trust HOUSE=h", "make add-inventory HOUSE=h", "make unlock HOUSE=h B=inventory",
         ".venv/bin/python -m tools.foundation --house h seal human", "python3 tools/foundation/__main__.py approve",
         "echo x > houses/h/sealed/human.age", "rm houses/h/sealed/human.age", "cp x houses/h/sealed/", "tee houses/h/sealed/a < x",
         "sed -i s/a/b/ houses/h/sealed/human.recipients", "python3 -c 'open(1)' houses/h/sealed/x",
