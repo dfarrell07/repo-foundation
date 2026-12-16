@@ -21,6 +21,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -241,14 +242,16 @@ CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_EN
 COMMANDS = re.compile(
     r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])"
     r"(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)(?![\w=.-])"
-    r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
+    r"|-m\s*tools\.foundation\b|tools/foundation/__main__"
+    r"|(?<![\w-])copier(?![\w-])(?:\s+-\S+)*\s+(?:update|copy|recopy)(?![\w-])",  # a direct copier run skips the downgrade check
     re.I,
 )
 GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a value: -C dir, -c k=v), then the command
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
-    r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])", re.I)
+    r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
+    r"|(?<![\w.-])tools(?:/foundation)?(?![\w.-])", re.I)  # the engine folder, and its parent (`git rm -r tools`)
 SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
@@ -307,6 +310,30 @@ SKIP_HOOKS = re.compile(
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )
+GIT_ALIAS = re.compile(r"(?<![\w.-])git(?![\w-]).*(?<![\w-])alias\.[\w-]", re.I | re.S)  # an alias can hide `commit -n`
+GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"}
+
+
+def git_skips_hooks(segment):
+    """Whether a segment runs `git commit` with -n (also `-sn`), read with shell quoting: `git -C 'my dir' commit -n`. A segment
+    that does not parse is left to the text patterns."""
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return False
+    for at, word in enumerate(words):
+        if word.rsplit("/", 1)[-1] != "git":
+            continue
+        i = at + 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in GIT_OPTION_VALUE else 1
+        if i < len(words) and words[i] == "commit":
+            for arg in words[i + 1:]:
+                if arg == "--":
+                    break
+                if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) or re.match(r"--no-v", arg):
+                    return True
+    return False
 READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
 
 
@@ -315,8 +342,8 @@ def check_command(command):
     text = command
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
-    if SKIP_HOOKS.search(text):
-        return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath): ask the owner"
+    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(text) or any(git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
+        return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner"
     if COMMANDS.search(text):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):
@@ -369,14 +396,24 @@ def host_allowed(host, policy):
 
 
 REDIRECT = re.compile(r"\d*>>?&?\s*\S*")
-WEB_WORD = re.compile(r"[^\s'\"]+")
-# What curl and wget may be given: flags, the value words of a few flags, and URLs on a listed host. Anything else is a host or a
-# file that this check cannot read (a bare `evil.example`, a config or input-file flag, a proxy).
-WEB_VALUE_FLAGS = {"curl": ("--output", "--max-time", "--retry", "--connect-timeout", "--max-redirs"),
-                   "wget": ("--output-document", "--tries", "--timeout", "--output-file")}
-WEB_VALUE_SHORT = {"curl": "omr", "wget": "OoTt"}  # the letters that take the next word (-m: curl's --max-time)
-WEB_BAD_LONG = ("--url", "--config", "--input-file", "--proxy", "--preproxy", "--next", "--base", "--execute")
-WEB_BAD_SHORT = {"curl": "Kx", "wget": "iBe"}
+# What curl and wget may be given: the flags listed here (a name not listed is refused, whatever its form: a proxy, a connect-to or
+# resolve override, a config or input-file flag), the value of a listed value flag, and URLs on a listed host. A bare host or an
+# extra word is refused as well. A value flag may be written `--flag value` or `--flag=value`.
+WEB_FLAGS = {
+    "curl": {"--silent", "--show-error", "--fail", "--fail-with-body", "--location", "--head", "--include", "--insecure", "--verbose",
+             "--no-progress-meter", "--compressed", "--globoff", "--remote-name", "--progress-bar", "--http1.1", "--http2", "--ipv4",
+             "--ipv6", "--no-buffer", "--no-keepalive"},
+    "wget": {"--quiet", "--no-verbose", "--no-clobber", "--continue", "--no-check-certificate", "--server-response", "--spider",
+             "--no-cache", "--no-cookies", "--content-disposition", "--show-progress"},
+}
+WEB_VALUE_FLAGS = {"curl": {"--output", "--max-time", "--retry", "--retry-delay", "--connect-timeout", "--max-redirs", "--header",
+                            "--request", "--user-agent", "--write-out", "--range"},
+                   "wget": {"--output-document", "--tries", "--timeout", "--output-file", "--header", "--user-agent", "--read-timeout"}}
+WEB_SHORT = {"curl": "sSfLIivkgNO#qV", "wget": "qvncSN"}  # letters without a value
+WEB_SHORT_VALUE = {"curl": "omrHXAwy", "wget": "OoTtU"}  # letters that take the next word (-m: curl's --max-time)
+# Settings that move curl or wget elsewhere: a proxy, a config file or its folder (`CURL_HOME`, `.curlrc`), written anywhere in the command
+WEB_ENV = re.compile(
+    r"(?<![\w-])(?:[A-Za-z0-9]*_proxy|CURL_[A-Z_]+|WGETRC|XDG_CONFIG_HOME|HOME|SSL_CERT_\w+)=|[._]?(?:curlrc|wgetrc)\b", re.I)
 
 
 def url_host(url):
@@ -393,9 +430,12 @@ def url_host(url):
 
 
 def web_command_ok(segment, policy):
-    """Whether every word that follows curl or wget in this segment is a flag (not one that names a config, input list or proxy),
-    the value of a flag that takes a file or number, or a URL whose host is listed under [net] allow."""
-    words = WEB_WORD.findall(REDIRECT.sub(" ", segment))
+    """Whether every word that follows curl or wget in this segment (read with shell quoting) is a listed flag, the value of a listed
+    value flag, or a URL whose host is listed under [net] allow."""
+    try:
+        words = shlex.split(REDIRECT.sub(" ", segment))
+    except ValueError:
+        return False
     names = [w.rsplit("/", 1)[-1].lower() for w in words]
     tool = next((n for n in names if n in ("curl", "wget")), None)
     if tool is None:
@@ -405,14 +445,15 @@ def web_command_ok(segment, policy):
         if skip:
             skip = False
         elif word.startswith("--"):
-            flag = word.split("=", 1)[0]
-            if flag in WEB_BAD_LONG:
+            flag, has_value = word.split("=", 1)[0], "=" in word
+            if flag in WEB_VALUE_FLAGS[tool]:
+                skip = not has_value
+            elif flag not in WEB_FLAGS[tool] or has_value:
                 return False
-            skip = "=" not in word and flag in WEB_VALUE_FLAGS[tool]
         elif word.startswith("-") and len(word) > 1:
-            if set(word[1:]) & set(WEB_BAD_SHORT[tool]):
+            if any(c not in WEB_SHORT[tool] + WEB_SHORT_VALUE[tool] for c in word[1:]):
                 return False
-            skip = word[-1] in WEB_VALUE_SHORT[tool]
+            skip = word[-1] in WEB_SHORT_VALUE[tool]
         elif not host_allowed(url_host(word), policy):
             return False
     return not skip
@@ -448,9 +489,9 @@ def check_outbound(tool, tool_input, command, root):
         return "a gist publishes text: a person does that"
     if OUTBOUND.search(command):
         segments = [seg for seg in SEGMENT_END.split(command) if OUTBOUND.search(seg)]
-        if "\n" in command or not all(web_command_ok(seg, policy) for seg in segments):
+        if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
             return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
-                    "(a person edits it), no bare hosts, config, input-file or proxy flags")
+                    "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
     if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(command, words):
         return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
                 "web request or PR text: leave it out")

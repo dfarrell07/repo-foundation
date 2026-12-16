@@ -441,6 +441,29 @@ class Shell(GuardCase):
                 self.assert_allowed("Bash", {"command": command})
         self.assert_allowed("WebFetch", {"url": "https://github.com:443/x?a=b#c", "prompt": "x"})
 
+    def test_curl_and_wget_take_only_listed_flags_in_either_form(self):
+        self.write_policy('[net]\nallow = ["github.com"]\n')
+        for command in ("curl --socks5=evil.example:1080 https://github.com/", "curl --socks5 evil.example:1080 https://github.com/",
+                        "curl --connect-to=github.com:443:evil.example:443 -k https://github.com/",
+                        "curl --resolve=github.com:443:6.6.6.6 https://github.com/", "curl --resolve github.com:443:6.6.6.6 https://github.com/",
+                        "curl --proxy=evil.example:80 https://github.com/", "curl --config=c https://github.com/",
+                        "curl --noproxy=x https://github.com/", "curl --doh-url=https://evil.example/x https://github.com/",
+                        "wget --execute=http_proxy=evil.example https://github.com/", "wget --config=c https://github.com/",
+                        "wget --use-proxy=on https://github.com/", "curl --unknown-flag https://github.com/", "curl https://github.com/ extra",
+                        "ALL_PROXY=http://evil.example:80 curl https://github.com/", "export https_proxy=http://evil.example:80; curl https://github.com/",
+                        "http_proxy=x wget https://github.com/", "CURL_HOME=. curl https://github.com/", "CURL_HOME=/tmp/x curl https://github.com/",
+                        "echo 'proxy = evil' > .curlrc; curl https://github.com/", "XDG_CONFIG_HOME=. curl https://github.com/",
+                        "WGETRC=w wget https://github.com/", "env NO_PROXY= curl https://github.com/"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        for command in ("curl -H 'Accept: application/json' https://github.com/a", "curl -X GET https://github.com/a",
+                        "curl --header 'Accept: x' --request GET https://github.com/a", "curl --header='Accept: x' https://github.com/a",
+                        "curl -sSL -o out --max-time=5 https://github.com/a", "wget --header 'A: b' -q https://github.com/a",
+                        "curl --fail --silent --show-error --location https://github.com/a", "curl -q -sS https://github.com/a",
+                        "wget --quiet --output-document=out https://github.com/a"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_refusals_say_what_to_do_instead(self):
         self.assertIn("Read tool", guard.check_command("cat private/a"))
         self.assertIn("Read tool", guard.check_command("cat notes/server.key"))
@@ -548,6 +571,13 @@ class Shell(GuardCase):
         "python3 -I -P tools/foundation/launch.py tools.foundation seal human", "python3 tools/foundation/launch.py tools.foundation remove-key x",
         "git -C . commit -n -m x", "git -C . commit --no-verify -m x", "git -c user.name=x commit -n -m x", "git -C . checkout HEAD~1 -- .claude",
         "git --git-dir=.git checkout old -- .claude/settings.json", "git -C . restore --source=HEAD~1 .githooks",
+        # the engine cannot be reverted by git or removed
+        "git checkout HEAD~3 -- tools/foundation", "git restore --source=HEAD~3 tools/foundation", "rm -r tools/foundation",
+        "git rm -r tools", "git rm -r tools/foundation/", "git checkout v0.1.0 -- tools", "rm -rf tools", "mv tools/foundation /tmp/x",
+        # a hook skip through a quoted -C directory or an alias, and a direct copier run
+        "git -C 'my dir' commit -n -m x", 'git -C "my dir" commit -n -m x', "git -c alias.c='commit -n' c -m x", "git -c alias.c=commit c -m x",
+        "git config alias.c 'commit -n'", "git config --global alias.ci commit", "copier update --vcs-ref v0.3.0", "copier update",
+        "python3 -m copier update --vcs-ref v0.1.0", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -564,7 +594,8 @@ class Shell(GuardCase):
         "ls .claude", "head -5 .claude/settings.json 2>&1", "grep -n hooks .claude/settings.json", "git log -p -- tools/foundation/guard.py | head",
         "diff .claude/settings.json /tmp/x", "cd tools/foundation && cat guard.py", "git show HEAD:tools/foundation/guard.py > /tmp/g",
         "cat notes/.claude.md", "git commit -m 'costs $5'", "git commit --no-edit", "git commit --no-gpg-sign -F m", "git push --no-thin origin x", "cat policy.toml", "git diff -- policy.toml", "ls .githooks",
-        "cat .githooks/pre-push", "git -C . log -n 3", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
+        "cat .githooks/pre-push", "git -C . log -n 3", "git -C 'my dir' status", "git -C 'my dir' commit -s -F msg.txt",
+        "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
     def test_blocked_commands(self):
