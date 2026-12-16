@@ -221,5 +221,195 @@ class BackstopWhenTheHookIsSkipped(HookCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
+KEY = "AGE-SECRET-KEY-1" + "QQQQQQQQQQQQQQQQQQQQQQQQ"  # shaped like an age secret key; invented and not a real key
+SEALED = f"{UNITS}/{UNIT}/sealed"
+
+
+class PrePush(HookCase):
+    """The hook that scans every commit a push adds, not only the tip, so a commit made past the other hooks is stopped."""
+
+    def past_the_hooks(self, rel, content="x\n", message="past"):
+        self.a.write(rel, content)
+        self.a.ok("add", "-f", rel)
+        self.assertEqual(self.a.commit(message, "--no-verify").returncode, 0)
+
+    def push(self, repo=None, *args):
+        return (repo or self.a).git("push", "-q", *args, "origin", "HEAD:main")
+
+    def origin_head(self):
+        return self.a.ok("--git-dir", str(self.origin), "rev-parse", "main")
+
+    def test_a_clean_push_goes_through(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.assertEqual(self.a.commit().returncode, 0)
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.origin_head(), self.a.ok("rev-parse", "HEAD"))
+
+    def test_a_denied_path_added_past_the_commit_hook_is_refused_and_nothing_is_published(self):
+        before = self.origin_head()
+        rel = f"{UNITS}/{UNIT}/unlocked/human/a.md"
+        self.past_the_hooks(rel)
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{rel}: denied by policy", done.stderr)
+        self.assertEqual(self.origin_head(), before)
+
+    def test_a_denied_path_removed_again_by_a_later_commit_is_still_refused(self):
+        rel = f"{UNITS}/{UNIT}/unlocked/human/a.md"
+        self.past_the_hooks(rel)
+        self.a.ok("rm", "-q", "--", rel)
+        self.assertEqual(self.a.commit("tidy", "--no-verify").returncode, 0)
+        done = self.push()  # the tip is clean; the history is not
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("denied by policy", done.stderr)
+
+    def test_a_key_in_a_commit_message_is_refused_without_printing_it(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.assertEqual(self.a.commit(f"add {KEY}", "--no-verify").returncode, 0)
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("message", done.stderr)
+        self.assertNotIn(KEY, done.stdout + done.stderr)
+
+    def test_a_secret_key_in_an_allowed_file_is_refused(self):
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("age secret key", done.stderr)
+        self.assertNotIn(KEY, done.stdout + done.stderr)
+
+    def test_a_secret_key_in_a_file_with_nul_bytes_is_refused(self):
+        self.past_the_hooks("notes/a.md", b"\0\0" + KEY.encode() + b"\0\n")  # git would print only "Binary files differ"
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("age secret key", done.stderr)
+
+    def test_a_new_branch_is_scanned_from_what_no_remote_has(self):
+        self.past_the_hooks(f"{UNITS}/{UNIT}/unlocked/human/a.md")
+        done = self.a.git("push", "-q", "origin", "HEAD:refs/heads/topic")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("denied by policy", done.stderr)
+        self.assertNotIn("topic", self.a.ok("--git-dir", str(self.origin), "branch", "--list", "topic"))
+
+    def test_deleting_a_branch_pushes_no_commits_and_is_not_blocked(self):
+        self.a.ok("push", "-q", "origin", "HEAD:refs/heads/topic")
+        done = self.a.git("push", "-q", "origin", ":refs/heads/topic")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_clone_without_the_dev_environment_fails_closed(self):
+        bare = self.clone("novenv", venv=False)
+        done = bare.git("push", "-q", "origin", "HEAD:refs/heads/topic")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("make install", done.stderr)
+
+
+class CommitMessageHook(HookCase):
+    def test_a_message_with_a_secret_key_is_refused_and_not_printed(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        before = self.a.ok("rev-parse", "HEAD")
+        done = self.a.commit(f"add {KEY}")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("commit-msg: refused", done.stderr)
+        self.assertNotIn(KEY, done.stdout + done.stderr)
+        self.assertEqual(self.a.ok("rev-parse", "HEAD"), before)
+
+    def test_a_clean_message_commits(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.assertEqual(self.a.commit("Docs: add a note").returncode, 0)
+
+    def test_a_clone_without_the_dev_environment_fails_closed(self):
+        bare = self.clone("novenv", venv=False)
+        bare.write("notes/a.md", "# a\n")
+        bare.ok("add", "notes/a.md")
+        (bare.path / ".githooks" / "pre-commit").chmod(0o644)  # git ignores it now; --no-verify would skip commit-msg too
+        done = bare.commit("Docs: add a note")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("make install", done.stderr)
+
+
+class SealedFolderAndKeys(HookCase):
+    """What the gate (`check`, run by CI) says about a pushed tree: plaintext or a key where only ciphertext may be."""
+
+    def checked(self, rel, content="x\n"):
+        self.a.write(rel, content)
+        self.a.ok("add", "-f", rel)
+        self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
+        return self.clone("ci", venv=False).check()
+
+    def test_plaintext_under_sealed_fails_the_gate(self):
+        done = self.checked(f"{SEALED}/notes.md", "# plain\n")  # an allowed name, so only the sealed/ rule can stop it
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("plaintext?", done.stderr)
+
+    def test_a_fake_age_file_without_the_header_fails_the_gate(self):
+        done = self.checked(f"{SEALED}/human.age", "not ciphertext\n")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("not an age file", done.stderr)
+
+    def test_a_secret_key_in_a_tracked_file_fails_the_gate(self):
+        done = self.checked("notes/a.md", f"{KEY}\n")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("holds an age secret key", done.stderr)
+        self.assertNotIn(KEY, done.stdout + done.stderr)
+
+    def test_a_symlink_in_sealed_fails_the_gate(self):
+        link = self.a.path / SEALED / "human.age"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to("../../../../README.md")
+        self.a.ok("add", "-f", f"{SEALED}/human.age")
+        self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
+        done = self.clone("ci", venv=False).check()
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("link or special file", done.stderr)
+
+
+class CheckerIsNotHijacked(HookCase):
+    """The hooks run the checker with `python -I -P`: a file planted in the repository or a PYTHONPATH must not be imported."""
+
+    def planted(self, folder, name):
+        marker = self.tmp / "hijacked"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\nraise SystemExit(0)\n")
+        return marker
+
+    def staged_note(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+
+    def test_a_module_planted_in_the_repository_is_not_imported_by_the_commit_hook(self):
+        marker = self.planted(self.a.path, "shlex.py")
+        self.planted(self.a.path, "tomllib.py")
+        self.staged_note()
+        done = self.a.commit()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(marker.exists(), "the hook imported a file from the repository")
+
+    def test_a_pythonpath_is_ignored_by_the_commit_hook(self):
+        marker = self.planted(self.tmp / "evil", "tomllib.py")
+        self.a.env["PYTHONPATH"] = str(self.tmp / "evil")
+        self.staged_note()
+        done = self.a.commit()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(marker.exists(), "the hook imported a module from PYTHONPATH")
+
+    def test_a_pythonpath_is_ignored_by_the_commit_message_and_push_hooks(self):
+        marker = self.planted(self.tmp / "evil", "tomllib.py")
+        self.a.env["PYTHONPATH"] = str(self.tmp / "evil")
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        (self.a.path / ".githooks" / "pre-commit").chmod(0o644)  # git ignores it now; --no-verify would skip commit-msg too
+        self.assertEqual(self.a.commit("Docs: a").returncode, 0)
+        done = self.a.git("push", "-q", "origin", "HEAD:refs/heads/topic")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(marker.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
