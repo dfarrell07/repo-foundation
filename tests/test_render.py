@@ -206,6 +206,83 @@ class Render(unittest.TestCase):
         (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/nowhere/runs.py\n")
         self.assertNotEqual(sh(["sh", ".githooks/manifest", "update"], dest, check=False).returncode, 0)
 
+    def map_fails(self, name, mapping, setup=None):
+        dest = self.copy(name, project_name="demo")
+        if setup:
+            setup(dest)
+        (dest / ".foundation-paths").write_text(mapping)
+        for verb in ("update", "check"):
+            self.assertNotEqual(sh(["sh", ".githooks/manifest", verb], dest, check=False).returncode, 0, verb)
+
+    def test_path_map_refuses_both_copies_present(self):
+        def both(dest):
+            (dest / "alt").mkdir()
+            shutil.copy(dest / "tools" / "foundation" / "runs.py", dest / "alt" / "runs.py")
+        self.map_fails("demo", "tools/foundation/runs.py alt/runs.py\n", both)
+
+    def test_path_map_refuses_githooks_paths(self):
+        def moved(dest):
+            (dest / "alt").mkdir()
+            shutil.copy(dest / ".githooks" / "manifest", dest / "alt" / "m")
+        self.map_fails("demo", ".githooks/manifest alt/m\n", moved)
+
+    def test_path_map_refuses_unsafe_targets(self):
+        def gone(dest):
+            (dest / "tools" / "foundation" / "runs.py").unlink()
+        outside = self.tmp / "outside.py"
+        outside.write_text("x\n")
+        self.map_fails("a", f"tools/foundation/runs.py {outside}\n", gone)
+        self.map_fails("b", "tools/foundation/runs.py ../outside.py\n", gone)
+        self.map_fails("c", "tools/foundation/runs.py a/../b.py\n", gone)
+
+        def link(dest):
+            gone(dest)
+            (dest / "real.py").write_text("x\n")
+            os.symlink("real.py", dest / "alt.py")
+        self.map_fails("d", "tools/foundation/runs.py alt.py\n", link)
+
+    def test_path_map_must_be_a_readable_regular_file(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "real-map").write_text("# nothing\n")
+        os.symlink("real-map", dest / ".foundation-paths")
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+        (dest / ".foundation-paths").unlink()
+        (dest / ".foundation-paths").write_text("# x\n")
+        (dest / ".foundation-paths").chmod(0)
+        try:
+            if os.access(dest / ".foundation-paths", os.R_OK):
+                self.skipTest("running as a user that reads mode 000")
+            self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+        finally:
+            (dest / ".foundation-paths").chmod(0o644)
+
+    def test_hash_failure_fails_and_records_nothing_empty(self):
+        dest = self.copy("demo", project_name="demo")
+        runs = dest / "tools" / "foundation" / "runs.py"
+        runs.chmod(0)
+        try:
+            if os.access(runs, os.R_OK):
+                self.skipTest("running as a user that reads mode 000")
+            for verb in ("update", "check"):
+                self.assertNotEqual(sh(["sh", ".githooks/manifest", verb], dest, check=False).returncode, 0, verb)
+        finally:
+            runs.chmod(0o644)
+
+    def test_editing_the_map_shows_as_drift(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "check").mkdir(parents=True)
+        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
+        sh(["sh", ".githooks/manifest", "update"], dest)
+        self.assertIn(".foundation-paths", (dest / "foundation.manifest").read_text())
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+        (dest / ".foundation-paths").write_text("# edited\ntools/foundation/runs.py tools/check/runs.py\n")
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+
+    def test_manifest_has_no_map_line_without_a_map(self):
+        dest = self.copy("demo", project_name="demo")
+        self.assertNotIn(".foundation-paths", (dest / "foundation.manifest").read_text())
+
     def test_without_engine_only_shared_hook_scripts(self):
         dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
         self.assertFalse((dest / "tools").exists())
