@@ -12,6 +12,7 @@ install: ## create .venv from the pinned requirements and install the git hooks
 	$(PYTHON) -m venv .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
 {% if with_engine %}	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
+	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
 	$(MAKE) install-git
 {% else %}	git config core.hooksPath .githooks
 {% endif %}

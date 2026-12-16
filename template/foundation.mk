@@ -1,4 +1,4 @@
-.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender seal unlock lock backup approve add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
+.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
 # not change. In lint-extra a missing tool is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool
@@ -40,6 +40,9 @@ scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in 
 # Needs copier (requirements-drift.txt): CI installs it from the hash-locked file. A local run uses the venv's copier.
 drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI job drift-rerender)
 	$(RUN) tools.foundation drift-rerender
+
+foundation-update: ## [V=vX.Y.Z]  copier update on a clean tree, then show how policy.toml, Makefile, .claude/settings.json ... differ from the template
+	$(RUN) tools.foundation foundation-update $(if $(V),--ref "$(V)")
 
 # Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent. Key steps need a person at a terminal.
 RUN = $(PY) -I -P tools/foundation/launch.py

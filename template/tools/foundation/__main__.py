@@ -101,6 +101,17 @@ def cmd_drift_rerender(_args):
     return 1 if problems else 0
 
 
+def cmd_foundation_update(args):
+    """Update the shared files from repo-foundation, then show how the files copier never overwrites differ from the new template."""
+    diff = drift.update(ROOT, args.ref)
+    print("foundation-update: the shared files are updated and foundation.manifest rewritten. Review `git diff`, run make gate, commit.")
+    print("copier never overwrites policy.toml, Makefile, .claude/settings.json, AGENTS.md and the other project-owned files, so a")
+    print("new rule in them is not applied. Their differences from a fresh render of the new release (- is yours, + is the template's):")
+    print("".join(diff) if diff else "  none")
+    print("Take over by hand what you want (docs/keys-runbook.md, section 'Update the foundation').")
+    return 0
+
+
 def cmd_scan_message(args):
     """The commit-msg hook: refuse a message that holds a secret-shaped value or a sealed word (never printing the value)."""
     words = scan_words()
@@ -251,6 +262,8 @@ def main(argv=None):
     p.add_argument("base")
     p.add_argument("head")
     sub.add_parser("drift-rerender")
+    p = sub.add_parser("foundation-update")
+    p.add_argument("--ref")
     p = sub.add_parser("backup")
     p.add_argument("dest")
     p = sub.add_parser("verify-backup")
@@ -274,9 +287,9 @@ def main(argv=None):
             if problems:
                 print("\n".join(problems))
             return 1 if problems else 0
-        if args.cmd in ("scan-message", "scan-push", "scan-range", "drift-rerender"):
+        if args.cmd in ("scan-message", "scan-push", "scan-range", "drift-rerender", "foundation-update"):
             handlers = {"scan-message": cmd_scan_message, "scan-push": cmd_scan_push, "scan-range": cmd_scan_range,
-                        "drift-rerender": cmd_drift_rerender}
+                        "drift-rerender": cmd_drift_rerender, "foundation-update": cmd_foundation_update}
             return handlers[args.cmd](args)
         if args.cmd == "backup":
             print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")

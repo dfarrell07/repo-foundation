@@ -822,6 +822,40 @@ class Render(unittest.TestCase):
         self.assertIn("# mine", (dest / "policy.toml").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
+    def test_the_manifest_records_the_template_commit_and_the_check_ignores_that_line(self):
+        dest = self.copy("demo", project_name="demo")
+        first = (dest / "foundation.manifest").read_text().splitlines()[0]
+        self.assertEqual(first, "# template: v0.0.1")
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+        old = "\n".join(ln for ln in (dest / "foundation.manifest").read_text().splitlines() if not ln.startswith("#")) + "\n"
+        (dest / "foundation.manifest").write_text(old)  # a manifest of an older release has no comment line
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+    def test_foundation_update_refuses_a_dirty_tree_and_then_updates_and_shows_the_files_copier_keeps(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "policy.toml").write_text((dest / "policy.toml").read_text() + "# mine\n")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        (dest / "notes.md").write_text("dirty\n")
+        dirty = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest, check=False)
+        self.assertNotEqual(dirty.returncode, 0)
+        self.assertIn("clean", dirty.stderr)
+        (dest / "notes.md").unlink()
+        tools = self.tpl / "template" / "tools" / "foundation"
+        (tools / "seal.py").write_text((tools / "seal.py").read_text() + "\n# new in template\n")
+        make = self.tpl / "template" / "Makefile.jinja"
+        make.write_text(make.read_text() + "\n# new makefile line in the template\n")
+        sh(["git", "commit", "-qam", "change"], self.tpl)
+        sh(["git", "tag", "v0.0.2"], self.tpl)
+        done = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest)
+        self.assertIn("# new in template", (dest / "tools" / "foundation" / "seal.py").read_text())
+        self.assertIn("# mine", (dest / "policy.toml").read_text())
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+        self.assertEqual((dest / "foundation.manifest").read_text().splitlines()[0], "# template: v0.0.2")
+        self.assertIn("never overwrites", done.stdout)
+        self.assertIn("+# new makefile line in the template", done.stdout)  # the diff of the kept Makefile against a fresh render
+        self.assertIn("-# mine", done.stdout)  # and policy.toml: the project's own line is what a fresh render lacks
+
     def update_from_v030(self):
         """A project rendered at v0.3.0 (the last release before the quality tier), updated to the working tree of this branch."""
         tags = subprocess.run(["git", "tag", "--list", "v0.3.0"], cwd=ROOT, capture_output=True, text=True).stdout
