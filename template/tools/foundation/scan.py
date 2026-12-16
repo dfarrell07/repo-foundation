@@ -153,7 +153,21 @@ def units_dir_name(root):
         return "units"
 
 
+# The engine's identity files are `identity-<bundle>.txt` (seal.BUNDLES; this file runs alone, so the names are repeated: a test compares
+# them). Any other `identity*` name that is not there, or holds no key, is a document (`docs/identity-model.txt`).
+IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent))?(?:\.\w+)?")
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
+
+
+def holds_key(root, rel):
+    """True for a file in this checkout that holds an age secret key."""
+    if root is None:
+        return False
+    path = Path(root) / rel
+    try:
+        return path.is_file() and not path.is_symlink() and bool(AGE_SECRET.search(path.read_text(errors="replace")))
+    except OSError:
+        return False
 
 
 def holds_no_key(root, rel):
@@ -187,7 +201,7 @@ def path_findings(line, root, tracked):
             found.append("a path into a folder of unsealed data")
         name = parts[-1].casefold()
         is_key = any(fnmatch.fnmatchcase(name, pat) for pat in KEY_FILE_PATTERNS) and not name.endswith(CODE_SUFFIXES)
-        doc = name.startswith("identity") and holds_no_key(root, rel)
+        doc = name.startswith("identity") and (holds_no_key(root, rel) or (not IDENTITY_FILE.fullmatch(name) and not holds_key(root, rel)))
         if is_key and (len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)) and not doc:
             found.append("an identity or key file")
     return found

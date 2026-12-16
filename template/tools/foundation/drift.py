@@ -174,8 +174,8 @@ def version(ref):
 
 
 def commit_of(repo, ref):
-    done = subprocess.run(["git", "--git-dir", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True, text=True,
-                          check=False)
+    cmd = ["git", "--git-dir", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
@@ -189,7 +189,8 @@ def is_older(root, old_ref, new_ref, src):
         old, new = (commit_of(tmp, r) for r in (old_ref, new_ref)) if clone.returncode == 0 else (None, None)
         if not old or not new:
             return True
-        return subprocess.run(["git", "--git-dir", tmp, "merge-base", "--is-ancestor", old, new], capture_output=True, check=False).returncode != 0
+        cmd = ["git", "--git-dir", tmp, "merge-base", "--is-ancestor", old, new]
+        return subprocess.run(cmd, capture_output=True, check=False).returncode != 0
 
 
 def refuse_downgrade(root, ref):

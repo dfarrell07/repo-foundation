@@ -1203,7 +1203,7 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Docs: https://example.com/houses/a/unlocked/x", root=repo), [])
         self.assertEqual(scan("Docs: ok\n# houses/a/unlocked/x", root=repo), [])
         (repo / "policy.toml").write_text('[repo]\nname = "acme"\n')
-        self.assertEqual(scan("Docs: .config/acme/identity-x", root=repo),
+        self.assertEqual(scan("Docs: .config/acme/identity-agent.txt", root=repo),
                          ["line 1: an identity or key file", "line 1: a path into the approval store"])
         self.assertEqual(scan("Docs: sk-" + "a1" * 12), ["line 1: an API key (sk-...)"])
         self.assertEqual(scan("Docs: sk-learn-pipeline-helpers"), [])
@@ -1252,6 +1252,14 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Docs: see docs/a/unlocked/x", root=repo), [])  # no such folder here, and not the units folder's shape
         self.assertEqual(scan("Docs: see units/a/unlocked/x", root=repo), [])
 
+    def test_the_identity_file_names_follow_the_bundles(self):
+        seal_src = (ROOT / "template" / "tools" / "foundation" / "seal.py").read_text()
+        bundles = re.search(r"^BUNDLES = \((.*?)\)", seal_src, re.M).group(1)
+        names = [n.strip().strip('"') for n in bundles.split(",") if n.strip()]
+        self.assertTrue(names)
+        for name in names:
+            self.assertTrue(self.scan.IDENTITY_FILE.fullmatch(f"identity-{name}.txt"), name)
+
     def test_message_scan_bare_folder_and_a_tracked_doc_named_like_a_key(self):
         repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, repo)
@@ -1264,7 +1272,9 @@ class HouseScanCompat(unittest.TestCase):
         scan = self.scan.scan_message
         self.assertEqual(scan("Docs: see docs/identity-model.txt", root=repo), [])  # a tracked file that holds no key
         self.assertEqual(scan("Docs: see docs/identity-real.txt", root=repo), ["line 1: an identity or key file"])
-        self.assertEqual(scan("Docs: see docs/identity-gone.txt", root=repo), ["line 1: an identity or key file"])
+        self.assertEqual(scan("Docs: see docs/identity-gone.txt", root=repo), [])  # a name that is not an identity file and is not there
+        for text in ("docs/identity-human.txt", "~/keys/identity-agent.txt", "docs/identity.txt", "x/identity.key"):
+            self.assertEqual(scan(f"Docs: see {text}", root=repo), ["line 1: an identity or key file"], text)  # the engine's own names
         for text in ("Docs: see plots/a/unlocked", "Docs: see plots/a/private", "Docs: plots/a/originals."):
             self.assertEqual(scan(text, root=repo), ["line 1: a path into a folder of unsealed data"], text)
 
