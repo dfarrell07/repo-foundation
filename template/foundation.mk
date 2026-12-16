@@ -18,7 +18,7 @@ lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job);
 	if command -v actionlint >/dev/null 2>&1; then actionlint || exit 1; else miss actionlint; fi; \
 	z=$$(command -v zizmor || echo .venv/bin/zizmor); \
 	if [ -x "$$z" ]; then "$$z" --offline .github/workflows || exit 1; else miss zizmor; fi; \
-	if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --no-banner --redact || exit 1; else miss gitleaks; fi
+	if command -v gitleaks >/dev/null 2>&1; then gitleaks git --no-banner --redact || exit 1; else miss gitleaks; fi
 
 install-git: ## set core.fsync committed and core.hooksPath .githooks (safe to repeat; `make install` runs it)
 	git config core.fsync committed
