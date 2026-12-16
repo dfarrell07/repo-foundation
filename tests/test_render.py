@@ -1186,6 +1186,34 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Docs: the private key and identity matter", root=repo), [])
         self.assertEqual(scan("Docs: src/identity.py and docs/keys.md", root=repo), [])
 
+    def test_message_scan_reads_a_path_inside_quotes_backticks_and_brackets_and_skips_system_paths(self):
+        scan = self.scan.scan_message
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        sh(["git", "init", "-q", "-b", "main"], repo)
+        (repo / "policy.toml").write_text('[repo]\nname = "acme"\n')
+        unsealed = ["line 1: a path into a folder of unsealed data"]
+        for text in ("Docs: see `units/a/unlocked/human/x`", 'Docs: see "units/a/unlocked/x"', "Docs: see (units/a/private/x)",
+                     "Docs: see 'units/a/originals/x'", "Docs: see [units/a/unlocked/x]", "Docs: the folder units/a/unlocked",
+                     "Docs: the folder `units/a/unlocked`"):
+            self.assertEqual(scan(text, root=repo), unsealed, text)
+        self.assertEqual(scan("Docs: key at `~/keys/a.key`", root=repo), ["line 1: an identity or key file"])
+        self.assertEqual(scan("Docs: key at (~/keys/a.key)", root=repo), ["line 1: an identity or key file"])
+        for text in ("Docs: see /private/var/folders/ab/T/x", "Docs: see /private/tmp/x", "Docs: see /private/etc/hosts",
+                     "Docs: see `/private/var/db`"):
+            self.assertEqual(scan(text, root=repo), [], text)  # macOS keeps /var, /tmp and /etc under /private
+        self.assertEqual(scan("Docs: merge branch 'a/private/b'", root=repo), [])  # a branch name in a merge message is not a path
+
+    def test_message_scan_shape_follows_the_units_folder_of_the_project(self):
+        scan = self.scan.scan_message
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        sh(["git", "init", "-q", "-b", "main"], repo)
+        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
+        self.assertEqual(scan("Docs: see plots/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
+        self.assertEqual(scan("Docs: see docs/a/unlocked/x", root=repo), [])  # no such folder here, and not the units folder's shape
+        self.assertEqual(scan("Docs: see units/a/unlocked/x", root=repo), [])
+
     def test_message_scan_bare_folder_and_a_tracked_doc_named_like_a_key(self):
         repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, repo)

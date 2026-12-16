@@ -126,9 +126,18 @@ def tracked_paths(root):
     return {p for p in done.stdout.split("\0") if p} if done.returncode == 0 else None
 
 
+LEADING = "`\"'(<[{"
+MERGE_LINE = re.compile(r"Merge (?:branch|remote-tracking branch|pull request|tag) ")  # git's own text: a branch name is no path
+SYSTEM_PATH = re.compile(r"/private/(?:var|tmp|etc)(?:/|$)")  # where macOS keeps /var, /tmp and /etc
+
+
 def path_words(line):
+    if MERGE_LINE.match(line):
+        return
     for word in line.split():
-        word = word.rstrip(TRAILING)
+        word = word.lstrip(LEADING).rstrip(TRAILING)
+        if SYSTEM_PATH.match(word):
+            continue
         if word and "://" not in word and "@" not in word and re.match(r"[\w.~/-]", word[0]):
             yield word
 
