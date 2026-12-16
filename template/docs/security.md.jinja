@@ -57,10 +57,13 @@ as drift.
   determined command gets past it (`docs/guard.md` lists the known holes). The hard limits are file permissions, the OS account
   boundary and the refusals of the unlock commands.
 - The real control is owner review. Any change to an engine file (`tools/foundation/`, `foundation.mk`, `.githooks/`,
-  `Makefile`, `policy.toml`, `.claude/`) can switch a protection off, so the owner reviews every pull request that touches one before
-  it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged. "What is merged" is the local
+  `Makefile`, `policy.toml`, `.claude/`, `.copier-answers.yml`) can switch a protection off, so the owner reviews every pull request
+  that touches one before it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged. "What is merged" is the local
   `origin/main` ref, which `git fetch` updates: a person or program with write access to the checkout can move that ref
   (`git update-ref`), so this is a check against mistakes and a changed engine, not against someone who owns the account.
   The engine runs with bytecode kept in a private temporary folder, so a planted `.pyc` in the repository is not run.
+- A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change the
+  owner has read, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
+  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it.
 - Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
   keep to itself: see the rules in `AGENTS.md`.

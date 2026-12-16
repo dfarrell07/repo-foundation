@@ -45,10 +45,21 @@ def mapped(root):
     return found
 
 
+UNMAPPABLE = (".githooks/", "tests/")  # the hooks and the shared tests stay where the template puts them: a moved test no longer runs
+
+
 def compare(root, fresh):
-    """Problems: a shared file of the fresh render that is missing in this checkout or differs from it."""
+    """Problems: a shared file of the fresh render that is missing in this checkout or differs from it. A file a `.foundation-paths`
+    map keeps elsewhere is compared at its mapped path, unless it is one that cannot be mapped (the hooks, the tests) or the target is
+    unsafe (absolute, a `..` part, a symlink)."""
     where = mapped(root)
     problems = []
+    for rel, to in sorted(where.items()):
+        target = Path(root) / to
+        if rel.startswith(UNMAPPABLE) or Path(to).is_absolute() or ".." in Path(to).parts or target.is_symlink():
+            problems.append(f"{rel}: cannot be mapped to {to} (the hooks and the tests stay in place; a target is relative, "
+                            "has no .. part and is not a symlink)")
+            where.pop(rel)
     for rel in listed(fresh, ".foundation-managed"):
         mine = Path(root) / where.get(rel, rel)
         theirs = Path(fresh) / rel
@@ -59,6 +70,11 @@ def compare(root, fresh):
         elif mine.read_bytes() != theirs.read_bytes():
             problems.append(f"{rel}: differs from the template at the pinned commit")
     return problems
+
+
+def mapped_notes(root):
+    """One line per shared file that `.foundation-paths` keeps elsewhere: the owner sees each at review."""
+    return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
 
 
 def rerender(root, python=None):

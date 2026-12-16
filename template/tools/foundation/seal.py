@@ -525,7 +525,8 @@ def refuse_unmerged(unit, name):
             )
 
 
-ENGINE_PATHS = ("tools", ".githooks", "foundation.mk", "Makefile", "GNUmakefile", "makefile", "policy.toml", ".claude")
+ENGINE_PATHS = ("tools", ".githooks", "foundation.mk", "Makefile", "GNUmakefile", "makefile", "policy.toml", ".claude",
+                ".copier-answers.yml")  # its _src_path and _commit feed `make foundation-update`, which runs the template with --trust
 
 
 def _git(top, *args):

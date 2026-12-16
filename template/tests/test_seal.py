@@ -931,6 +931,20 @@ class Bundles(unittest.TestCase):
         git("fetch", "-q", "origin")
         seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
 
+    def test_the_copier_answers_file_counts_as_an_engine_file(self):
+        """`_src_path` and `_commit` there feed `make foundation-update` (copier update --trust), which runs the template's code."""
+        git = self.git_checkout()
+        (self.tmp / ".copier-answers.yml").write_text("_commit: v1\n_src_path: https://example.invalid/t\n")
+        git("add", ".copier-answers.yml")
+        git("commit", "-q", "-m", "answers")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        seal.refuse_unreviewed_engine(self.house)
+        (self.tmp / ".copier-answers.yml").write_text("_commit: v1\n_src_path: https://example.invalid/other\n")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.refuse_unreviewed_engine(self.house)
+        self.assertIn(".copier-answers.yml", str(caught.exception))
+
     def test_lost_key_restore_with_the_recovery_key_and_a_replacement(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)

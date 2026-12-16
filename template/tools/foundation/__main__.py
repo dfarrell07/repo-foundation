@@ -99,6 +99,8 @@ def cmd_drift_rerender(_args):
     problems = drift.rerender(ROOT)
     for problem in problems:
         print(f"drift: {problem}", file=sys.stderr)
+    for note in drift.mapped_notes(ROOT):
+        print(f"drift: note: {note}", file=sys.stderr)
     if not problems:
         print("drift-rerender: the shared files match the template at the pinned commit")
     return 1 if problems else 0

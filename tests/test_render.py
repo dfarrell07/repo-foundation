@@ -694,6 +694,24 @@ class Render(unittest.TestCase):
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
 
+    def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        (dest / "tools" / "check").mkdir()
+        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
+        kept = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest)
+        self.assertIn("tools/foundation/runs.py is kept at tools/check/runs.py", kept.stderr)  # the owner sees every mapped file
+        (dest / "tests" / "test_seal.py").rename(dest / "docs" / "moved.txt")  # the test no longer runs, the hashes still match
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\ntests/test_seal.py docs/moved.txt\n")
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+        done = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("tests/test_seal.py: cannot be mapped", done.stderr)
+
     def test_docs_state_the_limits_and_the_chat_rule(self):
         dest = self.copy("demo", project_name="demo")
         security = (dest / "docs" / "security.md").read_text()
