@@ -1654,6 +1654,23 @@ class Drift(unittest.TestCase):
                 drift.refuse_downgrade(self.root, old)
             drift.refuse_downgrade(self.root, new)
 
+    def test_update_checks_the_source_before_copier_runs_it_with_trust(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        answers = self.root / ".copier-answers.yml"
+        for text in ("_src_path: /tmp/elsewhere\n_commit: v0.5.0\n", "_src_path: https://example.org/o/r\n_commit: v0.5.0\n",
+                     "_commit: v0.5.0\n", "_src_path: gh:owner/name\n"):
+            answers.write_text(text)
+            ran = []
+
+            def fake(cmd, ran=ran, **kwargs):
+                ran.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with self.subTest(text=text), mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": ""}), \
+                    mock.patch.object(drift.subprocess, "run", fake), self.assertRaises(seal.SealError):
+                drift.update(self.root)
+            self.assertFalse([c for c in ran if "copier" in c], ran)
+
     def test_a_describe_form_that_is_older_is_refused_without_the_repository(self):
         (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1-4-gabc1234\n")
         for older in ("v0.5.1-3-gdef5678", "v0.5.0", "v0.5.1"):
