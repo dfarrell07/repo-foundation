@@ -65,6 +65,8 @@ as drift.
   The engine runs with bytecode kept in a private temporary folder, so a planted `.pyc` in the repository is not run.
 - A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change the
   owner has read, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
-  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it.
+  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it. It renders only a GitHub template source
+  and, in CI, fails when `origin/main` is missing (the job fetches the full history): the source in `.copier-answers.yml` must equal the
+  one on `origin/main`, so a pull request cannot point the render at its own template.
 - Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
   keep to itself: see the rules in `AGENTS.md`.

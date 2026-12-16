@@ -40,14 +40,23 @@ for a person. Neither replaces file permissions.
 
 - `age -d` / `age --decrypt` (decrypting is for the unlock commands), `--no-verify`, `git commit -n`, any mention of
   `core.hooksPath` (also `-c core.hooksPath=...`) and `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`: the hooks are neither skipped nor
-  moved by an agent. Git takes option prefixes, so any `--no-v...` word is refused too (`--no-veri`). Writes to everything under
-  `tools/foundation/` (`seal.py`, the scans, the drift check), `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and
+  moved by an agent. Git takes option prefixes, so any `--no-v...` word is refused too (`--no-veri`, which also stops
+  `wget --no-verbose`). A `git commit` is also read with shell quoting, so `git -C 'my dir' commit -n` and `-sn` are caught, and any
+  `alias.` setting on a git command line (`git -c alias.c=...`, `git config alias.x ...`) is refused. A direct `copier update`, `copy` or
+  `recopy` is refused: the update goes through `make foundation-update` (a person's), which refuses a downgrade (a release or describe
+  form older than the pin, or a commit or branch that is not a descendant of the pin in the template repository). Writes to everything
+  under `tools/foundation/` (`seal.py`, the scans, the drift check; also by `git checkout`, `git restore`, `git rm`, `rm -r tools/foundation`
+  or `rm -r tools`), `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and
   `GNUmakefile` are refused like the guard: the guard reads the allowed hosts, the words and the project name from `policy.toml`, so
   an agent that could edit it would loosen the guard. An existing project adds the matching `Edit(...)` deny rules by hand.
 - Web access needs a listed host: WebFetch, `curl` and `wget` only reach hosts under `[net] allow` in `policy.toml` (a host and its
   sub-domains). The host is read as curl reads it (a URL with a backslash, whitespace or a `?` or `#` before an `@` does not pass),
-  and `curl` and `wget` may be given only flags, a few flag values (`-o file`, `--max-time 5`) and listed URLs: a bare host, a config,
-  input-file or proxy flag (`-K`, `--url`, `-x`, `wget -i`) is refused; WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
+  and `curl` and `wget` may be given only the flags listed in the guard (harmless ones such as `-sSL`, `-o file`, `-H 'Accept: x'`,
+  `-X GET`, `--max-time 5`, in the `--flag value` and `--flag=value` forms) and listed URLs. Any other flag is refused, so a proxy, a
+  `--connect-to`, `--resolve`, config, input-file or URL flag (`-K`, `--url`, `-x`, `--socks5=...`, `wget -i`), a bare host and an extra
+  word all are, and so is a command that sets a proxy variable (`ALL_PROXY=`, `https_proxy=`), `CURL_HOME=`, `XDG_CONFIG_HOME=`,
+  `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: ask the owner to
+  extend the list); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
 - Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
   text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.`, spaces and a
   camelCase step separate parts, and a plural `s` counts, so `alarm_panel`, `alarmPanel` and `alarms` hit and `alarmist` does not). The refusal never
