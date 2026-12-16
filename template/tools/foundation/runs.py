@@ -31,8 +31,9 @@ RC_INACTIVE = "Remote Control inactive"
 RUN_LIMIT = 4 * 3600  # seconds one claude run may take
 GRACE = 5  # seconds between TERM and KILL for a run that hit its limit
 SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.-]{0,80}")  # a session's name, safe inside the sender's prompt
-# A run uses the login, not an API key or another provider, and does not inherit another session's identity.
-DROP_ENV = re.compile(r"ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDECODE$|CLAUDE_CONFIG_DIR$")
+# A run uses the login, not an API key or another provider, does not inherit another session's identity, and does not
+# inherit the switch that changes which account connectors load.
+DROP_ENV = re.compile(r"ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDECODE$|CLAUDE_CONFIG_DIR$|ENABLE_CLAUDEAI_MCP_SERVERS$")
 
 
 def clean_env(env=None):

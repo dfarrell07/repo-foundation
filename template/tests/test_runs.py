@@ -298,6 +298,11 @@ class Send(Base):
                                          "HOME": "h", "CLAUDE_CONFIG_DIR": "c"}), {"HOME": "h"})
         self.assertIn("ENV:CLAUDECODE=unset USE=unset BASE=unset", self.log())
 
+    def test_the_connector_switch_is_not_inherited(self):
+        self.assertEqual(runs.clean_env({"ENABLE_CLAUDEAI_MCP_SERVERS": "true", "HOME": "h"}), {"HOME": "h"})
+        os.environ["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
+        self.assertNotIn("ENABLE_CLAUDEAI_MCP_SERVERS", runs.clean_env())
+
     def test_a_session_that_is_not_there_is_not_reached(self):
         gone = self.root / "gone"
         gone.write_text("#!/bin/sh\necho '{\"type\":\"user\",\"message\":{\"content\":[]}}'\n")

@@ -4,6 +4,7 @@
 # differs from the manifest. Change the template, not the copy: a local edit shows up here.
 top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)  # copier runs its task in a scratch copy with no .git
 cd "$top" || exit 1
+toppath=$(pwd -P)
 list=.foundation-managed
 manifest=foundation.manifest
 [ -f "$list" ] || { echo "manifest: no $list" >&2; exit 1; }
@@ -11,8 +12,57 @@ sum() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 paths=$(grep -v '^#' "$list" | grep -v '^$')
-# shellcheck disable=SC2086  # paths hold no spaces, by the rule above
-now=$(sum $paths) || { echo "manifest: a path in $list is missing" >&2; exit 1; }
+# Optional .foundation-paths: lines "template-path project-path" for a shared file this project keeps elsewhere; the
+# manifest still names the template path, the hash is of the project path. The template copy must then be absent, no
+# .githooks/* path can move, and a target is relative, has no .. segment and is not a symlink. The map file is itself
+# hashed into the manifest, so editing it shows as drift. Parsed once, here.
+map=.foundation-paths
+mapdata=
+if [ -L "$map" ]; then
+    echo "manifest: $map is a symlink" >&2; exit 1
+elif [ -e "$map" ]; then
+    [ -f "$map" ] && [ -r "$map" ] || { echo "manifest: $map is not a readable file" >&2; exit 1; }
+    if grep -q "$(printf '\r')" "$map"; then echo "manifest: $map: map has CR characters (use LF line endings)" >&2; exit 1; fi
+    # comments: whole-line (leading whitespace allowed) and trailing "  # text"
+    mapdata=$(sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]][[:space:]]*#.*$//' "$map" | grep -v '^[[:space:]]*$')
+    printf '%s\n' "$mapdata" | while read -r from to extra; do
+        [ -n "$from" ] || continue
+        if [ -z "$to" ] || [ -n "$extra" ]; then
+            echo "manifest: $map: want 'template-path project-path', got: $from $to $extra" >&2; exit 1
+        fi
+        case $from in .githooks/*) echo "manifest: $map: $from cannot be mapped" >&2; exit 1 ;; esac
+        case /$to/ in
+        //*|*/../*|*/-*) echo "manifest: $map: unsafe target $to" >&2; exit 1 ;;
+        esac
+        if [ -L "$to" ]; then echo "manifest: $map: $to is a symlink" >&2; exit 1; fi
+        # a symlinked parent directory must not lead outside the repository
+        if parent=$(cd "$(dirname "$to")" 2>/dev/null && pwd -P); then
+            case $parent/ in "$toppath"/*) ;; *) echo "manifest: $map: $to resolves outside the repository" >&2; exit 1 ;; esac
+        fi
+    done || exit 1
+fi
+now=
+for path in $paths; do
+    real=$path
+    if [ -n "$mapdata" ]; then
+        to=$(printf '%s\n' "$mapdata" | awk -v p="$path" '$1 == p { print $2; exit }')
+        if [ -n "$to" ]; then
+            [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "manifest: $path and its mapped copy $to both exist" >&2; exit 1; }
+            real=$to
+        fi
+    fi
+    [ -f "$real" ] || { echo "manifest: $real (for $path) is missing" >&2; exit 1; }
+    hash=$(sum -- "$real") || { echo "manifest: cannot hash $real" >&2; exit 1; }
+    hash=${hash%% *}
+    [ -n "$hash" ] || { echo "manifest: empty hash for $real" >&2; exit 1; }
+    now="${now:+$now
+}$hash  $path"
+done
+if [ -e "$map" ]; then
+    hash=$(sum -- "$map") || { echo "manifest: cannot hash $map" >&2; exit 1; }
+    now="$now
+${hash%% *}  $map"
+fi
 case $1 in
 update)
     printf '%s\n' "$now" > "$manifest"
