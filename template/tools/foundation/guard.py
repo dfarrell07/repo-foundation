@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -353,7 +354,56 @@ def host_allowed(host, policy):
     return bool(host) and any(host == a or host.endswith("." + a) for a in allow)
 
 
-URL_HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/@\s'\"]*@)?([^/:?#\s'\"]+)")
+REDIRECT = re.compile(r"\d*>>?&?\s*\S*")
+WEB_WORD = re.compile(r"[^\s'\"]+")
+# What curl and wget may be given: flags, the value words of a few flags, and URLs on a listed host. Anything else is a host or a
+# file that this check cannot read (a bare `evil.example`, a config or input-file flag, a proxy).
+WEB_VALUE_FLAGS = {"curl": ("--output", "--max-time", "--retry", "--connect-timeout", "--max-redirs"),
+                   "wget": ("--output-document", "--tries", "--timeout", "--output-file")}
+WEB_VALUE_SHORT = {"curl": "omr", "wget": "OoTt"}  # the letters that take the next word (-m: curl's --max-time)
+WEB_BAD_LONG = ("--url", "--config", "--input-file", "--proxy", "--preproxy", "--next", "--base", "--execute")
+WEB_BAD_SHORT = {"curl": "Kx", "wget": "iBe"}
+
+
+def url_host(url):
+    """The host the URL names, read the way curl does (userinfo ends at the last `@` before the first `/`, `?` or `#`), or None for
+    anything that is not a plain http(s) URL (whitespace, control characters and backslashes are refused: clients differ on them)."""
+    if re.search(r"[\s\\\x00-\x1f\x7f]", url):
+        return None
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018  (a bad port raises)
+    except ValueError:
+        return None
+    return parts.hostname if parts.scheme.lower() in ("http", "https") else None
+
+
+def web_command_ok(segment, policy):
+    """Whether every word that follows curl or wget in this segment is a flag (not one that names a config, input list or proxy),
+    the value of a flag that takes a file or number, or a URL whose host is listed under [net] allow."""
+    words = WEB_WORD.findall(REDIRECT.sub(" ", segment))
+    names = [w.rsplit("/", 1)[-1].lower() for w in words]
+    tool = next((n for n in names if n in ("curl", "wget")), None)
+    if tool is None:
+        return False
+    skip = False
+    for word in words[names.index(tool) + 1:]:
+        if skip:
+            skip = False
+        elif word.startswith("--"):
+            flag = word.split("=", 1)[0]
+            if flag in WEB_BAD_LONG:
+                return False
+            skip = "=" not in word and flag in WEB_VALUE_FLAGS[tool]
+        elif word.startswith("-") and len(word) > 1:
+            if set(word[1:]) & set(WEB_BAD_SHORT[tool]):
+                return False
+            skip = word[-1] in WEB_VALUE_SHORT[tool]
+        elif not host_allowed(url_host(word), policy):
+            return False
+    return not skip
+
+
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 PUBLISHING = re.compile(
@@ -367,8 +417,7 @@ def check_outbound(tool, tool_input, command, root):
     words = protected_words(policy)
     if tool == "WebFetch":
         url = text_field(tool_input, "url")
-        host = URL_HOST.match(url)
-        if not host or not host_allowed(host.group(1), policy):
+        if not host_allowed(url_host(url), policy):
             return "fetching a page sends text out: list its host under [net] allow in policy.toml (a person edits it)"
         if word_hit(" ".join(str(v) for v in tool_input.values()), words):
             return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
@@ -384,9 +433,10 @@ def check_outbound(tool, tool_input, command, root):
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
     if OUTBOUND.search(command):
-        hosts = URL_HOST.findall(command)
-        if not hosts or not all(host_allowed(h, policy) for h in hosts):
-            return "curl and wget send text out: name only hosts listed under [net] allow in policy.toml (a person edits it)"
+        segments = [seg for seg in SEGMENT_END.split(command) if OUTBOUND.search(seg)]
+        if "\n" in command or not all(web_command_ok(seg, policy) for seg in segments):
+            return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
+                    "(a person edits it), no bare hosts, config, input-file or proxy flags")
     if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(command, words):
         return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
                 "web request or PR text: leave it out")
