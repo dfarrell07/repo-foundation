@@ -57,15 +57,16 @@ PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
-# Project-relative; never written by an agent: the guard, its settings, the sealing code and the make rules that run it. Shared files
-# change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), ("tools", "foundation", "guard.py"), ("tools", "foundation", "seal.py"), ("foundation.mk",),
-                  ("GNUmakefile",))
+# Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
+# that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
+# Shared files change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile.
+SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",))
 
 
-SELF_WHY = "the guard, the sealing code, foundation.mk and the agent settings are changed by a person"
-SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, guard.py, seal.py or foundation.mk next to a writing word is refused, "
-                    "a commit message too: put the message in a file and run `git commit -F file`)")
+SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk and the agent settings "
+            "are changed by a person")
+SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .githooks, policy.toml, guard.py, seal.py or foundation.mk next to a "
+                    "writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
 
 
 def fold(text):
@@ -239,8 +240,9 @@ COMMANDS = re.compile(
 )
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
-    r"(?<![\w.-])\.claude(?![\w.-])|(?<![\w-])(?:guard|seal)\.py(?![\w-])|(?<![\w.-])(?:foundation\.mk|GNUmakefile)(?![\w.-])", re.I)
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|tools/foundation)", re.I)  # later words are relative to it
+    r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
+    r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])", re.I)
+SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
@@ -288,7 +290,8 @@ def writes_self(text):
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
             return True
     return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text)
-                and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|guard\.py|seal\.py|foundation\.mk|GNUmakefile)", text))
+                and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py"
+                              r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
 
 
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)

@@ -243,7 +243,12 @@ class Files(GuardCase):
         for path in (".claude/settings.json", "tools/foundation/guard.py"):
             self.assertIsNone(self.path_why("Read", path))
         self.assertIsNotNone(self.path_why("Edit", "tools/foundation/seal.py"))  # the sealing code is as protected as the guard
-        self.assertIsNone(self.path_why("Edit", "tools/foundation/scan.py"))
+        for path in ("tools/foundation/scan.py", "tools/foundation/history.py", "tools/foundation/drift.py", "policy.toml", ".githooks/pre-push",
+                     ".githooks/manifest"):  # the scans, the hooks and the policy they read are as protected as the guard
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Edit", path))
+                self.assertIsNotNone(self.path_why("Write", self.root / path))
+                self.assertIsNone(self.path_why("Read", path))
         self.assertIsNone(self.path_why("Edit", "notes/.claude.md"))
 
     def test_a_dollar_sign_is_refused_only_as_a_variable_reference(self):
@@ -489,6 +494,10 @@ class Shell(GuardCase):
         "git pull && cat x > .claude/settings.json", "git checkout HEAD~5 -- tools/foundation/guard.py", "rsync -a x/ .claude/",
         "git stash && git checkout old -- .claude/", "ln -sf /tmp/x .claude", "touch .claude", "chmod 777 guard.py", "awk '{print}' x > guard.py",
         "sh -c 'cp x .claude'", "exec 3> .claude/x", "perl -pi -e 1 guard.py",
+        "echo x >> policy.toml", "sed -i s/a/b/ policy.toml", "cp x policy.toml", "python3 -c 'open(1)' policy.toml", "tee policy.toml < x",
+        "sed -i s/a/b/ .githooks/pre-push", "chmod -x .githooks/pre-push", "chmod a-x .githooks/*", "rm -r .githooks",
+        "git checkout HEAD~1 -- .githooks", "echo x > tools/foundation/scan.py", "cp x tools/foundation/history.py",
+        "cd .githooks && cp /tmp/x pre-push",
         "sed -n 'p;w .claude/x' a", "git commit -m x -- private/a",
     )
     ALLOWED = (
@@ -505,7 +514,8 @@ class Shell(GuardCase):
         "sed -n 1,40p tools/foundation/guard.py", "git diff -- .claude/ > /tmp/d", "git diff .claude/settings.json", "cat tools/foundation/guard.py",
         "ls .claude", "head -5 .claude/settings.json 2>&1", "grep -n hooks .claude/settings.json", "git log -p -- tools/foundation/guard.py | head",
         "diff .claude/settings.json /tmp/x", "cd tools/foundation && cat guard.py", "git show HEAD:tools/foundation/guard.py > /tmp/g",
-        "cat notes/.claude.md", "git commit -m 'costs $5'", "wc -l tests/test_guard.py",
+        "cat notes/.claude.md", "git commit -m 'costs $5'", "cat policy.toml", "git diff -- policy.toml", "ls .githooks",
+        "cat .githooks/pre-push", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
     def test_blocked_commands(self):
@@ -615,7 +625,8 @@ class Settings(unittest.TestCase):
                   f"~/.config/{guard.PROJECT}/**"]
         rules = [f"{tool}({place})" for tool in ("Read", "Edit") for place in places]
         rules += [f"Edit(/{units}/*/sealed/**)", "Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)",
-              "Edit(/foundation.mk)", "Edit(/GNUmakefile)", "Edit(/.claude/**)"]
+              "Edit(/foundation.mk)", "Edit(/GNUmakefile)", "Edit(/.claude/**)", "Edit(/policy.toml)", "Edit(/.githooks/**)",
+              "Edit(/tools/foundation/**)"]
         rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-yubikey", "recovery-key", "agent-key")]
         rules += ["Bash(python3 -m tools.foundation:*)", "Bash(.venv/bin/python -m tools.foundation:*)"]
         return rules
