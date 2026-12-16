@@ -31,7 +31,7 @@ def parse_answers(text, where="the answers file"):
         if line.startswith((" ", "- ")):
             if not open_body:
                 raise SealError(f"drift: {where} has a line that does not belong to any key ({line[:40]!r}); refusing")
-            if "'" in line or '"' in line:  # a quote here could open a scalar that swallows the keys after it
+            if any(c in line for c in "'\"[]{}&*!|>?"):  # a quote or flow bracket here could swallow the keys after it
                 raise SealError(f"drift: {where} has a quote in a list or mapping body ({line[:40]!r}); refusing")
             continue
         match = re.fullmatch(r"([A-Za-z_]\w*):(?:[ ]+(.*?))?[ ]*", line)
@@ -49,6 +49,8 @@ def parse_answers(text, where="the answers file"):
         elif value[:1] in tuple("{[&*!|>%@`?") or (key in STRICT_KEYS and (value[:1] in ("-", "#") or " #" in value or ": " in value
                                                                           or "'" in value or '"' in value)):
             raise SealError(f"drift: {where} has a value for {key} that is not plain; refusing")
+        if key in STRICT_KEYS and not value:
+            raise SealError(f"drift: {where} has an empty {key}; refusing")
         found[key] = value
         open_body = not value
     return found
