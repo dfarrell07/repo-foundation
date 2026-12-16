@@ -21,6 +21,8 @@ _exclude:
   - "{% if not with_engine %}.github{% endif %}"
   - "{% if not with_engine %}.githooks/pre-commit{% endif %}"
   - "{% if not with_engine %}.githooks/commit-msg{% endif %}"
+  - "{% if not with_engine %}.githooks/pre-push{% endif %}"
+  - "{% if not with_engine %}.githooks/prepare-commit-msg{% endif %}"
   - "{% if not with_engine %}ruff.toml{% endif %}"
   - "{% if not with_engine %}SECURITY.md{% endif %}"
   - "{% if not with_engine %}requirements-lint.in{% endif %}"

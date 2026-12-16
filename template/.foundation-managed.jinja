@@ -5,6 +5,8 @@
 {% if with_engine -%}
 .githooks/pre-commit
 .githooks/commit-msg
+.githooks/pre-push
+.githooks/prepare-commit-msg
 .github/workflows/ci.yml
 .github/workflows/monthly.yml
 ruff.toml
@@ -21,6 +23,7 @@ tests/test_seal.py
 tools/foundation/__init__.py
 tools/foundation/__main__.py
 tools/foundation/guard.py
+tools/foundation/history.py
 tools/foundation/policy.py
 tools/foundation/runs.py
 tools/foundation/scan.py

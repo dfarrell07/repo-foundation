@@ -14,6 +14,8 @@ import re
 import subprocess
 from pathlib import Path
 
+AGE_SECRET = re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{8,}")  # an age secret key, as age-keygen prints it
+
 TEXT_SUFFIXES = (".md", ".yml", ".yaml", ".toml", ".txt", ".json")
 
 SHAPES = (

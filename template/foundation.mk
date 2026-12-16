@@ -1,4 +1,4 @@
-.PHONY: lint lint-extra install-git seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+.PHONY: lint lint-extra install-git scan-range seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
 # not change. `gate: lint` only adds a prerequisite: the project's own `gate:` recipe line still runs. In lint-extra a missing tool
@@ -20,9 +20,17 @@ lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job);
 	if [ -x "$$z" ]; then "$$z" --offline .github/workflows || exit 1; else miss zizmor; fi; \
 	if command -v gitleaks >/dev/null 2>&1; then gitleaks git --no-banner --redact || exit 1; else miss gitleaks; fi
 
-install-git: ## set core.fsync committed and core.hooksPath .githooks (safe to repeat; `make install` runs it)
+install-git: ## set core.fsync committed, core.hooksPath .githooks and make every hook executable (safe to repeat; `make install` runs it)
 	git config core.fsync committed
 	git config core.hooksPath .githooks
+	chmod +x .githooks/*
+	@# .githooks/chain runs the global hook of the same name (commit-msg, prepare-commit-msg, pre-commit, pre-push), which this
+	@# repository's core.hooksPath shadows.
+	@for h in commit-msg prepare-commit-msg pre-commit pre-push chain; do [ -x ".githooks/$$h" ] || { echo "install-git: .githooks/$$h is missing" >&2; exit 1; }; done
+
+# The same scan as the pre-push hook, over the commits BASE..HEAD (CI runs it with a pull request's base and head).
+scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
+	$(PY) -m tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
 
 # Sealed bundles (docs/keys-runbook.md). HOUSE=<unit id> B=human|agent. Key steps need a person at a terminal.
 F = $(PY) -m tools.foundation $(if $(HOUSE),--house "$(HOUSE)")

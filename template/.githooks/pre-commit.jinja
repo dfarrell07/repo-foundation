@@ -7,4 +7,6 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/{{ project_name }}-hook.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 git checkout-index -a --prefix="$tmp/" || exit 1
 sh .githooks/manifest check || exit 1
-.venv/bin/python -m tools.{{ package }} check --content-root "$tmp"
+.venv/bin/python -m tools.{{ package }} check --content-root "$tmp" || exit 1
+# a global pre-commit hook still runs (this repository's core.hooksPath shadows it); chain is not exec'd: the trap must run after it
+CHAIN_HOOK=pre-commit sh .githooks/chain "$@"

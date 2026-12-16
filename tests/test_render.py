@@ -364,6 +364,90 @@ class Render(unittest.TestCase):
         hook.chmod(0o644)
         self.assertEqual(self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)}).returncode, 0)
 
+    def global_hooks(self, *names):
+        """A global hooksPath folder whose hooks (one per name) append their name to a log; returns (config file, log file)."""
+        folder = self.tmp / "global-hooks"
+        folder.mkdir(exist_ok=True)
+        log = self.tmp / "global-hooks.log"
+        for name in names:
+            hook = folder / name
+            hook.write_text(f"#!/bin/sh\necho {name} >> '{log}'\n")
+            hook.chmod(0o755)
+        config = self.tmp / "gitconfig"
+        config.write_text(f"[core]\n\thooksPath = {folder}\n")
+        return config, log
+
+    def hermetic(self, cmd, cwd, check=True):
+        """Like sh(), but with no global git config: the developer's own hooks and identity stay out."""
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        if check and done.returncode:
+            raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
+        return done
+
+    def remote_for(self, dest):
+        bare = self.tmp / "origin.git"
+        sh(["git", "init", "-q", "--bare", str(bare)], self.tmp)
+        sh(["git", "remote", "add", "origin", str(bare)], dest)
+        return bare
+
+    def push(self, dest, env=None):
+        return subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/heads/work"], cwd=dest, capture_output=True, text=True,
+                              timeout=120, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})})
+
+    def test_install_git_makes_hooks_executable_and_chains_every_global_hook(self):
+        dest = self.hook_project()
+        for hook in (dest / ".githooks").iterdir():
+            hook.chmod(0o644)
+        sh(["make", "install-git"], dest)
+        for name in ("pre-commit", "commit-msg", "prepare-commit-msg", "pre-push", "chain"):
+            self.assertTrue(os.access(dest / ".githooks" / name, os.X_OK), name)
+        config, log = self.global_hooks("pre-commit", "prepare-commit-msg", "commit-msg", "pre-push")
+        env = {"GIT_CONFIG_GLOBAL": str(config)}
+        self.remote_for(dest)
+        done = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "Docs: a clean message"], cwd=dest,
+                              capture_output=True, text=True, env={**os.environ, **env})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pushed = self.push(dest, env)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        self.assertEqual(sorted(set(log.read_text().split())), ["commit-msg", "pre-commit", "pre-push", "prepare-commit-msg"])
+
+    def test_pre_push_scans_every_commit_not_only_the_tip(self):
+        dest = self.hook_project()
+        self.remote_for(dest)
+        self.hermetic(["git", "push", "-q", "origin", "HEAD:refs/heads/main"], dest)
+        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        (dest / "houses" / "a" / "private").mkdir(parents=True)
+        (dest / "houses" / "a" / "private" / "n.md").write_text("x\n")
+        self.hermetic(["git", "add", "-f", "houses/a/private/n.md"], dest)
+        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: add a note"], dest)  # a hook that was skipped
+        self.hermetic(["git", "rm", "-q", "houses/a/private/n.md"], dest)
+        self.hermetic(["git", "commit", "-q", "-m", "Docs: remove it again"], dest)  # the tip is clean
+        pushed = self.push(dest)
+        self.assertNotEqual(pushed.returncode, 0)
+        self.assertIn("houses/a/private/n.md", pushed.stderr)
+        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(ranged.returncode, 0)
+        self.assertIn("houses/a/private/n.md", ranged.stderr)
+        token = "ghp_" + "a1B2c3D4" * 5
+        self.hermetic(["git", "reset", "-q", "--hard", base], dest)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: rotate {token}"], dest)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: a clean tip"], dest)
+        refused = self.push(dest)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("message", refused.stderr)
+        self.assertNotIn(token, refused.stderr)
+        self.hermetic(["git", "reset", "-q", "--hard", base], dest)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: fine"], dest)
+        self.assertEqual(self.push(dest).returncode, 0)
+        self.assertEqual(self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest).returncode, 0)
+
+    def test_ci_runs_the_range_scan_on_full_history(self):
+        dest = self.copy("demo", project_name="demo")
+        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("make scan-range", ci)
+        self.assertIn("fetch-depth: 0", ci.split("lint-extra:")[0])
+
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
         text = (dest / ".github" / "dependabot.yml").read_text()

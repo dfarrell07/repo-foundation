@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import policy, scan, seal
+from . import history, policy, scan, seal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,12 +42,49 @@ def check_all(root):
     return problems
 
 
-def cmd_scan_message(args):
-    """The commit-msg hook: refuse a message that holds a secret-shaped value or a sealed word (never printing the value)."""
-    words = list(policy.load(ROOT / "policy.toml").get("scan", {}).get("words", []))
-    local = ROOT / ".git" / "info" / "scan-words"  # untracked: words that must not be published in policy.toml
+def scan_words(root=ROOT):
+    words = list(policy.load(Path(root) / "policy.toml").get("scan", {}).get("words", []))
+    local = Path(root) / ".git" / "info" / "scan-words"  # untracked: words that must not be published in policy.toml
     if local.is_file():
         words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
+    return words
+
+
+def report_range(base, head, remote=None):
+    try:
+        problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
+    except history.HistoryError as e:
+        problems = [f"cannot scan the range: {e}"]
+    if problems:
+        print("refused, a commit in the range would publish data that is not allowed:", file=sys.stderr)
+        print("\n".join(f"  {p}" for p in problems), file=sys.stderr)
+        print("Fix it in the history (rebase or amend), not with a new commit on top: the old commit would still be pushed.",
+              file=sys.stderr)
+    return 1 if problems else 0
+
+
+def cmd_scan_push(args):
+    """The pre-push hook: stdin lines are `<local ref> <local sha> <remote ref> <remote sha>`; scan every commit each adds."""
+    status = 0
+    for line in sys.stdin.read().splitlines():
+        fields = line.split()
+        if len(fields) != 4:
+            continue
+        _, local, _, remote = fields
+        if history.ZERO.fullmatch(local):
+            continue  # a deletion pushes no commits
+        status |= report_range(remote, local, args.remote)
+    return status
+
+
+def cmd_scan_range(args):
+    """CI: the commits of a pull request or a push (base..head)."""
+    return report_range(args.base, args.head)
+
+
+def cmd_scan_message(args):
+    """The commit-msg hook: refuse a message that holds a secret-shaped value or a sealed word (never printing the value)."""
+    words = scan_words()
     found = scan.scan_message(Path(args.file).read_text(errors="replace"), words, ROOT)
     if found:
         print("commit-msg: refused, the message would publish data that is not sealed:", file=sys.stderr)
@@ -152,6 +189,11 @@ def main(argv=None):
     sub.add_parser("check")
     p = sub.add_parser("scan-message")
     p.add_argument("file")
+    p = sub.add_parser("scan-push")
+    p.add_argument("remote", nargs="?")
+    p = sub.add_parser("scan-range")
+    p.add_argument("base")
+    p.add_argument("head")
     p = sub.add_parser("backup")
     p.add_argument("dest")
     p = sub.add_parser("verify-backup")
@@ -171,8 +213,8 @@ def main(argv=None):
             if problems:
                 print("\n".join(problems))
             return 1 if problems else 0
-        if args.cmd == "scan-message":
-            return cmd_scan_message(args)
+        if args.cmd in ("scan-message", "scan-push", "scan-range"):
+            return {"scan-message": cmd_scan_message, "scan-push": cmd_scan_push, "scan-range": cmd_scan_range}[args.cmd](args)
         if args.cmd == "backup":
             print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
         elif args.cmd == "verify-backup":

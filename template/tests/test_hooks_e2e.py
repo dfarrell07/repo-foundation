@@ -211,7 +211,7 @@ class BackstopWhenTheHookIsSkipped(HookCase):
         self.a.write(rel)
         self.a.ok("add", "-f", rel)
         self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
-        self.a.ok("push", "-q", "origin", "main")
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
         done = self.clone("ci", venv=False).check()  # a clean clone, as CI has it
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn(f"{rel}: denied by policy", done.stderr)
