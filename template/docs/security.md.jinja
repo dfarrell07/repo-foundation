@@ -42,6 +42,7 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI `Gate` (shellcheck is skipped locally when not installed) |
 | `make test` | the unit tests, including the sealed-bundle and guard tests | gate, CI `Gate` |
 | commit-msg hook (`tools/foundation/scan.py`) | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
+| CI `Drift re-render` (`make drift-rerender`) | a shared file that differs from a fresh render of the template at the pinned commit, even when `foundation.manifest` was rewritten by hand | CI |
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI `Lint extra` (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the CI jobs above not succeeding | CI; the one required branch-protection check |
 | monthly workflow | `pip-audit` on the pinned requirements, the gate on macOS | CI, monthly and on demand |
@@ -49,3 +50,14 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 Dependabot proposes weekly bumps of the pinned Python packages. The workflows are shared files, so Dependabot does not bump
 their actions: those bumps come with a new repo-foundation release through `copier update`. Editing a pinned action in place shows
 as drift.
+
+## Limits
+
+- The agent guard is not a sandbox. Bash is a soft boundary: the guard reads the command text and cannot parse a shell, so a
+  determined command gets past it (`docs/guard.md` lists the known holes). The hard limits are file permissions, the OS account
+  boundary and the refusals of the unlock commands.
+- The real control is owner review. Any change to an engine file (`tools/foundation/`, `foundation.mk`, `.githooks/`,
+  `Makefile`, `policy.toml`, `.claude/`) can switch a protection off, so the owner reviews every pull request that touches one before
+  it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged.
+- Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
+  keep to itself: see the rules in `AGENTS.md`.

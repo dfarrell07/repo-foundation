@@ -579,6 +579,17 @@ class Render(unittest.TestCase):
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
 
+    def test_docs_state_the_limits_and_the_chat_rule(self):
+        dest = self.copy("demo", project_name="demo")
+        security = (dest / "docs" / "security.md").read_text()
+        self.assertIn("## Limits", security)
+        self.assertIn("Bash is a soft boundary", security)
+        self.assertIn("owner reviews every pull request that touches", security)
+        self.assertIn("Drift re-render", security)
+        agents = (dest / "AGENTS.md").read_text()
+        self.assertIn("Sealed facts said in chat go nowhere", agents)
+        self.assertIn("which make target the owner runs", agents)
+
     def test_ci_runs_the_rerender_job_and_the_aggregate_needs_it(self):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
