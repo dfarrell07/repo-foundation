@@ -284,8 +284,9 @@ class Render(unittest.TestCase):
 
     def test_commit_msg_hook_refuses_secret_shapes_and_sealed_words(self):
         dest = self.hook_project()
+        (dest / "houses" / "a" / "unlocked").mkdir(parents=True)  # a path is judged against the folders that exist
         token = "ghp_" + "a1B2c3D4" * 5
-        for message in (f"Docs: rotate {token}", "Docs: copy houses/a/unlocked/notes.txt", "Docs: add identity-human.txt",
+        for message in (f"Docs: rotate {token}", "Docs: copy houses/a/unlocked/notes.txt",
                         "Docs: -----BEGIN OPENSSH PRIVATE KEY-----"):
             done = self.commit(dest, message)
             self.assertNotEqual(done.returncode, 0, message)
@@ -300,11 +301,52 @@ class Render(unittest.TestCase):
         pol = dest / "policy.toml"
         pol.write_text(pol.read_text() + '\n[scan]\nwords = ["codename-x"]\n')
         self.assertNotEqual(self.commit(dest, "Docs: mention Codename-X here").returncode, 0)
+        (dest / "houses" / "a" / "unlocked").mkdir(parents=True)
         message = dest / "msg.txt"
-        message.write_text("Docs: fine\n# unlocked/a is only in a comment line\n")
-        done = subprocess.run(["git", "commit", "--allow-empty", "-q", "-F", str(message), "--cleanup=verbatim"], cwd=dest,
-                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        message.write_text("Docs: fine\n# houses/a/unlocked/x is only in a comment line, and git keeps no meaning in it\n")
+        done = self.commit_file(dest, message)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def commit_file(self, dest, message):
+        return subprocess.run(["git", "commit", "--allow-empty", "-q", "-F", str(message)], cwd=dest, capture_output=True, text=True,
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+
+    def test_commit_msg_hook_scans_secrets_on_comment_and_after_scissors_lines(self):
+        """`git commit -m/-F` keeps `#` lines and everything after a scissors line (cleanup=whitespace): they are published."""
+        dest = self.hook_project()
+        token = "ghp_" + "a1B2c3D4" * 5
+        done = subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "Docs: x", "-m", f"# {token}"], cwd=dest,
+                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("line 3", done.stderr)
+        self.assertNotIn(token, done.stderr)
+        message = dest / "msg.txt"
+        message.write_text(f"Docs: x\n# ------------------------ >8 ------------------------\n{token}\n")
+        self.assertNotEqual(self.commit_file(dest, message).returncode, 0)
+        git_dir = Path(sh(["git", "rev-parse", "--absolute-git-dir"], dest).stdout.strip())
+        (git_dir / "info").mkdir(exist_ok=True)
+        (git_dir / "info" / "scan-words").write_text("codename-y\n")
+        refused = self.commit(dest, "Docs: mention Codename-Y")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("a project word", refused.stderr)
+        self.assertNotIn("codename-y", refused.stderr.lower())
+
+    def test_commit_msg_hook_lets_merges_and_prose_through(self):
+        dest = self.hook_project()
+        for branch in ("private/topic", "feature/unlocked/x"):
+            sh(["git", "checkout", "-q", "-b", branch], dest)
+            sh(["git", "commit", "--allow-empty", "-q", "-m", "Docs: on a branch"], dest)
+            sh(["git", "checkout", "-q", "main"], dest)
+            done = subprocess.run(["git", "merge", "--no-ff", "-q", branch], cwd=dest, capture_output=True, text=True,
+                                  env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_MERGE_AUTOEDIT": "no"})
+            self.assertEqual(done.returncode, 0, branch + done.stderr)
+        head = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        self.assertEqual(len(head), 40)
+        for message in (f'Revert "Docs: x"\n\nThis reverts commit {head}.', "Docs: link https://example.com/private/page",
+                        "Merge remote-tracking branch 'origin/feature/unlocked/x'", "Docs: fix identity.py import",
+                        "Docs: config.key loader", "Docs: scikit sk-learn-pipeline-helpers"):
+            done = self.commit(dest, message)
+            self.assertEqual(done.returncode, 0, message + done.stderr)
 
     def test_commit_msg_hook_chains_to_the_global_hook(self):
         dest = self.hook_project()
@@ -557,10 +599,33 @@ class HouseScanCompat(unittest.TestCase):
     def test_fixed_clean_text_has_no_findings(self):
         self.assertEqual(self.scan.scan_text("name: front door\ncount: 3\n"), [])
 
+    def test_message_scan_judges_paths_by_the_repository(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        sh(["git", "init", "-q", "-b", "main"], repo)
+        (repo / "keys").mkdir()
+        (repo / "keys" / "server.key").write_text("x\n")
+        (repo / "keys" / "other.key").write_text("x\n")
+        (repo / "houses" / "a" / "unlocked").mkdir(parents=True)
+        sh(["git", "add", "keys/server.key"], repo)  # staged counts as tracked
+        scan = self.scan.scan_message
+        self.assertEqual(scan("Docs: see keys/server.key.", root=repo), ["line 1: an identity or key file"])
+        self.assertEqual(scan("Docs: config.key and keys/other.key", root=repo), [])  # not tracked or staged
+        self.assertEqual(scan("Docs: houses/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
+        self.assertEqual(scan("Docs: private/topic and unlocked/ in prose", root=repo), [])  # no such folder here
+        self.assertEqual(scan("Merge branch 'private/topic'", root=repo), [])
+        self.assertEqual(scan("Docs: https://example.com/houses/a/unlocked/x", root=repo), [])
+        self.assertEqual(scan("Docs: ok\n# houses/a/unlocked/x", root=repo), [])
+        self.assertEqual(scan("Docs: .config/house/identity-x"), ["line 1: a path into the approval store"])
+        self.assertEqual(scan("Docs: sk-" + "a1" * 12), ["line 1: an API key (sk-...)"])
+        self.assertEqual(scan("Docs: sk-learn-pipeline-helpers"), [])
+
     def test_message_scan_leaves_the_file_scan_alone(self):
         self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])
         self.assertEqual(self.scan.scan_message("Docs: x\n# unlocked/a in a comment\n"), [])
         self.assertEqual(self.scan.scan_message("Docs: see houses/a/unlocked/b"), ["line 1: a path into a folder of unsealed data"])
+        token = "ghp_" + "a1B2c3D4" * 5
+        self.assertEqual(self.scan.scan_message(f"Docs: x\n# {token}\n"), ["line 2: a GitHub token"])
 
 
 if __name__ == "__main__":

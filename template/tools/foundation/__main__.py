@@ -44,8 +44,11 @@ def check_all(root):
 
 def cmd_scan_message(args):
     """The commit-msg hook: refuse a message that holds a secret-shaped value or a sealed word (never printing the value)."""
-    words = policy.load(ROOT / "policy.toml").get("scan", {}).get("words", [])
-    found = scan.scan_message(Path(args.file).read_text(errors="replace"), words)
+    words = list(policy.load(ROOT / "policy.toml").get("scan", {}).get("words", []))
+    local = ROOT / ".git" / "info" / "scan-words"  # untracked: words that must not be published in policy.toml
+    if local.is_file():
+        words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
+    found = scan.scan_message(Path(args.file).read_text(errors="replace"), words, ROOT)
     if found:
         print("commit-msg: refused, the message would publish data that is not sealed:", file=sys.stderr)
         print("\n".join(f"  {f}" for f in found), file=sys.stderr)
