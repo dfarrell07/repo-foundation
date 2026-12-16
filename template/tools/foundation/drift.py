@@ -134,7 +134,7 @@ REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 def check_source(src, commit):
     """The render runs with --trust and the answers file is part of the pull request: only a GitHub template source and a plain ref are
     rendered (no local path, no other host, nothing copier or git could read as an option)."""
-    if not SOURCE.fullmatch(src) and os.environ.get("FOUNDATION_DRIFT_SOURCE") != src:  # the variable names one other source exactly
+    if not src or (not SOURCE.fullmatch(src) and os.environ.get("FOUNDATION_DRIFT_SOURCE") != src):  # one other, exact
         raise SealError(f"drift: _src_path {src!r} is not a GitHub template (gh:owner/name or https://github.com/owner/name); "
                         "refusing to render it (FOUNDATION_DRIFT_SOURCE=<that source> allows one other source)")
     if not REF.fullmatch(commit or ""):
@@ -291,6 +291,10 @@ def refuse_downgrade(root, ref):
 def update(root, ref=None, python=None):
     """`copier update` on a clean tree (conflicts marked inline), then the diff of the files copier keeps against a fresh render of the
     new release. Returns the diff lines. The update changes the working tree only: review it and commit it yourself."""
+    answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
+    check_source(answers.get("_src_path") or "", answers.get("_commit"))
+    if ref:
+        check_source(answers["_src_path"], ref)
     refuse_downgrade(root, ref)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
