@@ -151,7 +151,9 @@ def path_findings(line, root, tracked):
 def scan_message(raw, words=(), root=None):
     """Findings for a commit message file's text, as "line N: <kind>" (the matched text is never repeated). `root` is the
     repository: without it a path is judged by its shape alone and key files are not checked."""
-    extra = [re.compile(rf"(?<!\w){re.escape(w)}(?!\w)", re.I) for w in words if w]
+    # a whole part: `_` and `-` separate parts, so `alarm_panel` hits and `alarmist` does not
+    extra = [re.compile(rf"(?<![A-Za-z0-9]){r'[-_ .]+'.join(re.escape(x) for x in re.split(r'[-_ .]+', w))}(?![A-Za-z0-9])", re.I)
+             for w in words if w]
     tracked = tracked_paths(root) if root is not None else None
     store = approval_store(root) if root is not None else None
     found = []

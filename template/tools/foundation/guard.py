@@ -57,12 +57,15 @@ PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
-SELF_PROTECTED = ((".claude",), ("tools", "foundation", "guard.py"))  # project-relative; never written by an agent
+# Project-relative; never written by an agent: the guard, its settings, the sealing code and the make rules that run it. Shared files
+# change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile.
+SELF_PROTECTED = ((".claude",), ("tools", "foundation", "guard.py"), ("tools", "foundation", "seal.py"), ("foundation.mk",),
+                  ("GNUmakefile",))
 
 
-SELF_WHY = "the guard and the agent settings are changed by a person"
-SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude/guard.py next to a writing word is refused, a commit message too: "
-                    "put the message in a file and run `git commit -F file`)")
+SELF_WHY = "the guard, the sealing code, foundation.mk and the agent settings are changed by a person"
+SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, guard.py, seal.py or foundation.mk next to a writing word is refused, "
+                    "a commit message too: put the message in a file and run `git commit -F file`)")
 
 
 def fold(text):
@@ -112,7 +115,7 @@ def refusal(form, roots, write):
         rel = tuple(form[len(base) + 1:].split(os.sep))
         if any(key_name(p) for p in rel):
             return "identity and key files are for a person"
-        if write and any(rel[:len(own)] == own for own in SELF_PROTECTED):
+        if write and any(rel[:len(own)] == tuple(fold(n) for n in own) for own in SELF_PROTECTED):
             return SELF_WHY
     return None
 
@@ -235,7 +238,8 @@ COMMANDS = re.compile(
     re.I,
 )
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
-SELF_WORD = re.compile(r"(?<![\w.-])\.claude(?![\w.-])|(?<![\w-])guard\.py(?![\w-])", re.I)  # also bare: `cp x .claude`
+SELF_WORD = re.compile(  # also bare: `cp x .claude`
+    r"(?<![\w.-])\.claude(?![\w.-])|(?<![\w-])(?:guard|seal)\.py(?![\w-])|(?<![\w.-])(?:foundation\.mk|GNUmakefile)(?![\w.-])", re.I)
 SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|tools/foundation)", re.I)  # later words are relative to it
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
@@ -283,25 +287,106 @@ def writes_self(text):
                 return True
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
             return True
-    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|guard\.py)", text))
+    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text)
+                and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|guard\.py|seal\.py|foundation\.mk|GNUmakefile)", text))
+
+
+AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
+SKIP_HOOKS = re.compile(
+    r"(?<![\w-])--no-verify(?![\w-])|(?<![\w.-])git\s+(?:-\S+\s+)*commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
+    r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
+    re.I,
+)
+READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
 
 
 def check_command(command):
     """Refusal text for a shell command, or None."""
     text = command
+    if AGE_DECRYPT.search(text):
+        return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
+    if SKIP_HOOKS.search(text):
+        return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath): ask the owner"
     if COMMANDS.search(text):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):
-        return "the approval store and identity files are for a person"
+        return f"the approval store and identity files are for a person ({READ_HINT})"
     if KEY_WORD.search(text):
-        return "identity and key files are for a person"
+        return f"identity and key files are for a person ({READ_HINT})"
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
-                "(a commit message or PR body that names it counts: put it in a file, `git commit -F file`)")
+                f"(a commit message or PR body that names it counts: put it in a file, `git commit -F file`; {READ_HINT})")
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
         return "sealed bundles change only through the seal commands, run by a person"
     if writes_self(text):
         return SELF_COMMAND_WHY
+    return None
+
+
+def load_policy(root):
+    try:
+        with open(Path(root) / "policy.toml", "rb") as f:
+            return tomllib.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def word_hit(text, words):
+    """Whether text holds one of the words as a whole part: `_`, `-`, `.`, `/` and spaces separate parts, so `alarm_panel` and
+    `the-alarm` hit and `alarmist` does not. Case-insensitive."""
+    patterns = [r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", w.strip()))
+                for w in words if isinstance(w, str) and w.strip()]
+    return any(re.search(rf"(?<![A-Za-z0-9]){p}(?![A-Za-z0-9])", text, re.I) for p in patterns)
+
+
+def protected_words(policy):
+    """policy.toml [identifiers] words (an owner-filled list of names that must not leave) and [scan] words (sealed words)."""
+    return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
+
+
+def host_allowed(host, policy):
+    host = (host or "").casefold().rstrip(".")
+    allow = [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]
+    return bool(host) and any(host == a or host.endswith("." + a) for a in allow)
+
+
+URL_HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/@\s'\"]*@)?([^/:?#\s'\"]+)")
+OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
+GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
+PUBLISHING = re.compile(
+    r"(?<![\w.-])git\s+(?:-\S+\s+)*(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
+
+
+def check_outbound(tool, tool_input, command, root):
+    """Refusal text when a web tool or a command would send text out: to a host not in policy.toml [net] allow, or carrying a
+    protected word (a search query, a commit message, a branch name). The words are never echoed."""
+    policy = load_policy(root)
+    words = protected_words(policy)
+    if tool == "WebFetch":
+        url = text_field(tool_input, "url")
+        host = URL_HOST.match(url)
+        if not host or not host_allowed(host.group(1), policy):
+            return "fetching a page sends text out: list its host under [net] allow in policy.toml (a person edits it)"
+        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
+            return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
+        return None
+    if tool == "WebSearch":
+        if "websearch" not in [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]:
+            return "a web search sends text out: list \"websearch\" under [net] allow in policy.toml (a person edits it)"
+        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
+            return "the search holds a protected word (policy.toml [scan] words or [identifiers] words)"
+        return None
+    if command is None:
+        return None
+    if GH_GIST.search(command):
+        return "a gist publishes text: a person does that"
+    if OUTBOUND.search(command):
+        hosts = URL_HOST.findall(command)
+        if not hosts or not all(host_allowed(h, policy) for h in hosts):
+            return "curl and wget send text out: name only hosts listed under [net] allow in policy.toml (a person edits it)"
+    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(command, words):
+        return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
+                "web request or PR text: leave it out")
     return None
 
 
@@ -362,6 +447,8 @@ def decide(event, root=ROOT):
     tool, tool_input, cwd = event.get("tool_name"), event.get("tool_input"), event.get("cwd")
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         raise ValueError("the event has no tool_name and tool_input")
+    if tool in ("WebFetch", "WebSearch"):
+        return check_outbound(tool, tool_input, None, root)
     known = tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS
     if not known:
         return check_unrecognised(tool, tool_input, cwd, root)
@@ -381,7 +468,8 @@ def decide(event, root=ROOT):
         base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
-    return check_command(text_field(tool_input, "command"))
+    command = text_field(tool_input, "command")
+    return check_command(command) or check_outbound(tool, tool_input, command, root)
 
 
 def main(stream=None, root=ROOT):

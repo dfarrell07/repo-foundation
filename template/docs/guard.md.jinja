@@ -36,6 +36,18 @@ for a person. Neither replaces file permissions.
    - Input that is not valid JSON, or a checked tool call with a missing or retyped field, is blocked. So is a crash of
      the guard or a missing Python (the hook command ends in `|| exit 2`; other failure statuses would let the call through).
 
+## Also refused: bypasses and text leaving the project
+
+- `age -d` / `age --decrypt` (decrypting is for the unlock commands), `--no-verify`, `git commit -n`, any mention of
+  `core.hooksPath` (also `-c core.hooksPath=...`) and `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`: the hooks are neither skipped nor
+  moved by an agent. Writes to `tools/foundation/seal.py`, `foundation.mk` and `GNUmakefile` are refused like the guard.
+- Web access needs a listed host: WebFetch, `curl` and `wget` only reach hosts under `[net] allow` in `policy.toml` (a host and its
+  sub-domains); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
+- Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
+  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.` and spaces separate
+  parts, so `alarm_panel` hits and `alarmist` does not). The refusal never repeats the word. The default `[scan] words` list holds
+  sealed words (alarm, cctv, keypad, ...): prune the ones that are ordinary prose in this project.
+
 ## What is not enforced (Bash is a soft boundary)
 
 The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that

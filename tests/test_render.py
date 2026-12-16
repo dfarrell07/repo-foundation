@@ -288,7 +288,8 @@ class Render(unittest.TestCase):
         (dest / "houses" / "a" / "unlocked").mkdir(parents=True)  # a path is judged against the folders that exist
         token = "ghp_" + "a1B2c3D4" * 5
         for message in (f"Docs: rotate {token}", "Docs: copy houses/a/unlocked/notes.txt",
-                        "Docs: -----BEGIN OPENSSH PRIVATE KEY-----"):
+                        "Docs: -----BEGIN OPENSSH PRIVATE KEY-----", "Docs: the alarm_panel wiring", "Docs: Router-Admin page",
+                        "Docs: cctv, keypad and passcode", "Docs: gun-safe"):
             done = self.commit(dest, message)
             self.assertNotEqual(done.returncode, 0, message)
             self.assertIn("commit-msg: refused", done.stderr)
@@ -296,11 +297,12 @@ class Render(unittest.TestCase):
             self.assertNotIn(token, done.stderr + done.stdout)
         clean = self.commit(dest, "Docs: describe the private-repo rule\n\nWhy: public history is permanent.")
         self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertEqual(self.commit(dest, "Docs: an alarmist note on cityscapes").returncode, 0)  # whole parts only
 
     def test_commit_msg_hook_reads_project_words_and_ignores_comment_lines(self):
         dest = self.hook_project()
         pol = dest / "policy.toml"
-        pol.write_text(pol.read_text() + '\n[scan]\nwords = ["codename-x"]\n')
+        pol.write_text(re.sub(r"(?m)^words = \[\"alarm.*?\]$", 'words = ["codename-x"]', pol.read_text(), flags=re.S, count=1))
         self.assertNotEqual(self.commit(dest, "Docs: mention Codename-X here").returncode, 0)
         (dest / "houses" / "a" / "unlocked").mkdir(parents=True)
         message = dest / "msg.txt"
@@ -750,9 +752,12 @@ class Render(unittest.TestCase):
                               env={**os.environ, "PATH": "/usr/bin:/bin", "CI": ""})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("not installed, skipped", done.stdout + done.stderr)
-        # settings.json is written once: v0.3.0 named the config folder `house`; the owner renames it by hand after the update
+        # settings.json is written once: v0.3.0 named the config folder `house` and lacked later rules; the owner edits it by hand after the update
         settings = dest / ".claude" / "settings.json"
-        settings.write_text(settings.read_text().replace("~/.config/house/", "~/.config/legacy/"))
+        text = settings.read_text().replace("~/.config/house/", "~/.config/legacy/")
+        text = text.replace('"Edit(/tools/foundation/guard.py)",', '"Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)", '
+                            '"Edit(/foundation.mk)", "Edit(/GNUmakefile)",')
+        settings.write_text(text)
         sh(["make", "gate", f"PY={sys.executable}"], dest)
 
 
