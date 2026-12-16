@@ -447,12 +447,13 @@ def _approved_data():
         raise SealError(f"{f} is damaged; delete it and approve again") from e
 
 
-def approved(unit, name):
+def approved(unit, name, raw=None):
+    """True when the recipients are the ones approved on this computer. `raw`: the bytes the caller read once and goes on to use."""
     _, rec, _, _ = paths(unit, name)
     entry = _entry(unit, name)
     if isinstance(entry, dict):
         entry = entry.get("sha256")
-    return entry == recipients_hash(rec)
+    return entry == (hashlib.sha256(raw).hexdigest() if raw is not None else recipients_hash(rec))
 
 
 # --- operations ----------------------------------------------------------------------------------------------------
@@ -635,10 +636,12 @@ def seal(unit, name, owners, force=False):
         raise SealError(f"nothing to seal: {plain} does not exist (unlock first, or create the folder)")
     if not rec.exists():
         raise SealError(f"no {rec.name}: add recipients first (make add-yubikey)")
-    problems = check_recipients(name, parse_recipients(rec.read_text()), owners)
+    raw = rec.read_bytes()  # read once: what is checked, found approved and sealed to are these same bytes
+    parsed = parse_recipients(raw.decode(errors="replace"))
+    problems = check_recipients(name, parsed, owners)
     if problems:
         raise SealError("; ".join(problems))
-    if not approved(unit, name):
+    if not approved(unit, name, raw):
         raise SealError(f"{rec.name} was not approved on this computer: check its keys with the other owner, then make approve")
     files = read_tree(plain)
     side = sidecar(unit, name)
@@ -660,7 +663,7 @@ def seal(unit, name, owners, force=False):
     if age_path.exists() and sidecar_current(unit, name) and in_step(stamp, files, age_path):
         sealing_marker(unit, name).unlink(missing_ok=True)
         return False
-    cipher = age(["-R", str(rec)], pack(files))
+    cipher = age([arg for _, _, key in parsed for arg in ("-r", key)], pack(files))
     age_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_from_backup(plain.parent)
     marker = sealing_marker(unit, name)
@@ -671,7 +674,7 @@ def seal(unit, name, owners, force=False):
                         "make lock DISCARD=1, make unlock, re-apply them, then seal")
     stamp.unlink(missing_ok=True)
     atomic_write(age_path, cipher, 0o644)
-    atomic_write(side, (sealed_pair(unit, name) + "\n").encode(), 0o644)
+    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {file_sha(age_path)}\n".encode(), 0o644)
     write_stamp(stamp, files, age_path)
     marker.unlink(missing_ok=True)
     return True

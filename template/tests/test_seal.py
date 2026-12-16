@@ -77,6 +77,25 @@ class Bundles(unittest.TestCase):
             seal.unlock(self.house, "human", self.keys[who][0], OWNERS)
             self.assertEqual((self.human() / "codes.yml").read_text(), "secret one")
 
+    def test_a_recipient_added_after_the_approval_check_is_not_sealed_to(self):
+        """seal reads the recipients bytes once: the keys it seals to are the ones it checked and found approved."""
+        self.make()
+        evil = self.tmp / "evil.txt"
+        evil_key = keygen(evil)
+        real = seal.approved
+        rec = self.house / "sealed" / "human.recipients"
+
+        def approved_then_swapped(*args, **kwargs):
+            result = real(*args, **kwargs)
+            rec.write_text(rec.read_text() + f"# alpha spare\n{evil_key}\n")  # another process, right after the check
+            return result
+
+        with mock.patch.object(seal, "approved", approved_then_swapped):
+            self.assertTrue(seal.seal(self.house, "human", OWNERS))
+        with self.assertRaises(seal.SealError):
+            seal.age(["-d", "-i", str(evil)], (self.house / "sealed" / "human.age").read_bytes())
+        seal.age(["-d", "-i", str(self.keys["alpha"][0])], (self.house / "sealed" / "human.age").read_bytes())
+
     def test_unchanged_content_is_not_resealed(self):
         self.make()
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
