@@ -241,6 +241,35 @@ class Render(unittest.TestCase):
             os.symlink("real.py", dest / "alt.py")
         self.map_fails("d", "tools/foundation/runs.py alt.py\n", link)
 
+    def test_path_map_refuses_a_target_under_a_symlinked_parent(self):
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        (outside / "runs.py").write_text("x\n")
+
+        def link(dest):
+            (dest / "tools" / "foundation" / "runs.py").unlink()
+            os.symlink(outside, dest / "vendor")
+        self.map_fails("e", "tools/foundation/runs.py vendor/runs.py\n", link)
+
+    def test_path_map_allows_comments_with_indent_and_trailing(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "check").mkdir(parents=True)
+        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
+        (dest / ".foundation-paths").write_text(
+            "  # indented comment\n\t# tab comment\n   \ntools/foundation/runs.py tools/check/runs.py  # why\n")
+        sh(["sh", ".githooks/manifest", "update"], dest)
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+    def test_path_map_with_cr_characters_says_so(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "check").mkdir(parents=True)
+        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
+        (dest / ".foundation-paths").write_bytes(b"tools/foundation/runs.py tools/check/runs.py\r\n")
+        for verb in ("update", "check"):
+            r = sh(["sh", ".githooks/manifest", verb], dest, check=False)
+            self.assertNotEqual(r.returncode, 0, verb)
+            self.assertIn("map has CR characters", (r.stderr or "") + (r.stdout or ""), verb)
+
     def test_path_map_must_be_a_readable_regular_file(self):
         dest = self.copy("demo", project_name="demo")
         (dest / "real-map").write_text("# nothing\n")

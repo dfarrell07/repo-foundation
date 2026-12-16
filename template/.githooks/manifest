@@ -4,6 +4,7 @@
 # differs from the manifest. Change the template, not the copy: a local edit shows up here.
 top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)  # copier runs its task in a scratch copy with no .git
 cd "$top" || exit 1
+toppath=$(pwd -P)
 list=.foundation-managed
 manifest=foundation.manifest
 [ -f "$list" ] || { echo "manifest: no $list" >&2; exit 1; }
@@ -21,7 +22,9 @@ if [ -L "$map" ]; then
     echo "manifest: $map is a symlink" >&2; exit 1
 elif [ -e "$map" ]; then
     [ -f "$map" ] && [ -r "$map" ] || { echo "manifest: $map is not a readable file" >&2; exit 1; }
-    mapdata=$(grep -v '^#' "$map" | grep -v '^$')
+    if grep -q "$(printf '\r')" "$map"; then echo "manifest: $map: map has CR characters (use LF line endings)" >&2; exit 1; fi
+    # comments: whole-line (leading whitespace allowed) and trailing "  # text"
+    mapdata=$(sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]][[:space:]]*#.*$//' "$map" | grep -v '^[[:space:]]*$')
     printf '%s\n' "$mapdata" | while read -r from to extra; do
         [ -n "$from" ] || continue
         if [ -z "$to" ] || [ -n "$extra" ]; then
@@ -32,6 +35,10 @@ elif [ -e "$map" ]; then
         //*|*/../*|*/-*) echo "manifest: $map: unsafe target $to" >&2; exit 1 ;;
         esac
         if [ -L "$to" ]; then echo "manifest: $map: $to is a symlink" >&2; exit 1; fi
+        # a symlinked parent directory must not lead outside the repository
+        if parent=$(cd "$(dirname "$to")" 2>/dev/null && pwd -P); then
+            case $parent/ in "$toppath"/*) ;; *) echo "manifest: $map: $to resolves outside the repository" >&2; exit 1 ;; esac
+        fi
     done || exit 1
 fi
 now=
