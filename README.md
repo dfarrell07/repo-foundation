@@ -29,9 +29,10 @@ prints that comparison for you.
 
 ### v0.5.0 (engine hardening)
 
-After `copier update`, hand-edit what copier keeps: `.claude/settings.json` (Edit deny rules for `/tools/foundation/seal.py`, `/foundation.mk`
-and `/GNUmakefile`; the config folder name; `WebSearch` is allowed only with `"websearch"` in `policy.toml` `[net] allow`), `policy.toml`
-(a default `[scan] words` list) and a `Makefile` that still defines `drift:` or `gate:` (the recipes now live in `foundation.mk`).
+After `copier update`, hand-edit what copier keeps: `.claude/settings.json` (Edit deny rules for `/tools/foundation/**`, `/.githooks/**`,
+`/policy.toml`, `/foundation.mk` and `/GNUmakefile`; the config folder name; `WebSearch` is allowed only with `"websearch"` in `policy.toml`
+`[net] allow`), `policy.toml` (the template ships no `[scan] words` any more: keep your own list there) and a `Makefile` that still defines
+`drift:` or `gate:` (the recipes now live in `foundation.mk`).
 `foundation.manifest` now starts with a `# template:` line, and `.githooks/manifest update` runs only inside copier or with `--force`.
 `age` is required to run the tests (they fail without it). Python 3.12 or newer.
 

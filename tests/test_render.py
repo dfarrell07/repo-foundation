@@ -300,6 +300,9 @@ class Render(unittest.TestCase):
 
     def test_commit_msg_hook_refuses_secret_shapes_and_sealed_words(self):
         dest = self.hook_project()
+        pol = dest / "policy.toml"
+        self.assertIn("words = []", pol.read_text())  # the template ships no words: they are about the project's data
+        pol.write_text(pol.read_text().replace("words = []", 'words = ["alarm", "cctv", "keypad", "passcode", "gun", "router_admin", "city"]', 1))
         (dest / "houses" / "a" / "unlocked").mkdir(parents=True)  # a path is judged against the folders that exist
         token = "ghp_" + "a1B2c3D4" * 5
         for message in (f"Docs: rotate {token}", "Docs: copy houses/a/unlocked/notes.txt",
@@ -317,7 +320,7 @@ class Render(unittest.TestCase):
     def test_commit_msg_hook_reads_project_words_and_ignores_comment_lines(self):
         dest = self.hook_project()
         pol = dest / "policy.toml"
-        pol.write_text(re.sub(r"(?m)^words = \[\"alarm.*?\]$", 'words = ["codename-x"]', pol.read_text(), flags=re.S, count=1))
+        pol.write_text(pol.read_text().replace("words = []", 'words = ["codename-x"]', 1))
         self.assertNotEqual(self.commit(dest, "Docs: mention Codename-X here").returncode, 0)
         (dest / "houses" / "a" / "unlocked").mkdir(parents=True)
         message = dest / "msg.txt"
