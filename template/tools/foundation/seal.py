@@ -856,15 +856,16 @@ def remove_recipients(unit, names, owner=None, key=None):
             kept, notes = [], []  # notes: the comment lines above the next key; the last one is its label
             for line in rec.read_text().splitlines():
                 text = line.strip()
-                if text.startswith("#"):
+                if text.startswith("#") or not text:  # a blank line between a label and its key does not hide the label
                     notes.append(line)
                     continue
-                label = notes[-1].strip()[1:].split() if notes else []
-                if text and len(label) == 2:
+                labels = [i for i, n in enumerate(notes) if n.strip().startswith("#")]
+                label = notes[labels[-1]].strip()[1:].split() if labels else []
+                if len(label) == 2:
                     who, kind = label[0].lower(), label[1]
                     if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
                         removed.append((name, who, kind, text))
-                        kept += notes[:-1]  # the key's own label goes with it; a free comment above stays
+                        kept += notes[:labels[-1]]  # the key's own label (and the blank lines after it) go with it; a free comment stays
                         notes = []
                         continue
                 kept += notes

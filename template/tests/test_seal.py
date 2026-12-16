@@ -1071,6 +1071,18 @@ class Bundles(unittest.TestCase):
         self.assertIn("# another note", text)
         self.assertNotIn("# beta primary", text)
 
+    def test_a_blank_line_between_a_label_and_its_key_does_not_hide_the_key(self):
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(f"# alpha primary\n{self.keys['alpha'][1]}\n# beta primary\n\n{self.keys['beta'][1]}\n\n"
+                       f"# offline recovery\n{self.keys['offline'][1]}\n")
+        removed = seal.remove_recipients(self.house, ["human"], owner="beta")
+        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        text = rec.read_text()
+        self.assertNotIn(self.keys["beta"][1], text)
+        self.assertNotIn("# beta primary", text)
+        self.assertIn(self.keys["alpha"][1], text)
+        self.assertIn(self.keys["offline"][1], text)
+
     def test_removing_an_owner_keeps_a_recovery_key_that_carries_that_owners_name(self):
         recovery = keygen(self.tmp / "beta-paper.txt")
         seal.add_recipient(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
@@ -1343,6 +1355,20 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal, "age", side_effect=honest_age):
             seal.prove_key("age1" + "q" * 30, ["-i", "x"])  # the same message back: accepted
+
+
+class UnitFolder(unittest.TestCase):
+    def test_a_unit_id_may_hold_underscores_like_the_seal_rules_allow(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "policy.toml").write_text('[repo]\nunits_dir = "units"\n')
+        (root / "units" / "case_one").mkdir(parents=True)
+        self.assertEqual(cli.unit_dir(root, "case_one").name, "case_one")
+        self.assertEqual(cli.unit_dir(root, None).name, "case_one")  # the only unit
+        with self.assertRaises(seal.SealError):
+            cli.unit_dir(root, "Case_One")
+        with self.assertRaises(seal.SealError):
+            cli.unit_dir(root, "_x")
 
 
 class Pure(unittest.TestCase):

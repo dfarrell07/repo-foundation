@@ -29,8 +29,8 @@ def unit_dir(root, unit):
         if len(found) != 1:
             raise seal.SealError(f"--unit ID is required: name the {seal.UNIT_WORD} ({', '.join(found) or 'none exist yet'})")
         unit = found[0]
-    if not re.fullmatch(r"[a-z][a-z0-9-]*", unit):
-        raise seal.SealError(f"the {seal.UNIT_WORD} id is lowercase letters, digits and dashes")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]*", unit):
+        raise seal.SealError(f"the {seal.UNIT_WORD} id is lowercase letters, digits, dashes and underscores")
     d = base / unit
     if not d.is_dir():
         raise seal.SealError(f"no such {seal.UNIT_WORD}: {unit}")
