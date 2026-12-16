@@ -357,6 +357,25 @@ class Bundles(unittest.TestCase):
         self.assertIn("missing from the backup", str(caught.exception))
         self.assertIn(gone, str(caught.exception))
 
+    def test_a_backup_holds_the_ciphertext_recipients_and_sealed_to_files_and_nothing_else(self):
+        self.make("the codes")
+        seal.seal(self.house, "human", OWNERS)
+        sealed = self.house / "sealed"
+        for stray in ("notes.txt", "human.age.bak", ".human.sealing", "run.sh"):
+            (sealed / stray).write_text("x")
+        dest = self.tmp.parent / ("bk-suffix-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        seal.backup(self.tmp, dest)
+        names = {p.name for p in (dest / UNITS / "x" / "sealed").iterdir()}
+        self.assertTrue({"human.age", "human.recipients", "human.sealed-to"} <= names, names)
+        self.assertFalse(names & {"notes.txt", "human.age.bak", ".human.sealing", "run.sh"})
+        sums = dest / "SHA256SUMS"
+        (dest / UNITS / "x" / "sealed" / "run.sh").write_text("x")
+        sums.write_text(sums.read_text() + f"{seal.file_sha(dest / UNITS / 'x' / 'sealed' / 'run.sh')}  {UNITS}/x/sealed/run.sh\n")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.verify_backup(dest)
+        self.assertIn("unexpected line", str(caught.exception))
+
     def test_a_backup_restores_into_an_empty_folder_with_only_age_and_the_paper_key(self):
         """No repository, no Python tooling of ours: `age -d -i recovery.key human.age | tar -x` (docs/keys-runbook.md)."""
         self.make("the codes")
@@ -1207,14 +1226,15 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.remove_key(self.house, "age1" + "z" * 30, OWNERS)
         self.assertIn("not a recipient", str(caught.exception))
-        with self.assertRaises(seal.SealError):  # the only agent key goes only with a replacement
+        with self.assertRaises(seal.SealError) as only:  # the only agent key goes only with a replacement
             seal.remove_key(self.house, agent_key, OWNERS)
+        self.assertIn("only agent key", str(only.exception))  # the plain refusal, not a later check's wording
 
     def test_the_recovery_key_is_replaced_with_one_old_and_one_new_during_the_swap(self):
         new = keygen(self.tmp / "offline2.txt")
         with self.assertRaises(seal.SealError) as caught:
             seal.remove_key(self.house, self.keys["offline"][1], OWNERS)  # the only recovery key goes only with a replacement
-        self.assertIn("recovery", str(caught.exception))
+        self.assertIn("only recovery key", str(caught.exception))
         seal.add_recipient(self.house, ["human"], "offline", "recovery", new)
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])  # old + new: allowed
         warned = seal.bundle_warnings(self.house, "human")  # allowed, but the old paper still opens the bundle: the gate says so
@@ -1561,6 +1581,15 @@ class Drift(unittest.TestCase):
         (self.root / "link").symlink_to(outside)
         (self.root / ".foundation-paths").write_text("tools/foundation/guard.py link/guard.py\n")
         self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "cannot be mapped" in p])
+
+    def test_a_missing_or_extra_shared_file_is_named(self):
+        (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\ntools/foundation/new.py\n")
+        (self.root / ".foundation-managed").write_text((self.fresh / ".foundation-managed").read_text())
+        (self.root / "tools" / "foundation" / "guard.py").write_text("clean\n")
+        problems = drift.compare(self.root, self.fresh)
+        self.assertEqual(problems, ["tools/foundation/new.py: missing here"])
+        (self.root / "tools" / "foundation" / "new.py").write_text("x\n")
+        self.assertEqual(drift.compare(self.root, self.fresh), ["tools/foundation/new.py: not in the template at the pinned commit"])
 
     def test_the_list_of_shared_files_is_compared_too(self):
         (self.root / "tools" / "foundation" / "guard.py").write_text("clean\n")

@@ -505,6 +505,20 @@ class Render(unittest.TestCase):
         self.assertIn("adds an age secret key", ranged.stderr)
         self.assertNotIn(key, ranged.stderr)
 
+    def test_range_scan_finds_a_key_that_a_diff_filter_would_hide(self):
+        """A textconv filter (set in a clone's config, named by .gitattributes) prints something else than the file: the scan skips it."""
+        dest = self.hook_project()
+        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        key = "AGE-SECRET-KEY-1" + "B" * 40
+        self.hermetic(["git", "config", "diff.hide.textconv", "echo nothing-to-see"], dest)
+        (dest / ".gitattributes").write_text("docs/filtered.md diff=hide\n")
+        (dest / "docs" / "filtered.md").write_text(key + "\n")
+        self.hermetic(["git", "add", "-A"], dest)
+        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: add a page"], dest)
+        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(ranged.returncode, 0)
+        self.assertIn("adds an age secret key", ranged.stderr)
+
     def test_range_scan_reads_a_sealed_binary_file_that_is_not_utf8(self):
         """A real .age bundle is binary (0xff bytes): the scan must read it and say nothing, not crash on decoding the diff."""
         dest = self.hook_project()
