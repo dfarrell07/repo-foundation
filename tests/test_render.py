@@ -184,6 +184,132 @@ class Render(unittest.TestCase):
                     for word in words:
                         self.assertNotIn(word, text, f"{word} in {path}")
 
+    def test_quality_tier_files_are_rendered_and_managed(self):
+        dest = self.copy("demo", project_name="demo")
+        managed = (dest / ".foundation-managed").read_text()
+        for name in (".github/workflows/ci.yml", ".github/workflows/monthly.yml", ".githooks/commit-msg", "ruff.toml",
+                     "tools/foundation/scan.py"):
+            self.assertTrue((dest / name).is_file(), name)
+            self.assertIn(name, managed)
+        for name in ("SECURITY.md", ".gitattributes", ".github/dependabot.yml", "requirements-lint.txt", "requirements-lint.in",
+                     "requirements-audit.txt", "requirements-audit.in"):
+            self.assertTrue((dest / name).is_file(), name)
+        for hook in ("pre-commit", "commit-msg", "chain"):
+            self.assertTrue(os.access(dest / ".githooks" / hook, os.X_OK), f"{hook} is not executable")
+        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("name: All Checks Pass", ci)
+        self.assertIn("needs: [gate, lint-extra]", ci)
+        self.assertIn("if: always()", ci)
+        self.assertIn("cancel-in-progress: true", ci)
+        self.assertIn("make lint-extra", ci)
+        monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
+        for needle in ("schedule:", "workflow_dispatch:", "pip-audit", "macos-latest", "make gate"):
+            self.assertIn(needle, monthly)
+        for flow in (ci, monthly):
+            self.assertNotIn("paths-ignore", flow)
+            self.assertIn("permissions: {}", flow)
+            for line in flow.splitlines():
+                if "uses:" in line:
+                    self.assertRegex(line, r"uses: [\w./-]+@[0-9a-f]{40}  # v", line)
+        dependabot = (dest / ".github" / "dependabot.yml").read_text()
+        for needle in ("github-actions", "pip", "weekly", "groups:", 'prefix: "Chore:"'):
+            self.assertIn(needle, dependabot)
+        attrs = (dest / ".gitattributes").read_text()
+        self.assertIn("* text=auto eol=lf", attrs)
+        self.assertIn("*.age binary -diff -merge", attrs)
+        security = (dest / "SECURITY.md").read_text()
+        for needle in ("encryption", "security advisory", "Rotate", "purge"):
+            self.assertIn(needle, security)
+        checks = (dest / "docs" / "security.md").read_text().split("## Checks")[1]
+        for needle in ("make lint", "make lint-extra", "commit-msg", "gitleaks", "actionlint", "zizmor", "pip-audit", "All Checks Pass"):
+            self.assertIn(needle, checks)
+        self.assertIn("lint", (dest / "Makefile").read_text().split("gate:")[1].splitlines()[0])
+        for pinned in ("requirements-lint.txt", "requirements-audit.txt"):
+            text = (dest / pinned).read_text()
+            self.assertIn("--hash=sha256:", text)
+        self.assertRegex((dest / "requirements-lint.txt").read_text(), r"(?m)^ruff==\S+ \\$")
+        self.assertRegex((dest / "requirements-lint.txt").read_text(), r"(?m)^zizmor==\S+ \\$")
+        self.assertRegex((dest / "requirements-audit.txt").read_text(), r"(?m)^pip-audit==\S+ \\$")
+        sh(["sh", ".githooks/manifest", "check"], dest)
+
+    def test_lite_project_has_the_light_quality_files_only(self):
+        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
+        for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt"):
+            self.assertFalse((lite / name).exists(), name)
+        self.assertTrue((lite / ".gitattributes").is_file())
+        make = (lite / "Makefile").read_text()
+        self.assertNotIn("ruff", make)
+        self.assertNotIn("lint-extra", make)
+        done = sh(["make", "lint"], lite)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_make_lint_passes_and_lint_extra_skips_missing_tools(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["make", "lint", f"PY={sys.executable}"], dest)
+        bad = dest / "tools" / "demo" / "bad.py"
+        bad.write_text("import os\n")
+        self.assertNotEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode, 0)
+        bad.unlink()
+        env = {**os.environ, "PATH": "/usr/bin:/bin"}
+        done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for tool in ("actionlint", "zizmor", "gitleaks"):
+            self.assertIn(f"{tool} is not installed, skipped", done.stdout + done.stderr)
+
+    def hook_project(self, name="demo"):
+        dest = self.copy(name, project_name=name)
+        (dest / ".venv" / "bin").mkdir(parents=True)
+        py = dest / ".venv" / "bin" / "python"
+        py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        py.chmod(0o755)
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "Chore: initial import"], dest)  # hooks are still off: the pre-commit check wants a tracked policy.toml
+        sh(["git", "config", "core.hooksPath", ".githooks"], dest)
+        return dest
+
+    def commit(self, dest, message, env=None):
+        return subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", message], cwd=dest, capture_output=True, text=True,
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})})
+
+    def test_commit_msg_hook_refuses_secret_shapes_and_sealed_words(self):
+        dest = self.hook_project()
+        token = "ghp_" + "a1B2c3D4" * 5
+        for message in (f"Docs: rotate {token}", "Docs: copy houses/a/unlocked/notes.txt", "Docs: add identity-human.txt",
+                        "Docs: -----BEGIN OPENSSH PRIVATE KEY-----"):
+            done = self.commit(dest, message)
+            self.assertNotEqual(done.returncode, 0, message)
+            self.assertIn("commit-msg: refused", done.stderr)
+            self.assertIn("line 1", done.stderr)
+            self.assertNotIn(token, done.stderr + done.stdout)
+        clean = self.commit(dest, "Docs: describe the private-repo rule\n\nWhy: public history is permanent.")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+
+    def test_commit_msg_hook_reads_project_words_and_ignores_comment_lines(self):
+        dest = self.hook_project()
+        pol = dest / "policy.toml"
+        pol.write_text(pol.read_text() + '\n[scan]\nwords = ["codename-x"]\n')
+        self.assertNotEqual(self.commit(dest, "Docs: mention Codename-X here").returncode, 0)
+        message = dest / "msg.txt"
+        message.write_text("Docs: fine\n# unlocked/a is only in a comment line\n")
+        done = subprocess.run(["git", "commit", "--allow-empty", "-q", "-F", str(message), "--cleanup=verbatim"], cwd=dest,
+                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_commit_msg_hook_chains_to_the_global_hook(self):
+        dest = self.hook_project()
+        global_hooks = self.tmp / "global-hooks"
+        global_hooks.mkdir()
+        hook = global_hooks / "commit-msg"
+        hook.write_text("#!/bin/sh\necho global-refusal >&2\nexit 1\n")
+        hook.chmod(0o755)
+        config = self.tmp / "gitconfig"
+        config.write_text(f"[core]\n\thooksPath = {global_hooks}\n")
+        done = self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("global-refusal", done.stderr)
+        hook.chmod(0o644)
+        self.assertEqual(self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)}).returncode, 0)
+
     def test_drift_is_detected(self):
         dest = self.copy("demo", project_name="demo")
         (dest / "tools" / "foundation" / "seal.py").write_text("# edited\n")
