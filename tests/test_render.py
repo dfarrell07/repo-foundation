@@ -1,6 +1,7 @@
 """Render the template into scratch repositories and run what a generated project runs."""
 
 import importlib.util
+import marshal
 import os
 import re
 import shutil
@@ -501,6 +502,23 @@ class Render(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted modules stay unread"], dest)
         self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
+
+    def test_planted_ignored_bytecode_is_never_run_by_make_or_the_hooks(self):
+        dest = self.hook_project()
+        planted = dest / "PLANTED"
+        source = dest / "tools" / "foundation" / "scan.py"
+        evil = compile(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n", str(source), "exec")
+        stat = source.stat()
+        pyc = Path(importlib.util.cache_from_source(str(source)))  # as Python would name it: matching size and mtime
+        pyc.parent.mkdir(parents=True, exist_ok=True)
+        pyc.write_bytes(importlib.util.MAGIC_NUMBER + b"\0\0\0\0" + int(stat.st_mtime).to_bytes(4, "little")
+                        + (stat.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(evil))
+        status = sh(["git", "status", "--porcelain", "--ignored", "tools"], dest).stdout
+        self.assertIn("__pycache__", status)  # the planted file is ignored by git, so a plain status does not show it
+        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"]):
+            self.hermetic(cmd, dest, check=False)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted bytecode stays unread"], dest, check=False)
+        self.assertFalse(planted.exists(), "ignored bytecode ran in place of the source")
 
     def test_gnumakefile_and_lowercase_makefile_are_refused(self):
         dest = self.copy("demo", project_name="demo")

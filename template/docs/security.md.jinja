@@ -58,6 +58,9 @@ as drift.
   boundary and the refusals of the unlock commands.
 - The real control is owner review. Any change to an engine file (`tools/foundation/`, `foundation.mk`, `.githooks/`,
   `Makefile`, `policy.toml`, `.claude/`) can switch a protection off, so the owner reviews every pull request that touches one before
-  it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged.
+  it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged. "What is merged" is the local
+  `origin/main` ref, which `git fetch` updates: a person or program with write access to the checkout can move that ref
+  (`git update-ref`), so this is a check against mistakes and a changed engine, not against someone who owns the account.
+  The engine runs with bytecode kept in a private temporary folder, so a planted `.pyc` in the repository is not run.
 - Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
   keep to itself: see the rules in `AGENTS.md`.
