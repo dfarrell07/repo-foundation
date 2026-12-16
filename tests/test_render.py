@@ -123,6 +123,20 @@ class Render(unittest.TestCase):
         self.assertIn("UNIT=", (dest / "foundation.mk").read_text())
         self.assertIn("UNIT=<unit id>", runbook)
 
+    def test_runbook_covers_key_loss_recovery_new_computer_and_update(self):
+        dest = self.copy("demo", project_name="demo", units_dir="plots", unit_word="plot")
+        runbook = (dest / "docs" / "keys-runbook.md").read_text()
+        for needle in ("make remove-key PLOT=<unit id> KEY=", "## Replace the recovery paper", "age -d -i ../recovery.key",
+                       "| tar -x", "mkdir -p ~/.config/demo", "approve again for every checkout", "agent key", "session logs",
+                       "make foundation-update", "never overwrites", "/tools/foundation/seal.py", "/GNUmakefile"):
+            self.assertIn(needle, runbook)
+        self.assertNotIn("remove its line", runbook.lower())
+        drill = (dest / "docs" / "restore-drill.md").read_text()
+        self.assertNotIn("holds no checkout", drill)
+        self.assertIn("age-plugin-yubikey", drill)
+        self.assertIn("password manager", drill)
+        self.assertIn("on its own", drill)
+
     def test_make_install_git_sets_fsync_and_hooks_path_idempotently(self):
         dest = self.copy("demo", project_name="demo")
         for _ in range(2):

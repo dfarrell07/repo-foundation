@@ -25,7 +25,7 @@ below is only an example id.
 
 - Read or edit: `make unlock {{ unit_word | upper }}=<unit id> B=human`, edit, `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`. Commit the `.age` file.
 - Identity file for unlock: `age-plugin-yubikey --identity > ~/.config/{{ project_name }}/identity-human.txt` (public handle, not a secret).
-- Back up: `make backup DEST=/Volumes/backup/{{ project_name }}`; test a restore yearly, offline, from the paper recovery key.
+- Back up: `make backup DEST=/Volumes/backup/{{ project_name }}`; test a restore yearly, offline, from the paper recovery key (`docs/restore-drill.md`).
 
 ## Two owners edit
 
@@ -35,10 +35,65 @@ After an interrupted seal, further edits make `make seal` refuse (nothing is ove
 
 ## A key is lost or retired
 
-1. Remove its line from `sealed/human.recipients`, `make approve {{ unit_word | upper }}=<unit id>`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, `make seal {{ unit_word | upper }}=<unit id> B=human` (a changed recipients
-   file re-wraps the data), `make lock {{ unit_word | upper }}=<unit id> B=human`, commit `.age`, `.recipients` and `.sealed-to`. New ciphertext is no longer readable by that key.
-2. Rotate every secret the key could read: old history still opens with it.
-3. The other owner runs `make approve {{ unit_word | upper }}=<unit id>` after checking the change.
+Losing one primary key does not lock its owner out: that owner's spare is the way in until a new key is enrolled.
+
+1. On a computer with a key still in the list, `make remove-key {{ unit_word | upper }}=<unit id> KEY=age1...` (the lost key's public key, from
+   `sealed/human.recipients`; type the last 8 characters to confirm). It takes the key out of every bundle of the unit. A lost primary
+   is replaced by that owner's spare, which becomes the primary for now. It refuses when no spare is left, or when the key is the only
+   recovery or agent key, and it writes nothing unless every bundle stays valid.
+2. Enroll a new spare for that owner (`make add-yubikey {{ unit_word | upper }}=<unit id> OWNER=<owner> KIND=spare`, see "Enrolling a YubiKey from a
+   second computer"), then `make approve {{ unit_word | upper }}=<unit id>`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, `make seal {{ unit_word | upper }}=<unit id> B=human` (a changed
+   recipients file re-wraps the data), `make lock {{ unit_word | upper }}=<unit id> B=human`; the same for `B=agent`. Commit `.age`, `.recipients` and
+   `.sealed-to`.
+3. Rotate every secret the key could read: old history, backups and clones still open with it. Then `make backup` again and retire
+   the older backups.
+4. The other owner runs `make approve {{ unit_word | upper }}=<unit id>` after checking the change.
+
+## Replace the recovery paper
+
+The paper is lost, stolen or unreadable: make a new one first, remove the old one second.
+
+1. On an offline computer, `make recovery-key {{ unit_word | upper }}=<unit id>`. It prints the new paper block, asks for the passphrase again, decrypts the
+   block and compares it with the key before the recipient is added; an empty or wrong secret is refused. The bundle may now list two
+   recovery keys (the old and the new one), never more.
+2. `make approve`, then unlock, seal and lock each bundle, so new ciphertext opens with the new key.
+3. `make remove-key {{ unit_word | upper }}=<unit id> KEY=<the old recovery key>`, then approve, unlock, seal and lock again. Until then the old paper still
+   opens the bundle.
+4. Store the new paper in two off-site places, destroy the old one, `make backup`, and retire the older backups.
+
+## Recover with the paper key and no repository
+
+All you need is `age` and the backup folder (or just a unit's `human.age`). Decrypt the paper block with its passphrase into a file on
+an offline computer, then open the bundle (a plain tar of the files):
+
+```sh
+age -d paper-block.txt > recovery.key          # asks for the passphrase
+mkdir restored && cd restored
+age -d -i ../recovery.key /path/to/backup/{{ units_dir }}/<unit id>/sealed/human.age | tar -x
+```
+
+Delete `recovery.key` and the restored files when done.
+
+## A new or replaced computer, or a lost or stolen laptop
+
+1. Lost or stolen laptop: first remove its keys, as in "A key is lost or retired". A file key such as the agent key, if it was left at
+   `OUT=`, counts as lost: make a new one (`make agent-key`), seal the agent bundle to it and remove the old one. Change what was in
+   `{{ units_dir }}/*/unlocked/` and the secrets an agent session on it read; delete its session logs.
+2. On the new computer: `brew install age age-plugin-yubikey`, clone the repository, `make install`.
+3. Create the config folder before the identity file is redirected into it: `mkdir -p ~/.config/{{ project_name }}`, then
+   `age-plugin-yubikey --identity > ~/.config/{{ project_name }}/identity-human.txt`.
+4. `make approve {{ unit_word | upper }}=<unit id>` for each unit, checking the printed keys with the other owner. An approval belongs to a checkout path:
+   approve again for every checkout (a second clone or worktree) that you use.
+5. A new YubiKey is enrolled as in "Enrolling a YubiKey from a second computer".
+
+## Update the foundation
+
+`make foundation-update` (or `V=vX.Y.Z` for a named release) needs a clean working tree. It runs `copier update`, marks conflicts inline,
+rewrites `foundation.manifest` (its first line names the template release) and then prints how the files copier never overwrites differ
+from a fresh render of the new release: `policy.toml`, `Makefile`, `.claude/settings.json`, `AGENTS.md` and the other project-owned
+files. Review `git diff`, take over by hand what you want from that diff, run `make gate`, commit. An old `.claude/settings.json` needs
+hand edits after an update: the Edit deny rules for `/tools/foundation/seal.py`, `/foundation.mk` and `/GNUmakefile`, and the config
+folder name in `Edit(~/.config/{{ project_name }}/**)`.
 
 ## An owner leaves
 
