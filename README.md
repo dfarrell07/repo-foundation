@@ -38,7 +38,9 @@ After `copier update`, hand-edit what copier keeps: `.claude/settings.json` (Edi
 `make drift-rerender` and `make foundation-update` render only a GitHub template source (`gh:owner/name` or `https://github.com/owner/name`) and a
 plain ref, and refuse a `_src_path` that differs from `origin/main`'s (except in the adoption pull request, where `origin/main` has neither
 an answers file nor the engine: the source is only named in a warning and the owner checks it by hand); `FOUNDATION_DRIFT_SOURCE=<source>`
-allows one other source (the tests use it for a local snapshot). `foundation-update` refuses an older release than the pinned one, and the agent guard refuses
+allows one other source (the tests use it for a local snapshot). `.copier-answers.yml` is read strictly, both in the working tree and on `origin/main`: a
+top-level line that is not a plain `key: value` (quoted or explicit key, space before the colon, flow mapping) or a repeated key is refused, so this check
+and copier cannot read different sources. `foundation-update` refuses an older release than the pinned one, and the agent guard refuses
 `make foundation-update`, `remove-key` and `remove-owner`: a person runs them. The minimum copier version is 9.6.
 
 Test: `make test` renders the template and runs the generated project's gate.

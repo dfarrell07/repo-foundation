@@ -14,19 +14,31 @@ from pathlib import Path
 from .seal import SealError
 
 
+def parse_answers(text, where="the answers file"):
+    """The top-level `key: value` lines of a .copier-answers.yml, read strictly so that this reading and copier's YAML reading cannot
+    differ: a top-level line that is not a plain `key: value` (a quoted or explicit key, a space before the colon, a flow mapping, a
+    document marker) and a repeated key are refused. Comments, blank lines and indented or `- ` continuation lines are skipped."""
+    found = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith(("#", " ", "\t", "- ")):
+            continue
+        match = re.fullmatch(r"([A-Za-z_]\w*):(?:\s+(.*?))?\s*", line)
+        if not match:
+            raise SealError(f"drift: {where} has a line that is not a plain key: value ({line[:40]!r}); refusing")
+        if match.group(1) in found:
+            raise SealError(f"drift: {where} repeats the key {match.group(1)}; refusing")
+        found[match.group(1)] = (match.group(2) or "").strip("'\"")
+    return found
+
+
 def read_answers(root):
     """`_src_path` and `_commit` (and the other simple `key: value` lines) of .copier-answers.yml."""
     path = Path(root) / ".copier-answers.yml"
     try:
-        lines = path.read_text().splitlines()
-    except OSError as err:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
         raise SealError(f"drift: cannot read {path}: {err}") from err
-    found = {}
-    for line in lines:
-        match = re.fullmatch(r"([A-Za-z_]\w*):\s*(.*?)\s*", line)
-        if match:
-            found[match.group(1)] = match.group(2).strip("'\"")
-    return found
+    return parse_answers(text, "the working tree's .copier-answers.yml")
 
 
 def listed(base, name):
@@ -111,7 +123,16 @@ def check_source_unchanged(root, src, commit=None):
     origin/main has neither an answers file nor the engine (the pull request that adds the foundation) is the comparison skipped, with a
     note naming the adopted source, which the owner checks by hand; an origin/main with the engine but no answers file is refused."""
     main = "refs/remotes/origin/main"
-    have = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", main], capture_output=True, check=False)
+
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace", check=False,
+                                  timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SealError(f"drift: git {args[0]} failed ({type(exc).__name__}), so the template source cannot be compared "
+                            "with origin/main; refusing") from exc
+
+    have = git("rev-parse", "--verify", "--quiet", main)
     if have.returncode:
         if os.environ.get("CI"):
             raise SealError("drift: origin/main is not available, so the template source cannot be compared with the reviewed branch "
@@ -119,8 +140,7 @@ def check_source_unchanged(root, src, commit=None):
         return
 
     def listed(*paths):
-        done = subprocess.run(["git", "-C", str(root), "ls-tree", "--name-only", main, "--", *paths], capture_output=True, text=True,
-                              check=False)
+        done = git("ls-tree", "--name-only", main, "--", *paths)
         if done.returncode:
             raise SealError("drift: git could not list origin/main, so the template source cannot be compared with it; refusing")
         return bool(done.stdout.strip())
@@ -133,14 +153,15 @@ def check_source_unchanged(root, src, commit=None):
                 "confirm that is the intended template")
         print(f"::warning::{note}" if os.environ.get("GITHUB_ACTIONS") else note, file=sys.stderr)
         return
-    done = subprocess.run(["git", "-C", str(root), "show", f"{main}:.copier-answers.yml"], capture_output=True, text=True, check=False)
+    done = git("show", f"{main}:.copier-answers.yml")
     if done.returncode:
         raise SealError("drift: git could not read .copier-answers.yml on origin/main, so the template source cannot be compared with it; "
                         "refusing")
-    found = [m.group(1) for m in (re.fullmatch(r"[\"']?_src_path[\"']?:\s*(.*?)\s*", ln) for ln in done.stdout.splitlines()) if m]
-    if len(found) != 1:
-        raise SealError(f"drift: origin/main's .copier-answers.yml has {len(found)} _src_path lines, expected exactly one; refusing")
-    if found[0].strip("'\"") != src:
+    wanted = parse_answers(done.stdout, "origin/main's .copier-answers.yml").get("_src_path")
+    if wanted is None:
+        raise SealError("drift: origin/main's .copier-answers.yml has no _src_path, so the template source cannot be compared "
+                        "with it; refusing")
+    if wanted != src:
         raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
 
 

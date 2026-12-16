@@ -1724,6 +1724,39 @@ class Drift(unittest.TestCase):
                 drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
         self.assertIn("could not read .copier-answers.yml on origin/main", str(caught.exception))
 
+    def test_missing_or_hung_git_is_refused_not_a_traceback(self):
+        self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n"})
+        for failure in (FileNotFoundError("git"), PermissionError("git"), subprocess.TimeoutExpired("git", 1)):
+            with self.subTest(failure=failure), mock.patch.dict(os.environ, {"CI": "true"}):
+                with mock.patch.object(drift.subprocess, "run", side_effect=failure), self.assertRaises(seal.SealError) as caught:
+                    drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+                self.assertIn("cannot be compared", str(caught.exception))
+
+    def test_a_non_utf8_answers_file_on_main_is_refused_not_a_traceback(self):
+        self.main_with({".copier-answers.yml": "x\n"})
+        (self.root / ".copier-answers.yml").write_bytes(b"_src_path: \xff\n")
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        "commit", "-qam", "y"], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        subprocess.run(["git", "-C", str(self.root), "update-ref", "refs/remotes/origin/main", "HEAD"], capture_output=True, check=True)
+        with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError):
+            drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+
+    def test_answers_that_copier_and_this_check_could_read_differently_are_refused(self):
+        for text in ("_src_path: a\n_src_path : gh:evil/tpl\n", "_src_path: a\n? _src_path\n: gh:evil/tpl\n", "_src_path: a\n_src_path: b\n",
+                     "_src_path: a\n\"_src_path\": b\n", "_src_path: a\n{_src_path: b}\n", "---\n_src_path: a\n"):
+            with self.subTest(text=text), self.assertRaises(seal.SealError):
+                drift.parse_answers(text)
+        self.assertEqual(drift.parse_answers("# c\n_src_path: 'gh:o/r'\n_commit: v1\nlist:\n  - a\n- b\n"),
+                         {"_src_path": "gh:o/r", "_commit": "v1", "list": ""})
+
+    def test_such_a_file_on_the_working_tree_and_on_main_is_refused(self):
+        self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n_src_path : gh:evil/tpl\n"})
+        with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError):
+            drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_src_path : gh:evil/tpl\n")
+        with self.assertRaises(seal.SealError):
+            drift.read_answers(self.root)
+
     def test_a_failing_listing_of_main_is_refused(self):
         self.main_with({"README": "x\n"})
         real = subprocess.run
@@ -1738,16 +1771,17 @@ class Drift(unittest.TestCase):
                     drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
                 self.assertIn("could not list origin/main", str(caught.exception))
 
-    def test_main_needs_exactly_one_source_line_and_the_quoted_forms_are_read(self):
+    def test_main_needs_exactly_one_plain_source_line_and_the_quoted_values_are_read(self):
         src = "gh:owner/repo-foundation"
-        for text in ("_commit: v1\n", f"_src_path: {src}\n_src_path: {src}\n", "# nothing\n"):
+        for text, said in (("_commit: v1\n", "has no _src_path"), (f"_src_path: {src}\n_src_path: {src}\n", "repeats the key"),
+                           ("# nothing\n", "has no _src_path"), (f'"_src_path": "{src}"\n', "not a plain key: value")):
             with self.subTest(text=text):
                 shutil.rmtree(self.root / ".git", ignore_errors=True)
                 self.main_with({".copier-answers.yml": text})
                 with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError) as caught:
                     drift.check_source_unchanged(self.root, src, "v0.5.0")
-                self.assertIn("expected exactly one", str(caught.exception))
-        for text in (f'"_src_path": "{src}"\n', f"_src_path: '{src}'\n", f'_src_path: "{src}"\n'):
+                self.assertIn(said, str(caught.exception))
+        for text in (f"_src_path: '{src}'\n", f'_src_path: "{src}"\n'):
             with self.subTest(text=text):
                 shutil.rmtree(self.root / ".git", ignore_errors=True)
                 self.main_with({".copier-answers.yml": text})
