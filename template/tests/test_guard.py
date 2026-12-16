@@ -460,6 +460,8 @@ class Shell(GuardCase):
                         "curl --header 'Accept: x' --request GET https://github.com/a", "curl --header='Accept: x' https://github.com/a",
                         "curl -sSL -o out --max-time=5 https://github.com/a", "wget --header 'A: b' -q https://github.com/a",
                         "curl --fail --silent --show-error --location https://github.com/a", "curl -q -sS https://github.com/a",
+                        "curl -sS 'https://github.com/a?x=1&y=2'", 'wget -qO- "https://github.com/a?x=1&y=2"', "wget -qO- https://github.com/a",
+                        "curl -sSoout https://github.com/a",
                         "wget --quiet --output-document=out https://github.com/a"):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
@@ -577,7 +579,13 @@ class Shell(GuardCase):
         # a hook skip through a quoted -C directory or an alias, and a direct copier run
         "git -C 'my dir' commit -n -m x", 'git -C "my dir" commit -n -m x', "git -c alias.c='commit -n' c -m x", "git -c alias.c=commit c -m x",
         "git config alias.c 'commit -n'", "git config --global alias.ci commit", "copier update --vcs-ref v0.3.0", "copier update",
-        "python3 -m copier update --vcs-ref v0.1.0", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
+        "python3 -m copier -r v0.3.0 update", "python3 -m copier --vcs-ref v0.3.0 update --trust", "copier -q recopy",
+        # restoring the whole tree, or a pattern that reaches the engine, brings back an old guard
+        "git checkout HEAD~3 -- .", "git restore --source=HEAD~3 .", "git restore -s HEAD~3 .", "git checkout v0.1.0 -- :/", "git checkout HEAD~3 -- ./",
+        "git restore --source=X -- ':(top)'", "git checkout HEAD~3 -- 't*/foundation'", "git checkout HEAD~3 -- 'tools/f*'", "git restore --source=X 't*'",
+        "rm -r 't*/foundation'", "rm -rf ./tools", "git rm -r ./tools/",
+        "python3 -m copier update", "python3 -m copier copy gh:a/b out",
+        "python3 -m copier --vcs-ref v0.3.0 update", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -594,7 +602,12 @@ class Shell(GuardCase):
         "ls .claude", "head -5 .claude/settings.json 2>&1", "grep -n hooks .claude/settings.json", "git log -p -- tools/foundation/guard.py | head",
         "diff .claude/settings.json /tmp/x", "cd tools/foundation && cat guard.py", "git show HEAD:tools/foundation/guard.py > /tmp/g",
         "cat notes/.claude.md", "git commit -m 'costs $5'", "git commit --no-edit", "git commit --no-gpg-sign -F m", "git push --no-thin origin x", "cat policy.toml", "git diff -- policy.toml", "ls .githooks",
-        "cat .githooks/pre-push", "git -C . log -n 3", "git -C 'my dir' status", "git -C 'my dir' commit -s -F msg.txt",
+        "cat .githooks/pre-push", "git -C . log -n 3", "git -C 'my dir' status",
+        # the project's own tools/ folder and a branch named like it are fine; so are messages and titles that talk about copier or aliases
+        "python3 tools/report.py", "rm tools/old.py", "git mv tools/a tools/b", "git checkout fix/tools", "git checkout -b fix/tools",
+        "cp x tools/new.py", "git switch feature/tools", "git checkout -- .", "git restore .", "git checkout HEAD~1 -- src",
+        "git commit -s -m 'Docs: copier update steps'", "git commit -s -m 'Docs: the alias.x setting'", "gh pr create --title 'Docs: copier update' --body 'alias.x'",
+        "git log --grep='copier update'", "pip install --require-hashes -r requirements-drift.txt", "python3 -m copier --version", "git -C 'my dir' commit -s -F msg.txt",
         "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
