@@ -1613,8 +1613,64 @@ class Drift(unittest.TestCase):
         for older in ("v0.5.0", "v0.4.9", "v0.3.0", "0.5.0"):
             with self.subTest(older=older), self.assertRaises(seal.SealError):
                 drift.refuse_downgrade(self.root, older)
-        for fine in ("v0.5.1", "v0.5.2", "v0.6.0", "v1.0.0", "main", None):
+        for fine in ("v0.5.1", "v0.5.2", "v0.6.0", "v1.0.0", "v0.5.1-3-gabc1234", None):
             drift.refuse_downgrade(self.root, fine)
+
+    def template_repo(self):
+        """A local template repository with v0.4.0, v0.5.0 and a later commit on main; returns the three commit ids."""
+        repo = self.tmp / "tpl"
+        repo.mkdir()
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def git(*a):
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                                   *a], capture_output=True, text=True, check=True, env=env).stdout.strip()
+        git("init", "-q", "-b", "main")
+        ids = []
+        for n, tag in enumerate(("v0.4.0", "v0.5.0", None)):
+            (repo / "f").write_text(f"{n}\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", f"c{n}")
+            if tag:
+                git("tag", tag)
+            ids.append(git("rev-parse", "HEAD"))
+        return repo, ids
+
+    def test_a_describe_form_or_commit_target_is_compared_by_ancestry_in_the_template_repository(self):
+        repo, (old, mid, new) = self.template_repo()
+        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0-1-g{new[:7]}\n")
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
+            for older in (old, old[:12], mid, "v0.4.0", "v0.5.0"):
+                with self.subTest(older=older), self.assertRaises(seal.SealError):
+                    drift.refuse_downgrade(self.root, older)
+            for fine in (new, "main"):
+                drift.refuse_downgrade(self.root, fine)
+            for unknown in ("no-such-ref", "0" * 40):
+                with self.subTest(unknown=unknown), self.assertRaises(seal.SealError):
+                    drift.refuse_downgrade(self.root, unknown)
+        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: {mid}\n")  # a commit id as the pin
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
+            with self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, old)
+            drift.refuse_downgrade(self.root, new)
+
+    def test_a_describe_form_that_is_older_is_refused_without_the_repository(self):
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1-4-gabc1234\n")
+        for older in ("v0.5.1-3-gdef5678", "v0.5.0", "v0.5.1"):
+            with self.subTest(older=older), self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, older)
+        drift.refuse_downgrade(self.root, "v0.5.1-4-gabc1234")
+        drift.refuse_downgrade(self.root, "v0.5.1-9-gdef5678")
+
+    def test_a_missing_origin_main_fails_in_ci_and_is_skipped_elsewhere(self):
+        subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)
+        for ci, fails in (("true", True), ("", False)):
+            with self.subTest(ci=ci), mock.patch.dict(os.environ, {"CI": ci}):
+                if fails:
+                    with self.assertRaises(seal.SealError):
+                        drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+                else:
+                    drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
 
     def test_a_source_changed_against_the_merged_branch_is_refused(self):
         def git(*a):

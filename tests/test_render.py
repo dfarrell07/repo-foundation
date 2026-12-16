@@ -49,7 +49,7 @@ class Render(unittest.TestCase):
         self.tpl = self.tmp / "tpl"
         snapshot_template(self.tpl)
         # the drift re-render renders only a GitHub source unless this names the one other source; the tests render a local snapshot
-        patch = mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(self.tpl)})
+        patch = mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(self.tpl), "CI": ""})
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -767,6 +767,9 @@ class Render(unittest.TestCase):
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
             self.assertIn(f"-r {pinned}", monthly)
+        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
+        job = ci.split("  drift-rerender:", 1)[1].split("\n  all-checks-pass:", 1)[0]
+        self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
         # drift.py imports from its package: read the tuple from the source
         owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.S).group(1)
         kept = re.findall(r"^  - (requirements\S+)$", (ROOT / "copier.yml").read_text(), re.M)

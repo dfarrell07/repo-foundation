@@ -106,9 +106,13 @@ def check_source(src, commit):
 
 def check_source_unchanged(root, src):
     """Where origin/main (the reviewed branch) has an answers file, its _src_path must be the one rendered: a pull request cannot
-    point the render at another template. Skipped outside a git checkout or without origin/main (CI fetches the full history)."""
+    point the render at another template. Without origin/main it is skipped on a developer machine, but in CI (the `CI` variable is set)
+    it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template."""
     done = subprocess.run(["git", "-C", str(root), "show", "origin/main:.copier-answers.yml"], capture_output=True, text=True, check=False)
     if done.returncode:
+        if os.environ.get("CI"):
+            raise SealError("drift: origin/main is not available, so the template source cannot be compared with the reviewed branch "
+                            "(check out with fetch-depth: 0); refusing")
         return
     for line in done.stdout.splitlines():
         match = re.fullmatch(r"_src_path:\s*(.*?)\s*", line)
@@ -164,15 +168,47 @@ def kept_file_diffs(root, fresh):
 
 
 def version(ref):
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", ref or "")
-    return tuple(int(n) for n in match.groups()) if match else None
+    """(major, minor, patch, commits since the tag) of `v1.2.3` or `git describe` output `v1.2.3-4-gabc1234`; None for anything else."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?", ref or "")
+    return tuple(int(n or 0) for n in match.groups()) if match else None
+
+
+def commit_of(repo, ref):
+    done = subprocess.run(["git", "--git-dir", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], capture_output=True, text=True,
+                          check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def is_older(root, old_ref, new_ref, src):
+    """Whether `new_ref` is not a descendant of `old_ref` in the template repository (a clone of `src`); True also when that cannot be
+    shown (no network, an unknown ref): an update that cannot be compared with the pin is refused."""
+    url = f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--", url, tmp], capture_output=True, text=True, check=False,
+                               timeout=300)
+        old, new = (commit_of(tmp, r) for r in (old_ref, new_ref)) if clone.returncode == 0 else (None, None)
+        if not old or not new:
+            return True
+        return subprocess.run(["git", "--git-dir", tmp, "merge-base", "--is-ancestor", old, new], capture_output=True, check=False).returncode != 0
 
 
 def refuse_downgrade(root, ref):
-    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes)."""
-    old, new = version(read_answers(root).get("_commit")), version(ref)
-    if old and new and new < old:
-        raise SealError(f"foundation-update: {ref} is older than the pinned release; refusing a downgrade of the guard and the engine")
+    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes). Two
+    releases (or describe forms) are compared by number; any other ref (a commit id, a branch) by ancestry in the template repository."""
+    answers = read_answers(root)
+    pinned = answers.get("_commit")
+    if not ref or not pinned:
+        return
+    old, new = version(pinned), version(ref)
+    if old and new:
+        if new < old:
+            raise SealError(f"foundation-update: {ref} is older than the pinned release; refusing a downgrade of the guard and the engine")
+        return
+    src = answers.get("_src_path") or ""
+    check_source(src, ref)
+    if is_older(root, pinned, ref, src):
+        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} (a commit or branch is compared in "
+                        "the template repository, which must be reachable); refusing a possible downgrade of the guard and the engine")
 
 
 def update(root, ref=None, python=None):
