@@ -214,7 +214,7 @@ WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
 # An id from a unit's inventory bundle (a box or an item: at least one digit among the four characters, so `box-shadow`-like
 # words do not count). It points into private data, so it does not belong in a commit message or a branch name. File contents
 # are not scanned for it: plain files may name these ids.
-INVENTORY_ID = re.compile(r"(?<![A-Za-z0-9])(?:box|it)-(?=[a-z]{0,3}[0-9])[a-z0-9]{4}(?![A-Za-z0-9])")
+INVENTORY_ID = re.compile(r"(?<![A-Za-z0-9])(?:box|it)-(?=[a-z]{0,3}[0-9])[a-z0-9]{4}(?![A-Za-z0-9])", re.I)
 
 
 def keeps_inventory(root):
@@ -222,7 +222,9 @@ def keeps_inventory(root):
     that does not use the bundle is unaffected."""
     if root is None:
         return True
-    units = units_dir_name(root) or "units"
+    units = units_dir_name(root)
+    if not isinstance(units, str) or not units:  # a bad value is the gate's to report; the hook must not crash on it
+        units = "units"
     return any((Path(root) / units).glob("*/sealed/inventory.*"))
 
 

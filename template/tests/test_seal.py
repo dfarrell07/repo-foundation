@@ -1333,13 +1333,13 @@ class Bundles(unittest.TestCase):
         self.assertIn(("x", "inventory", "alpha", "primary", spare), removed)
         self.assertNotIn(spare, self.recipients_text("inventory"))
 
-    def test_the_gate_warns_when_inventory_and_human_keys_differ(self):
+    def test_the_gate_fails_when_inventory_and_human_keys_differ(self):
         self.policy_with_owners()
         self.with_inventory()
         self.spare_for("alpha")  # added to human only
-        warnings = cli.warn_all(self.tmp)
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("x/inventory: its keys differ from the human bundle's", warnings[0])
+        found = [p for p in cli.check_all(self.tmp) if "differ" in p]
+        self.assertEqual(len(found), 1)
+        self.assertIn("x/inventory: its keys differ from the human bundle's", found[0])
 
     def test_inventory_uses_the_human_identity_file_unless_it_has_its_own(self):
         cfg = seal.config_dir()
