@@ -14,20 +14,40 @@ from pathlib import Path
 from .seal import SealError
 
 
+STRICT_KEYS = ("_src_path", "_commit")  # the keys the check relies on: their values must read the same everywhere
+
+
 def parse_answers(text, where="the answers file"):
     """The top-level `key: value` lines of a .copier-answers.yml, read strictly so that this reading and copier's YAML reading cannot
-    differ: a top-level line that is not a plain `key: value` (a quoted or explicit key, a space before the colon, a flow mapping, a
-    document marker) and a repeated key are refused. Comments, blank lines and indented or `- ` continuation lines are skipped."""
-    found = {}
+    differ (the engine has no YAML library, so the file is restricted to the plain shape copier writes): every top-level line is a plain
+    `key: value`; a repeated key, a quoted or explicit key, a space before the colon, a flow mapping or sequence, an anchor, tag, alias or
+    block scalar, a nested quote, a document marker and a continuation line that does not follow an empty `key:` are refused. Comments and
+    blank lines are skipped; indented and `- ` lines are the body of the empty `key:` before them."""
+    found, open_body = {}, False
     for line in text.splitlines():
-        if not line.strip() or line.startswith(("#", " ", "\t", "- ")):
+        if not line.strip() or line.startswith("#"):
             continue
-        match = re.fullmatch(r"([A-Za-z_]\w*):(?:\s+(.*?))?\s*", line)
+        if line.startswith((" ", "- ")):
+            if not open_body:
+                raise SealError(f"drift: {where} has a line that does not belong to any key ({line[:40]!r}); refusing")
+            continue
+        match = re.fullmatch(r"([A-Za-z_]\w*):(?:[ ]+(.*?))?[ ]*", line)
         if not match:
             raise SealError(f"drift: {where} has a line that is not a plain key: value ({line[:40]!r}); refusing")
-        if match.group(1) in found:
-            raise SealError(f"drift: {where} repeats the key {match.group(1)}; refusing")
-        found[match.group(1)] = (match.group(2) or "").strip("'\"")
+        key, value = match.group(1), match.group(2) or ""
+        if key in found:
+            raise SealError(f"drift: {where} repeats the key {key}; refusing")
+        if value[:1] in ("'", '"'):
+            if len(value) < 2 or value[-1] != value[0]:
+                raise SealError(f"drift: {where} has a quoted value for {key} that does not end on its line; refusing")
+            if key in STRICT_KEYS and ("'" in value[1:-1] or '"' in value[1:-1] or "\\" in value):
+                raise SealError(f"drift: {where} has a quoted value for {key} that is not plain; refusing")
+            value = value[1:-1]
+        elif value[:1] in tuple("{[&*!|>%@`?") or (key in STRICT_KEYS and (value[:1] in ("-", "#") or " #" in value or ": " in value
+                                                                          or "'" in value or '"' in value)):
+            raise SealError(f"drift: {where} has a value for {key} that is not plain; refusing")
+        found[key] = value
+        open_body = not value
     return found
 
 
