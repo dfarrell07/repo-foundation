@@ -335,12 +335,20 @@ def load_policy(root):
         return {}
 
 
+WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or a lower-to-upper camelCase step
+WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a plural s allowed), or a camelCase step
+
+
+def word_pattern(word):
+    """Regex for one protected word as a whole part. Copied in scan.py (this file runs alone): keep the two the same."""
+    parts = r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", word.strip()))
+    return WORD_LEFT + parts + WORD_RIGHT
+
+
 def word_hit(text, words):
-    """Whether text holds one of the words as a whole part: `_`, `-`, `.`, `/` and spaces separate parts, so `alarm_panel` and
-    `the-alarm` hit and `alarmist` does not. Case-insensitive."""
-    patterns = [r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", w.strip()))
-                for w in words if isinstance(w, str) and w.strip()]
-    return any(re.search(rf"(?<![A-Za-z0-9]){p}(?![A-Za-z0-9])", text, re.I) for p in patterns)
+    """Whether text holds one of the words as a whole part: `_`, `-`, `.`, `/`, spaces and a camelCase step separate parts, and a
+    plural `s` counts, so `alarm_panel`, `the-alarm`, `alarmPanel` and `alarms` hit and `alarmist` does not. Case-insensitive."""
+    return any(re.search(word_pattern(w), text, re.I) for w in words if isinstance(w, str) and w.strip())
 
 
 def protected_words(policy):

@@ -147,6 +147,18 @@ def units_dir_name(root):
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
 
 
+def holds_no_key(root, rel):
+    """True for a file in this checkout that holds no age secret key (a doc named `identity-model.txt`); a file that is not there, or
+    that holds a key, still counts as a key file. Used for `identity*` names only: a `.key` or `.pem` is a key whatever it holds."""
+    if root is None:
+        return False
+    path = Path(root) / rel
+    try:
+        return path.is_file() and not path.is_symlink() and not AGE_SECRET.search(path.read_text(errors="replace"))
+    except OSError:
+        return False
+
+
 def path_findings(line, root, tracked):
     """A path is judged by its shape: `<units_dir>/<name>/(unlocked|private|originals)/...`, a path that starts with one of those
     folders, or any path (with a folder part) to an identity or key file; also a folder that exists on disk, and a tracked file."""
@@ -156,7 +168,7 @@ def path_findings(line, root, tracked):
         rel = word[2:] if word.startswith("./") else word
         parts = rel.split("/")
         shaped = len(parts) > 1 and parts[0].casefold() in DENIED_DIRS
-        shaped = shaped or (len(parts) > 3 and parts[2].casefold() in DENIED_DIRS and (units is None or parts[0] == units))
+        shaped = shaped or (len(parts) > 2 and parts[2].casefold() in DENIED_DIRS and (units is None or parts[0] == units))
         on_disk = False
         for i, part in enumerate(parts[:-1]):  # a folder name is followed by "/"
             if part.casefold() in DENIED_DIRS:
@@ -166,17 +178,23 @@ def path_findings(line, root, tracked):
             found.append("a path into a folder of unsealed data")
         name = parts[-1].casefold()
         is_key = any(fnmatch.fnmatchcase(name, pat) for pat in KEY_FILE_PATTERNS) and not name.endswith(CODE_SUFFIXES)
-        if is_key and (len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)):
+        doc = name.startswith("identity") and holds_no_key(root, rel)
+        if is_key and (len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)) and not doc:
             found.append("an identity or key file")
     return found
+
+
+WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
 
 
 def scan_message(raw, words=(), root=None):
     """Findings for a commit message file's text, as "line N: <kind>" (the matched text is never repeated). `root` is the
     repository: without it a path is judged by its shape alone and key files are not checked."""
-    # a whole part: `_` and `-` separate parts, so `alarm_panel` hits and `alarmist` does not
-    extra = [re.compile(rf"(?<![A-Za-z0-9]){r'[-_ .]+'.join(re.escape(x) for x in re.split(r'[-_ .]+', w))}(?![A-Za-z0-9])", re.I)
-             for w in words if w]
+    # a whole part: `_`, `-`, spaces and a camelCase step separate parts and a plural s counts, so `alarm_panel`, `alarmPanel` and
+    # `alarms` hit and `alarmist` does not (the same pattern as word_pattern in guard.py)
+    extra = [re.compile(WORD_LEFT + r"[-_\s.]+".join(re.escape(x) for x in re.split(r"[-_\s.]+", w.strip())) + WORD_RIGHT, re.I)
+             for w in words if w and w.strip()]
     tracked = tracked_paths(root) if root is not None else None
     store = approval_store(root) if root is not None else None
     found = []

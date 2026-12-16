@@ -471,6 +471,14 @@ class Render(unittest.TestCase):
         self.assertEqual(self.push(dest).returncode, 0)
         self.assertEqual(self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest).returncode, 0)
 
+    def test_range_scan_reads_a_message_the_way_the_hook_does_with_the_repository(self):
+        dest = self.hook_project()
+        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", "Docs: read .config/demo/approved.json"], dest)
+        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(ranged.returncode, 0)
+        self.assertIn("approval store", ranged.stderr)
+
     def test_range_scan_finds_a_key_added_in_a_binary_or_no_diff_file_and_removed_again(self):
         dest = self.hook_project()
         base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
@@ -1142,6 +1150,30 @@ class HouseScanCompat(unittest.TestCase):
             self.assertEqual(scan(text, root=repo), keyfile if "/" in text or "./" in text else [], text)
         self.assertEqual(scan("Docs: the private key and identity matter", root=repo), [])
         self.assertEqual(scan("Docs: src/identity.py and docs/keys.md", root=repo), [])
+
+    def test_message_scan_bare_folder_and_a_tracked_doc_named_like_a_key(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        sh(["git", "init", "-q", "-b", "main"], repo)
+        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
+        (repo / "docs").mkdir()
+        (repo / "docs" / "identity-model.txt").write_text("how identities relate to people\n")
+        (repo / "docs" / "identity-real.txt").write_text("AGE-SECRET-KEY-1" + "Q" * 20 + "\n")
+        sh(["git", "add", "-A"], repo)
+        scan = self.scan.scan_message
+        self.assertEqual(scan("Docs: see docs/identity-model.txt", root=repo), [])  # a tracked file that holds no key
+        self.assertEqual(scan("Docs: see docs/identity-real.txt", root=repo), ["line 1: an identity or key file"])
+        self.assertEqual(scan("Docs: see docs/identity-gone.txt", root=repo), ["line 1: an identity or key file"])
+        for text in ("Docs: see plots/a/unlocked", "Docs: see plots/a/private", "Docs: plots/a/originals."):
+            self.assertEqual(scan(text, root=repo), ["line 1: a path into a folder of unsealed data"], text)
+
+    def test_message_scan_words_are_whole_parts_with_plurals_and_camel_case(self):
+        scan = self.scan.scan_message
+        for text in ("Docs: the alarm", "Docs: two alarms", "Docs: alarmPanel wiring", "Docs: myAlarm", "Docs: alarm_panel", "Docs: ALARMS",
+                     "Docs: the-alarm.md"):
+            self.assertEqual(scan(text, ["alarm"]), ["line 1: a project word"], text)
+        for text in ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: Alarmist", "Docs: cityscapes"):
+            self.assertEqual(scan(text, ["alarm", "city"]), [], text)
 
     def test_message_scan_leaves_the_file_scan_alone(self):
         self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])

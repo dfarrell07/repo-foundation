@@ -65,7 +65,7 @@ def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=Non
     problems = []
     for sha in commits(root, base, head, exclude_remote):
         short = sha[:10]
-        problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, None)]
+        problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root)]
         if files_policy is not None:
             problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
         if adds_secret_key(root, sha):

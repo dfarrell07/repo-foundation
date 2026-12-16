@@ -49,8 +49,8 @@ for a person. Neither replaces file permissions.
   and `curl` and `wget` may be given only flags, a few flag values (`-o file`, `--max-time 5`) and listed URLs: a bare host, a config,
   input-file or proxy flag (`-K`, `--url`, `-x`, `wget -i`) is refused; WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
 - Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
-  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.` and spaces separate
-  parts, so `alarm_panel` hits and `alarmist` does not). The refusal never repeats the word. The default `[scan] words` list holds
+  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.`, spaces and a
+  camelCase step separate parts, and a plural `s` counts, so `alarm_panel`, `alarmPanel` and `alarms` hit and `alarmist` does not). The refusal never repeats the word. The default `[scan] words` list holds
   sealed words (alarm, cctv, keypad, ...): prune the ones that are ordinary prose in this project.
 
 ## What is not enforced (Bash is a soft boundary)

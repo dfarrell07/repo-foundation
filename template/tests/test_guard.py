@@ -451,6 +451,14 @@ class Shell(GuardCase):
         with self.assertRaises(ValueError):
             self.why("WebFetch", {"prompt": "x"})
 
+    def test_word_hit_boundaries(self):
+        for text in ("the alarm", "two alarms", "alarmPanel", "myAlarm", "alarm_panel", "the-alarm", "ALARM", "x/alarm/y", "alarm"):
+            with self.subTest(text=text):
+                self.assertTrue(guard.word_hit(text, ["alarm"]))
+        for text in ("alarmist", "ALARMIST", "xalarm", "xxalarm", "unalarm", "alarmed", "Alarmist", "alarm1", "1alarm", "cityscapes"):
+            with self.subTest(text=text):
+                self.assertFalse(guard.word_hit(text, ["alarm", "city"]))
+
     def test_protected_words_are_refused_in_queries_commit_messages_and_branch_names(self):
         self.write_policy('[net]\nallow = ["websearch", "docs.python.org"]\n[scan]\nwords = ["alarm", "router_admin"]\n'
                           '[identifiers]\nwords = ["Elm Street", "acme-corp"]\n')
