@@ -60,18 +60,18 @@ class Render(unittest.TestCase):
 
     def test_unit_dir_is_a_question_and_the_project_passes_with_it(self):
         default = self.copy("demo", project_name="demo")
-        self.assertIn('units_dir = "houses"', (default / "policy.toml").read_text())
-        self.assertIn("houses/first/unlocked/", (default / "docs" / "keys-runbook.md").read_text())
+        self.assertIn('units_dir = "units"', (default / "policy.toml").read_text())
+        self.assertIn("units/first/unlocked/", (default / "docs" / "keys-runbook.md").read_text())
         dest = self.copy("plotsdemo", project_name="plotsdemo", units_dir="plots")
         self.assertIn('units_dir = "plots"', (dest / "policy.toml").read_text())
         self.assertIn("plots/first/unlocked/", (dest / "docs" / "keys-runbook.md").read_text())
         self.assertIn("docs/keys-runbook.md", (dest / ".foundation-managed").read_text())
         sh(["make", "gate", f"PY={sys.executable}"], dest)
         (dest / "plots" / "x").mkdir(parents=True)
-        done = sh([sys.executable, "-m", "tools.foundation", "--house", "x", "lock", "human"], dest, check=False)
-        self.assertNotIn("no such house", done.stderr + done.stdout)
-        gone = sh([sys.executable, "-m", "tools.foundation", "--house", "y", "lock", "human"], dest, check=False)
-        self.assertIn("no such house", gone.stderr + gone.stdout)
+        done = sh([sys.executable, "-m", "tools.foundation", "--unit", "x", "lock", "human"], dest, check=False)
+        self.assertNotIn("no such unit", done.stderr + done.stdout)
+        gone = sh([sys.executable, "-m", "tools.foundation", "--unit", "y", "lock", "human"], dest, check=False)
+        self.assertIn("no such unit", gone.stderr + gone.stdout)
 
     def test_units_dir_reserved_names_are_rejected(self):
         for bad in ("unlocked", "tools", "docs", "sealed", ".github", "Bad"):
@@ -120,8 +120,8 @@ class Render(unittest.TestCase):
     def test_runbook_names_the_unit_variable_of_foundation_mk(self):
         dest = self.copy("demo", project_name="demo")
         runbook = (dest / "docs" / "keys-runbook.md").read_text()
-        self.assertIn("HOUSE=", (dest / "foundation.mk").read_text())
-        self.assertIn("HOUSE=<unit id>", runbook)
+        self.assertIn("UNIT=", (dest / "foundation.mk").read_text())
+        self.assertIn("UNIT=<unit id>", runbook)
 
     def test_make_install_git_sets_fsync_and_hooks_path_idempotently(self):
         dest = self.copy("demo", project_name="demo")
@@ -494,25 +494,54 @@ class Render(unittest.TestCase):
     def test_force_added_plaintext_and_a_secret_key_fail_make_check(self):
         dest = self.copy("demo", project_name="demo")
         sh(["make", "check", f"PY={sys.executable}"], dest)
-        (dest / "houses" / "first" / "unlocked" / "human").mkdir(parents=True)
-        (dest / "houses" / "first" / "unlocked" / "human" / "codes.yml").write_text("plain: 1\n")
-        sh(["git", "add", "-f", "houses/first/unlocked/human/codes.yml"], dest)
+        (dest / "units" / "first" / "unlocked" / "human").mkdir(parents=True)
+        (dest / "units" / "first" / "unlocked" / "human" / "codes.yml").write_text("plain: 1\n")
+        sh(["git", "add", "-f", "units/first/unlocked/human/codes.yml"], dest)
         done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("unlocked/human/codes.yml: denied by policy", done.stderr + done.stdout)
-        sh(["git", "rm", "-q", "-f", "--cached", "houses/first/unlocked/human/codes.yml"], dest)
-        (dest / "houses" / "first" / "sealed").mkdir(parents=True)
-        (dest / "houses" / "first" / "sealed" / "notes.yml").write_text("plain: 1\n")
+        sh(["git", "rm", "-q", "-f", "--cached", "units/first/unlocked/human/codes.yml"], dest)
+        (dest / "units" / "first" / "sealed").mkdir(parents=True)
+        (dest / "units" / "first" / "sealed" / "notes.yml").write_text("plain: 1\n")
         done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("sealed/notes.yml", done.stderr + done.stdout)
-        (dest / "houses" / "first" / "sealed" / "notes.yml").unlink()
+        (dest / "units" / "first" / "sealed" / "notes.yml").unlink()
         (dest / "docs" / "oops.md").write_text("key: AGE-SECRET-KEY-1" + "Q" * 20 + "\n")
         sh(["git", "add", "-f", "docs/oops.md"], dest)
         done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("docs/oops.md: holds an age secret key", done.stderr + done.stdout)
         self.assertNotIn("QQQQQQQQ", done.stderr + done.stdout)
+
+    def test_shared_engine_files_name_no_house_and_take_names_from_the_answers(self):
+        dest = self.copy("acme-app", project_name="acme-app", package="acme_app", env_prefix="ACME", unit_word="case", owners="alpha,beta")
+        shared = [p.strip() for p in (dest / ".foundation-managed").read_text().splitlines() if p.strip() and not p.startswith("#") and not p.startswith("tests/")]
+        self.assertIn("tools/foundation/seal.py", shared)
+        for rel in shared:
+            text = (dest / rel).read_text()
+            self.assertNotIn("house", text.lower(), rel)
+        for rel in (".claude/settings.json", "policy.toml", "Makefile"):
+            self.assertNotIn("house", (dest / rel).read_text().lower(), rel)
+        policy = (dest / "policy.toml").read_text()
+        self.assertIn('env_prefix = "ACME"', policy)
+        self.assertIn('unit_word = "case"', policy)
+        self.assertIn("~/.config/acme-app/", (dest / ".claude" / "settings.json").read_text())
+        self.assertIn("CASE=<unit id>", (dest / "docs" / "keys-runbook.md").read_text())
+        code = ("from tools.foundation import seal, guard\n"
+                "print(seal.CONFIG_ENV, seal.IDENTITY_ENV, seal.config_dir().name, guard.CONFIG_ENV, guard.CONFIG_PARTS)\n")
+        done = sh([sys.executable, "-c", code], dest)
+        self.assertEqual(done.stdout.split()[:4], ["ACME_CONFIG", "ACME_IDENTITY", "acme-app", "ACME_CONFIG"])
+        # CASE=<id> reaches the engine as --unit, and the id is optional while exactly one unit exists
+        done = sh(["make", "-n", "seal", "CASE=x", "B=human", f"PY={sys.executable}"], dest)
+        self.assertIn('--unit "x"', done.stdout)
+        (dest / "units" / "only").mkdir(parents=True)
+        done = sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False)
+        self.assertNotIn("is required", done.stderr + done.stdout)
+        (dest / "units" / "second").mkdir()
+        done = sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False)
+        self.assertIn("--unit ID is required", done.stderr + done.stdout)
+        self.assertIn("only", done.stderr + done.stdout)
 
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
@@ -721,6 +750,9 @@ class Render(unittest.TestCase):
                               env={**os.environ, "PATH": "/usr/bin:/bin", "CI": ""})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("not installed, skipped", done.stdout + done.stderr)
+        # settings.json is written once: v0.3.0 named the config folder `house`; the owner renames it by hand after the update
+        settings = dest / ".claude" / "settings.json"
+        settings.write_text(settings.read_text().replace("~/.config/house/", "~/.config/legacy/"))
         sh(["make", "gate", f"PY={sys.executable}"], dest)
 
 
@@ -790,7 +822,8 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Merge branch 'private/topic'", root=repo), [])
         self.assertEqual(scan("Docs: https://example.com/houses/a/unlocked/x", root=repo), [])
         self.assertEqual(scan("Docs: ok\n# houses/a/unlocked/x", root=repo), [])
-        self.assertEqual(scan("Docs: .config/house/identity-x"), ["line 1: a path into the approval store"])
+        (repo / "policy.toml").write_text('[repo]\nname = "acme"\n')
+        self.assertEqual(scan("Docs: .config/acme/identity-x", root=repo), ["line 1: a path into the approval store"])
         self.assertEqual(scan("Docs: sk-" + "a1" * 12), ["line 1: an API key (sk-...)"])
         self.assertEqual(scan("Docs: sk-learn-pipeline-helpers"), [])
 

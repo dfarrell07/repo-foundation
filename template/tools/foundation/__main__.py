@@ -1,4 +1,4 @@
-"""`python3 -m tools.foundation <command>`: sealed bundles for one house (--house ID). Key commands need a person at a
+"""`python3 -m tools.foundation <command>`: sealed bundles for one unit (--unit ID). Key commands need a person at a
 terminal and refuse to run under an agent program."""
 
 import argparse
@@ -21,17 +21,24 @@ def owners(root=ROOT):
     return found
 
 
-def house_dir(root, house):
-    if not re.fullmatch(r"[a-z][a-z0-9-]*", house or ""):
-        raise seal.SealError("--house ID is required (lowercase letters, digits, dashes)")
-    d = Path(root) / seal.units_dir(root) / house
+def unit_dir(root, unit):
+    """The folder of one unit. The name is optional when exactly one unit exists."""
+    base = Path(root) / seal.units_dir(root)
+    if not unit:
+        found = sorted(p.name for p in base.glob("*/") if p.is_dir()) if base.is_dir() else []
+        if len(found) != 1:
+            raise seal.SealError(f"--unit ID is required: name the {seal.UNIT_WORD} ({', '.join(found) or 'none exist yet'})")
+        unit = found[0]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", unit):
+        raise seal.SealError(f"the {seal.UNIT_WORD} id is lowercase letters, digits and dashes")
+    d = base / unit
     if not d.is_dir():
-        raise seal.SealError(f"no such house: {house}")
+        raise seal.SealError(f"no such {seal.UNIT_WORD}: {unit}")
     return d
 
 
 def check_all(root):
-    """Problems in every house's bundles (the gate)."""
+    """Problems in every unit's bundles (the gate)."""
     own = owners(root)
     problems = [f"{p}: holds an age secret key (remove it from git history and replace the key)" for p in scan.secret_key_files(root)]
     for d in sorted((Path(root) / seal.units_dir(root)).glob("*/")):
@@ -101,12 +108,12 @@ def need_person():
 
 
 def identity_path(name):
-    return os.environ.get("HOUSE_IDENTITY") or str(seal.config_dir() / f"identity-{name}.txt")
+    return os.environ.get(seal.IDENTITY_ENV) or str(seal.config_dir() / f"identity-{name}.txt")
 
 
 def cmd_add_yubikey(args):
     need_person()
-    d = house_dir(ROOT, args.house)
+    d = unit_dir(ROOT, args.unit)
     if args.kind not in ("primary", "spare"):
         raise seal.SealError("a YubiKey is a primary or a spare key")
     if args.owner not in owners():
@@ -126,13 +133,13 @@ def cmd_remove_owner(args):
     """An owner leaves: take their keys out of every bundle and out of policy.toml owners. The data they could read stays
     readable to them in old clones and history, so the next step lists what to rotate."""
     need_person()
-    d = house_dir(ROOT, args.house)
+    d = unit_dir(ROOT, args.unit)
     current = owners()
     if args.name not in current:
         raise seal.SealError(f"{args.name} is not an owner; policy.toml [keys] owners lists {', '.join(current) or 'nobody'}")
     if len(current) < 2:
         raise seal.SealError("the last owner cannot be removed")
-    if input(f"Remove every key of {args.name} from the bundles of {args.house}? Type the name: ").strip() != args.name:
+    if input(f"Remove every key of {args.name} from the bundles of {args.unit}? Type the name: ").strip() != args.name:
         raise seal.SealError("not confirmed; nothing removed")
     removed = seal.remove_recipients(d, seal.BUNDLES, owner=args.name)
     for bundle, who, kind, key in removed:
@@ -145,7 +152,7 @@ def cmd_remove_owner(args):
 
 def cmd_recovery_key(args):
     need_person()
-    d = house_dir(ROOT, args.house)
+    d = unit_dir(ROOT, args.unit)
     print("Run this on a computer that is offline, then switch it off or keep it offline until the paper is stored.")
     gen = seal.run_tool(["age-keygen"], capture_output=True, text=True)
     pub = re.search(r"public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
@@ -164,7 +171,7 @@ def cmd_recovery_key(args):
 
 def cmd_agent_key(args):
     need_person()
-    d = house_dir(ROOT, args.house)
+    d = unit_dir(ROOT, args.unit)
     out = Path(args.out).resolve()
     if out.exists() or ROOT in out.parents:
         raise seal.SealError(f"{out} exists or is inside the repository; write it elsewhere")
@@ -179,7 +186,7 @@ def cmd_agent_key(args):
 
 def cmd_approve(args):
     need_person()
-    d = house_dir(ROOT, args.house)
+    d = unit_dir(ROOT, args.unit)
     raws = {name: seal.read_recipients(d, name) for name in seal.BUNDLES if seal.paths(d, name)[1].exists()}  # read once
     for name, raw in raws.items():
         changes = seal.recipient_changes(d, name, raw)
@@ -199,7 +206,7 @@ def cmd_approve(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tools.foundation")
-    ap.add_argument("--house")
+    ap.add_argument("--unit")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for n in ("seal", "unlock", "lock"):
         p = sub.add_parser(n)
@@ -244,7 +251,7 @@ def main(argv=None):
         elif args.cmd == "verify-backup":
             print(f"verified {seal.verify_backup(args.dest)} files")
         elif args.cmd in ("seal", "unlock", "lock"):
-            d = house_dir(ROOT, args.house)
+            d = unit_dir(ROOT, args.unit)
             if args.cmd == "seal":
                 print("sealed" if seal.seal(d, args.bundle, owners(), args.force) else "unchanged")
             elif args.cmd == "unlock":

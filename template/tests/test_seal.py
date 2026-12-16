@@ -38,7 +38,7 @@ class Bundles(unittest.TestCase):
         (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n')
         self.house = self.tmp / UNITS / "x"
         (self.house / "sealed").mkdir(parents=True)
-        self.env = mock.patch.dict(os.environ, {"HOUSE_CONFIG": str(self.tmp / "cfg")})
+        self.env = mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(self.tmp / "cfg")})
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop("CLAUDECODE", None)  # restored by env.stop; these tests may run under an agent
@@ -707,7 +707,7 @@ class Bundles(unittest.TestCase):
         cfg = self.tmp / "fresh" / "deeper" / "cfg"
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
-        with mock.patch.dict(os.environ, {"HOUSE_CONFIG": str(cfg)}):
+        with mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(cfg)}):
             seal.lock_file(self.house)
         for d in (cfg.parent, cfg, cfg / "locks"):
             self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
@@ -997,7 +997,7 @@ class Pure(unittest.TestCase):
             with self.assertRaises(seal.SealError) as caught:
                 seal.age(["-d"])
             self.assertIn("age is not installed (brew install", str(caught.exception))
-            with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "house_dir"):
+            with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir"):
                 with self.assertRaises(seal.SealError) as caught, contextlib.redirect_stdout(io.StringIO()):
                     cli.cmd_recovery_key(mock.Mock(house="x"))
                 self.assertIn("age-keygen is not installed (brew install", str(caught.exception))
@@ -1024,7 +1024,7 @@ class Pure(unittest.TestCase):
     def test_units_dir_defaults_and_rejects_odd_names(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
-        self.assertEqual(seal.units_dir(root), "houses")
+        self.assertEqual(seal.units_dir(root), "units")
         (root / "policy.toml").write_text('[repo]\nunits_dir = "plots"\n')
         self.assertEqual(seal.units_dir(root), "plots")
         (root / "policy.toml").write_text('[repo]\nunits_dir = "../x"\n')

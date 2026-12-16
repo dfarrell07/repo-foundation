@@ -2,6 +2,10 @@
 
 [repo]
 name = "{{ project_name }}"
+# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
+# config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
+env_prefix = "{{ env_prefix }}"
+unit_word = "{{ unit_word }}"
 # Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
 units_dir = "{{ units_dir }}"
 

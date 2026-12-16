@@ -32,36 +32,36 @@ install-git: ## set core.fsync committed, core.hooksPath .githooks and make ever
 scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
 	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
 
-# Sealed bundles (docs/keys-runbook.md). HOUSE=<unit id> B=human|agent. Key steps need a person at a terminal.
+# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent. Key steps need a person at a terminal.
 RUN = $(PY) -I -P tools/foundation/launch.py
-F = $(RUN) tools.foundation $(if $(HOUSE),--house "$(HOUSE)")
+F = $(RUN) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 
-seal: ## HOUSE= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
+seal: ## UNIT= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
 	$(F) seal "$(B)" $(if $(FORCE),--force)
 
-unlock: ## HOUSE= B=  decrypt a bundle (human: only with no agent programs running; needs the key)
+unlock: ## UNIT= B=  decrypt a bundle (human: only with no agent programs running; needs the key)
 	$(F) unlock "$(B)"
 
-lock: ## HOUSE= B= [DISCARD=1]  remove the plain working copy
+lock: ## UNIT= B= [DISCARD=1]  remove the plain working copy
 	$(F) lock "$(B)" $(if $(DISCARD),--discard)
 
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
 	$(F) backup "$(DEST)"
 
-approve: ## HOUSE=  approve the recipients on this computer after checking them with the other owner
+approve: ## UNIT=  approve the recipients on this computer after checking them with the other owner
 	$(F) approve
 
-add-yubikey: ## HOUSE= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bundle recipient (person at the key)
+add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bundle recipient (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"
 
-remove-owner: ## HOUSE= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
+remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
 	$(F) remove-owner "$(NAME)"
 
-recovery-key: ## HOUSE=  make the offline recovery recipient and print its passphrase-protected paper copy
+recovery-key: ## UNIT=  make the offline recovery recipient and print its passphrase-protected paper copy
 	$(F) recovery-key
 
 verify-backup: ## DEST=  check a backup folder against its checksums
 	$(F) verify-backup "$(DEST)"
 
-agent-key: ## HOUSE= OUT=  make the agent bundle's key (file mode 600) for the agent tier of the vault
+agent-key: ## UNIT= OUT=  make the agent bundle's key (file mode 600) for the agent tier of the vault
 	$(F) agent-key --out "$(OUT)"

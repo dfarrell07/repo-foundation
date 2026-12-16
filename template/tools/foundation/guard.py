@@ -4,7 +4,7 @@ repo-foundation. What is and is not enforced: docs/guard.md.
 It decides by path and by tool class, and exits 2 (block) or 0 (allow):
 - Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the file path is resolved (`~`, `$HOME`, `..`, symlinks, case on macOS)
   and refused when a folder in it is `unlocked`, `private` or `originals` (in this project or in another checkout of it),
-  or it is the approval store or an identity file (`~/.config/house`, `identity*`, `*.key`, `*.pem`). Writes into
+  or it is the approval store or an identity file (`~/.config/<project>`, `identity*`, `*.key`, `*.pem`). Writes into
   `sealed/` are refused too (reading ciphertext is fine), and so are writes to this guard and to `.claude/`.
 - Glob, Grep: the search path and the glob text are checked the same way. A search whose path (or the fixed start of a glob) is
   another checkout's folder holding a protected folder, or is at or above a protected folder, is refused too.
@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +40,22 @@ WRITING_TOOL_NAME = re.compile(r"write|edit|save|create|delete|remove|move|renam
 DENIED_DIRS = {"unlocked", "private", "originals"}  # in any path, inside this project or outside it (another checkout)
 SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
 KEY_NAMES = ("identity*", "*.key", "*.pem")  # matched against the file name, in any folder
-CONFIG_PARTS = (".config", "house")  # ~/.config/house: approval store, identity files, locks
+
+
+def project_names(root):
+    """(project name, env prefix) from policy.toml [repo]; the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
+    try:
+        with open(Path(root) / "policy.toml", "rb") as f:
+            repo = tomllib.load(f).get("repo", {})
+    except (OSError, ValueError):
+        repo = {}
+    name = repo.get("name") or Path(root).resolve().name.lower()
+    return name, repo.get("env_prefix") or re.sub(r"[^A-Z0-9]", "_", name.upper())
+
+
+PROJECT, ENV_PREFIX = project_names(ROOT)
+CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
+CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
 SELF_PROTECTED = ((".claude",), ("tools", "foundation", "guard.py"))  # project-relative; never written by an agent
 
@@ -56,8 +72,8 @@ def fold(text):
 
 def config_dirs():
     found = [os.path.join(os.path.expanduser("~"), *CONFIG_PARTS)]
-    if os.environ.get("HOUSE_CONFIG"):
-        found.append(os.path.abspath(os.path.expanduser(os.environ["HOUSE_CONFIG"])))
+    if os.environ.get(CONFIG_ENV):
+        found.append(os.path.abspath(os.path.expanduser(os.environ[CONFIG_ENV])))
     return [fold(os.path.normpath(p)) for p in found] + [fold(os.path.realpath(p)) for p in found]
 
 
@@ -212,7 +228,7 @@ NOT_PLAIN = re.compile(r"[{}*?\[$~`\\'\"]")  # a word with one of these may name
 SEGMENT_END = re.compile(r";|&&|\|\||(?<!>)\||\n|(?<![>&])&(?![>&])")  # ; && || | newline and a lone &
 CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
-CONFIG_WORD = re.compile(r"\.config/house\b|HOUSE_CONFIG", re.I)
+CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
     r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key)(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",

@@ -30,4 +30,6 @@ test: ## unit tests
 
 gate: drift{% if with_engine %} check test{% else %} lint{% endif %} ## everything a commit must pass{% if with_engine %} (foundation.mk adds lint){% endif %}
 
-{% if with_engine %}include foundation.mk{% endif %}
+{% if with_engine %}{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
+UNIT ?= $({{ unit_word | upper }})
+{% endif %}include foundation.mk{% endif %}

@@ -12,6 +12,7 @@ Standard library only."""
 import fnmatch
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{8,}")  # an age secret key, as age-keygen prints it
@@ -86,7 +87,17 @@ MESSAGE_SHAPES = (
 # path to an identity or key file that git tracks or has staged. The approval store is the engine's own fixed folder.
 DENIED_DIRS = ("unlocked", "private", "originals")
 KEY_FILE_PATTERNS = ("identity*", "*.key", "*.pem")
-APPROVAL_STORE = re.compile(r"(?<![\w.-])\.config/house(?:/|\b)")
+def approval_store(root):
+    """The approval store's folder, `.config/<project name>` (policy.toml [repo] name), as a pattern for a commit message."""
+    try:
+        with open(Path(root) / "policy.toml", "rb") as f:
+            name = tomllib.load(f).get("repo", {}).get("name")
+    except (OSError, ValueError):
+        name = None
+    name = name or (Path(root).resolve().name.lower() if root is not None else "")
+    return re.compile(rf"(?<![\w.-])\.config/{re.escape(name)}(?:/|\b)") if name else None
+
+
 TRAILING = ".,;:!?)]}>\"'`"
 
 
@@ -142,12 +153,13 @@ def scan_message(raw, words=(), root=None):
     repository: without it a path is judged by its shape alone and key files are not checked."""
     extra = [re.compile(rf"(?<!\w){re.escape(w)}(?!\w)", re.I) for w in words if w]
     tracked = tracked_paths(root) if root is not None else None
+    store = approval_store(root) if root is not None else None
     found = []
     for number, line, kept in message_lines(raw):
         kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
         if kept:
             kinds += path_findings(line, root, tracked)
-            if APPROVAL_STORE.search(line):
+            if store is not None and store.search(line):
                 kinds.append("a path into the approval store")
             kinds += ["a project word" for pattern in extra if pattern.search(line)]
         found += [f"line {number}: {kind}" for kind in dict.fromkeys(kinds)]

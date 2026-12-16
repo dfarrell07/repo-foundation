@@ -37,6 +37,12 @@ class GuardCase(unittest.TestCase):
         patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
         patch.start()
         self.addCleanup(patch.stop)
+        # the fixtures below name the config folder `house`, whatever this project is called (derived names: see test_names_*)
+        for name, value in (("CONFIG_PARTS", (".config", "house")), ("CONFIG_ENV", "HOUSE_CONFIG"),
+                            ("CONFIG_WORD", re.compile(r"\.config/house\b|HOUSE_CONFIG", re.I))):
+            patch = mock.patch.object(guard, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
         os.environ.pop("HOUSE_CONFIG", None)
 
     def why(self, tool, tool_input, cwd=None):
@@ -104,6 +110,13 @@ class Files(GuardCase):
         for path in ("$NOT_SET_ANYWHERE/x", "notes/`id`/x", "notes/a\0b", ""):
             with self.subTest(path=path):
                 self.assertIsNotNone(self.path_why("Read", path))
+
+    def test_names_come_from_policy_toml(self):
+        (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\nenv_prefix = "ACME"\n')
+        self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME"))
+        (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\n')
+        self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME_APP"))
+        self.assertEqual(guard.project_names(self.root / "none")[0], "none")
 
     def test_house_config_variable_moves_the_store(self):
         elsewhere = self.outside / "cfg"
@@ -523,7 +536,7 @@ class Settings(unittest.TestCase):
         """The deny rules a rendered project must have: every one is checked, so removing any single rule fails."""
         units = re.search(r'^units_dir\s*=\s*"([^"]+)"', (PROJECT / "policy.toml").read_text(), re.M).group(1)
         places = [f"/{units}/*/unlocked/**", "**/unlocked/**", "/private/**", "/originals/**", "**/identity*", "**/*.key", "**/*.pem",
-                  "~/.config/house/**"]
+                  f"~/.config/{guard.PROJECT}/**"]
         rules = [f"{tool}({place})" for tool in ("Read", "Edit") for place in places]
         rules += [f"Edit(/{units}/*/sealed/**)", "Edit(/tools/foundation/guard.py)", "Edit(/.claude/**)"]
         rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-yubikey", "recovery-key", "agent-key")]

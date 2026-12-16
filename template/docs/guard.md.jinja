@@ -7,7 +7,7 @@ for a person. Neither replaces file permissions.
 
 1. **Permission rules** (`permissions.deny`): Claude Code itself refuses Read and Edit/Write on
    `{{ units_dir }}/*/unlocked/**`, `private/**`, `originals/**`, `identity*`, `*.key`, `*.pem` and
-   `~/.config/house/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
+   `~/.config/{{ project_name }}/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
    refuses `make seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key` and `python3 -m tools.foundation`.
    Reading `*.age` files is allowed: they are ciphertext.
 2. **A PreToolUse hook** (`tools/foundation/guard.py`) runs before every tool call and exits 2 to block:
@@ -40,7 +40,7 @@ for a person. Neither replaces file permissions.
 
 The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that
 has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),
-a key or identity file, the config folder or `HOUSE_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
+a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
 the plain commands an agent writes by habit. It does not stop a command that builds the name at run time, quotes it
 apart, uses a glob or a variable, goes through an interpreter or another program, or changes the directory first. A
