@@ -364,6 +364,13 @@ class Render(unittest.TestCase):
         hook.chmod(0o644)
         self.assertEqual(self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)}).returncode, 0)
 
+    def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
+        dest = self.copy("demo", project_name="demo")
+        text = (dest / ".github" / "dependabot.yml").read_text()
+        self.assertIn("package-ecosystem: pip", text)
+        self.assertNotIn("github-actions", text)
+        self.assertIn("Dependabot does not bump", (dest / "docs" / "security.md").read_text())
+
     def test_global_hooks_path_pointing_at_this_repository_does_not_loop(self):
         dest = self.hook_project()
         config = self.tmp / "gitconfig"

@@ -46,5 +46,6 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | `All Checks Pass` | any of the CI jobs above not succeeding | CI; the one required branch-protection check |
 | monthly workflow | `pip-audit` on the pinned requirements, the gate on macOS | CI, monthly and on demand |
 
-Dependabot proposes weekly bumps of the pinned actions and Python packages. A bump to a shared workflow shows as drift: make it
-in repo-foundation and run `copier update`.
+Dependabot proposes weekly bumps of the pinned Python packages. The workflows are shared files, so Dependabot does not bump
+their actions: those bumps come with a new repo-foundation release through `copier update`. Editing a pinned action in place shows
+as drift.
