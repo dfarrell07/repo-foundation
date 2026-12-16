@@ -1,4 +1,4 @@
-.PHONY: lint lint-extra install-git scan-range seal unlock lock backup approve add-yubikey remove-owner recovery-key agent-key verify-backup
+.PHONY: lint lint-extra install-git scan-range drift-rerender seal unlock lock backup approve add-yubikey remove-owner recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
 # not change. `gate: lint` only adds a prerequisite: the project's own `gate:` recipe line still runs. In lint-extra a missing tool
@@ -31,6 +31,10 @@ install-git: ## set core.fsync committed, core.hooksPath .githooks and make ever
 # The same scan as the pre-push hook, over the commits BASE..HEAD (CI runs it with a pull request's base and head).
 scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
 	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
+
+# Needs copier (requirements-drift.txt): CI installs it from the hash-locked file. A local run uses the venv's copier.
+drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI job drift-rerender)
+	$(RUN) tools.foundation drift-rerender
 
 # Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent. Key steps need a person at a terminal.
 RUN = $(PY) -I -P tools/foundation/launch.py

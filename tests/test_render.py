@@ -545,6 +545,49 @@ class Render(unittest.TestCase):
         self.assertIn("--unit ID is required", done.stderr + done.stdout)
         self.assertIn("only", done.stderr + done.stdout)
 
+    def test_manifest_update_runs_only_in_a_copier_task_unless_forced(self):
+        dest = self.copy("demo", project_name="demo")
+        env = {k: v for k, v in os.environ.items() if k != "COPIER_OPERATION"}
+        before = (dest / "foundation.manifest").read_text()
+        (dest / "docs" / "guard.md").write_text((dest / "docs" / "guard.md").read_text() + "\nlocal edit\n")
+        done = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True, env=env)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("copier task", done.stderr)
+        self.assertEqual((dest / "foundation.manifest").read_text(), before)
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+        forced = subprocess.run(["sh", ".githooks/manifest", "update", "--force"], cwd=dest, capture_output=True, text=True, env=env)
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)  # the forced update hid the edit
+        task = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True,
+                              env={**env, "COPIER_OPERATION": "update"})
+        self.assertEqual(task.returncode, 0, task.stderr)
+
+    def test_drift_rerender_finds_an_edit_that_a_forced_manifest_update_hides(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        clean = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest)
+        self.assertIn("match the template", clean.stdout)
+        shared = dest / "docs" / "guard.md"
+        shared.write_text(shared.read_text() + "\nlocal edit\n")
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)  # the manifest check is fooled
+        done = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("docs/guard.md: differs from the template", done.stderr)
+        self.assertNotIn("docs/security.md", done.stderr)
+        (dest / ".copier-answers.yml").write_text("# no source\n")
+        self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
+
+    def test_ci_runs_the_rerender_job_and_the_aggregate_needs_it(self):
+        dest = self.copy("demo", project_name="demo")
+        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("drift-rerender:", ci)
+        self.assertIn("run: make drift-rerender", ci)
+        self.assertRegex(ci, r"needs: \[[^\]]*drift-rerender[^\]]*\]")
+        self.assertIn("requirements-drift.txt", (dest / ".foundation-managed").read_text())
+        self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
+
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
         text = (dest / ".github" / "dependabot.yml").read_text()

@@ -65,6 +65,11 @@ ${hash%% *}  $map"
 fi
 case $1 in
 update)
+    # Only copier's task (COPIER_OPERATION is set) rewrites the manifest; by hand it would hide an edit of a shared file.
+    if [ -z "${COPIER_OPERATION:-}" ] && [ "${2:-}" != --force ]; then
+        echo "manifest: update runs in a copier task (copier update); --force rewrites it by hand and hides drift" >&2
+        exit 1
+    fi
     printf '%s\n' "$now" > "$manifest"
     ;;
 check)
@@ -76,7 +81,7 @@ check)
     fi
     ;;
 *)
-    echo "usage: manifest update|check" >&2
+    echo "usage: manifest update [--force]|check" >&2
     exit 2
     ;;
 esac

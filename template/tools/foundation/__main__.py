@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import history, policy, scan, seal
+from . import drift, history, policy, scan, seal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -89,6 +89,16 @@ def cmd_scan_push(args):
 def cmd_scan_range(args):
     """CI: the commits of a pull request or a push (base..head)."""
     return report_range(args.base, args.head)
+
+
+def cmd_drift_rerender(_args):
+    """CI: render the template again at the pinned commit and compare the shared files."""
+    problems = drift.rerender(ROOT)
+    for problem in problems:
+        print(f"drift: {problem}", file=sys.stderr)
+    if not problems:
+        print("drift-rerender: the shared files match the template at the pinned commit")
+    return 1 if problems else 0
 
 
 def cmd_scan_message(args):
@@ -223,6 +233,7 @@ def main(argv=None):
     p = sub.add_parser("scan-range")
     p.add_argument("base")
     p.add_argument("head")
+    sub.add_parser("drift-rerender")
     p = sub.add_parser("backup")
     p.add_argument("dest")
     p = sub.add_parser("verify-backup")
@@ -244,8 +255,10 @@ def main(argv=None):
             if problems:
                 print("\n".join(problems))
             return 1 if problems else 0
-        if args.cmd in ("scan-message", "scan-push", "scan-range"):
-            return {"scan-message": cmd_scan_message, "scan-push": cmd_scan_push, "scan-range": cmd_scan_range}[args.cmd](args)
+        if args.cmd in ("scan-message", "scan-push", "scan-range", "drift-rerender"):
+            handlers = {"scan-message": cmd_scan_message, "scan-push": cmd_scan_push, "scan-range": cmd_scan_range,
+                        "drift-rerender": cmd_drift_rerender}
+            return handlers[args.cmd](args)
         if args.cmd == "backup":
             print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
         elif args.cmd == "verify-backup":
