@@ -297,7 +297,7 @@ def writes_self(text):
 
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
-    r"(?<![\w-])--no-verify(?![\w-])|(?<![\w.-])git\s+(?:-\S+\s+)*commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
+    r"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-])git\s+(?:-\S+\s+)*commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )

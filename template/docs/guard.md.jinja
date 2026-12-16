@@ -40,15 +40,26 @@ for a person. Neither replaces file permissions.
 
 - `age -d` / `age --decrypt` (decrypting is for the unlock commands), `--no-verify`, `git commit -n`, any mention of
   `core.hooksPath` (also `-c core.hooksPath=...`) and `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`: the hooks are neither skipped nor
-  moved by an agent. Writes to `tools/foundation/seal.py`, `foundation.mk` and `GNUmakefile` are refused like the guard.
+  moved by an agent. Git takes option prefixes, so any `--no-v...` word is refused too (`--no-veri`). Writes to everything under
+  `tools/foundation/` (`seal.py`, the scans, the drift check), `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and
+  `GNUmakefile` are refused like the guard: the guard reads the allowed hosts, the words and the project name from `policy.toml`, so
+  an agent that could edit it would loosen the guard. An existing project adds the matching `Edit(...)` deny rules by hand.
 - Web access needs a listed host: WebFetch, `curl` and `wget` only reach hosts under `[net] allow` in `policy.toml` (a host and its
-  sub-domains); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
+  sub-domains). The host is read as curl reads it (a URL with a backslash, whitespace or a `?` or `#` before an `@` does not pass),
+  and `curl` and `wget` may be given only flags, a few flag values (`-o file`, `--max-time 5`) and listed URLs: a bare host, a config,
+  input-file or proxy flag (`-K`, `--url`, `-x`, `wget -i`) is refused; WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
 - Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
   text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.` and spaces separate
   parts, so `alarm_panel` hits and `alarmist` does not). The refusal never repeats the word. The default `[scan] words` list holds
   sealed words (alarm, cctv, keypad, ...): prune the ones that are ordinary prose in this project.
 
 ## What is not enforced (Bash is a soft boundary)
+
+Not stopped by the guard, so not claimed: an agent that edits `Makefile` recipes, `.github/workflows/ci.yml` or any project-owned file
+that a hook, a make target or CI later runs (a pull request controls those, see `docs/security.md`); a command that builds a file name
+at run time; and anything done through an interpreter. The backstop for a skipped or edited hook is the CI scan of the pushed range
+(`make scan-range`), run by the required check on the pull request, and the owner's review. That scan runs the code in the pull request
+itself, so it holds only while the owner reads changes to `ci.yml`, `Makefile` and `tools/foundation/`.
 
 The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that
 has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),

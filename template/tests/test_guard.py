@@ -517,6 +517,7 @@ class Shell(GuardCase):
         "git pull && cat x > .claude/settings.json", "git checkout HEAD~5 -- tools/foundation/guard.py", "rsync -a x/ .claude/",
         "git stash && git checkout old -- .claude/", "ln -sf /tmp/x .claude", "touch .claude", "chmod 777 guard.py", "awk '{print}' x > guard.py",
         "sh -c 'cp x .claude'", "exec 3> .claude/x", "perl -pi -e 1 guard.py",
+        "git commit --no-veri -m x", "git push --no-verif origin main", "git commit --no-v", "git merge --no-ver x",  # git takes option prefixes
         "echo x >> policy.toml", "sed -i s/a/b/ policy.toml", "cp x policy.toml", "python3 -c 'open(1)' policy.toml", "tee policy.toml < x",
         "sed -i s/a/b/ .githooks/pre-push", "chmod -x .githooks/pre-push", "chmod a-x .githooks/*", "rm -r .githooks",
         "git checkout HEAD~1 -- .githooks", "echo x > tools/foundation/scan.py", "cp x tools/foundation/history.py",
@@ -537,7 +538,7 @@ class Shell(GuardCase):
         "sed -n 1,40p tools/foundation/guard.py", "git diff -- .claude/ > /tmp/d", "git diff .claude/settings.json", "cat tools/foundation/guard.py",
         "ls .claude", "head -5 .claude/settings.json 2>&1", "grep -n hooks .claude/settings.json", "git log -p -- tools/foundation/guard.py | head",
         "diff .claude/settings.json /tmp/x", "cd tools/foundation && cat guard.py", "git show HEAD:tools/foundation/guard.py > /tmp/g",
-        "cat notes/.claude.md", "git commit -m 'costs $5'", "cat policy.toml", "git diff -- policy.toml", "ls .githooks",
+        "cat notes/.claude.md", "git commit -m 'costs $5'", "git commit --no-edit", "git commit --no-gpg-sign -F m", "git push --no-thin origin x", "cat policy.toml", "git diff -- policy.toml", "ls .githooks",
         "cat .githooks/pre-push", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
