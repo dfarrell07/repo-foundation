@@ -1745,7 +1745,7 @@ class Drift(unittest.TestCase):
         for text in ("_src_path: a\n_src_path : gh:evil/tpl\n", "_src_path: a\n? _src_path\n: gh:evil/tpl\n", "_src_path: a\n_src_path: b\n",
                      "_src_path: a\n\"_src_path\": b\n", "_src_path: a\n{_src_path: b}\n", "---\n_src_path: a\n",
                      " {\n_src_path: gh:o/r\n ,\n_commit: v1\n , _src_path: gh:evil/tpl\n }\n", "_src_path: \"'gh:o/r'\"\n",
-                     "_src_path: gh:o/r\n  more\n", "_src_path: &a gh:o/r\n", "_src_path: gh:o/r # x\n", "k: \"abc\\\"\n_src_path: gh:evil/r\nz: y\"\n", "k: 'abc''\n_src_path: gh:evil/r\nz: y'\n",
+                     "_src_path: gh:o/r\n  more\n", "_src_path: &a gh:o/r\n", "_src_path: gh:o/r # x\n", "foo:\n  bar: [a,\n_commit: v9]\n", "_commit:\n- v0\n", "k: \"abc\\\"\n_src_path: gh:evil/r\nz: y\"\n", "k: 'abc''\n_src_path: gh:evil/r\nz: y'\n",
                      "foo:\n  \"abc\n_src_path: gh:evil/r\nz: y\"\n", "_src_path: \"gh:o/r\n"):
             with self.subTest(text=text), self.assertRaises(seal.SealError):
                 drift.parse_answers(text)
