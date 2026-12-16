@@ -4,7 +4,8 @@
 # pre-push hook, if there is one. stdin carries the lines git gives a pre-push hook; the chain hook needs them too.
 top=$(git rev-parse --show-toplevel) || exit 1
 cd "$top" || exit 1
-[ -x .venv/bin/python ] || { echo "pre-push: no .venv; run make install" >&2; exit 1; }
+. ./.githooks/pyfind
+[ -n "$venvpy" ] || { echo "pre-push: no .venv with Python 3.12 or later (here or in the main checkout); run make install" >&2; exit 1; }
 refs=$(cat)
-printf '%s\n' "$refs" | .venv/bin/python -m tools.foundation scan-push "$1" || exit 1
+printf '%s\n' "$refs" | "$venvpy" -I -P tools/foundation/launch.py tools.foundation scan-push "$1" || exit 1
 printf '%s\n' "$refs" | CHAIN_HOOK=pre-push sh .githooks/chain "$@"

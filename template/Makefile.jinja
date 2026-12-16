@@ -5,15 +5,18 @@ PY ?= .venv/bin/python
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
+PYTHON ?= python3
+
 install: ## create .venv from the pinned requirements and install the git hooks
-	python3 -m venv .venv
+	@$(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "install: $(PYTHON) is older than Python 3.12 (tomllib needs 3.11 at least, and the checks are written for 3.12): install a newer one, then: make install PYTHON=python3.12" >&2; exit 1; }
+	$(PYTHON) -m venv .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
 {% if with_engine %}	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
 	$(MAKE) install-git
 {% else %}	git config core.hooksPath .githooks
 {% endif %}
 {% if with_engine %}check: ## policy and project checks (what the pre-commit hook and CI run)
-	$(PY) -m tools.{{ package }} check
+	$(PY) -I -P tools/foundation/launch.py tools.{{ package }} check
 
 test: ## unit tests
 	$(PY) -m unittest discover -s tests

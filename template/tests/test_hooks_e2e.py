@@ -20,7 +20,7 @@ POLICY = tomllib.loads((ROOT / "policy.toml").read_text())
 UNITS = POLICY["repo"]["units_dir"]
 MAX_BYTES = int(POLICY["files"].get("max_mib", 10) * 1024 * 1024)
 ALLOWED = POLICY["files"]["allow"]
-PACKAGE = re.search(r"-m tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
+PACKAGE = re.search(r"launch\.py tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
 TIMEOUT = 120
 UNIT = "e2e-unit"
 

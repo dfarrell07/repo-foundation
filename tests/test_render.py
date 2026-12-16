@@ -95,7 +95,7 @@ class Render(unittest.TestCase):
     def test_pre_commit_hook_runs_the_projects_own_package(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app")
         hook = (dest / ".githooks" / "pre-commit").read_text()
-        self.assertIn("-m tools.acme_app check", hook)
+        self.assertIn("tools/foundation/launch.py tools.acme_app check", hook)
         self.assertNotIn("tools.house", hook)
         self.assertNotIn("tools.foundation check", hook)
 
@@ -447,6 +447,49 @@ class Render(unittest.TestCase):
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("make scan-range", ci)
         self.assertIn("fetch-depth: 0", ci.split("lint-extra:")[0])
+
+    def test_a_planted_standard_module_is_never_imported_by_make_or_the_hooks(self):
+        dest = self.hook_project()
+        planted = dest / "PLANTED"
+        for name in ("shlex", "tomllib", "subprocess"):
+            (dest / f"{name}.py").write_text(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n")
+        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"]):
+            done = self.hermetic(cmd, dest, check=False)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted modules stay unread"], dest)
+        self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
+
+    def test_gnumakefile_and_lowercase_makefile_are_refused(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["make", "check", f"PY={sys.executable}"], dest)
+        for name in ("GNUmakefile", "sub/makefile", "sub/gnumakefile"):
+            (dest / name).parent.mkdir(exist_ok=True)
+            (dest / name).write_text("all:\n")
+            sh(["git", "add", "-f", name], dest)
+            done = sh(["make", "-f", "Makefile", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertNotEqual(done.returncode, 0, name)
+            self.assertIn(f"{name}: denied", done.stderr)
+            sh(["git", "rm", "-q", "-f", name], dest)
+        sh(["make", "check", f"PY={sys.executable}"], dest)  # the real Makefile is fine
+
+    def test_install_refuses_an_old_python_with_a_clear_message(self):
+        dest = self.copy("demo", project_name="demo")
+        old = self.tmp / "oldpython"
+        old.write_text("#!/bin/sh\nexit 1\n")
+        old.chmod(0o755)
+        done = sh(["make", "install", f"PYTHON={old}"], dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("older than Python 3.12", done.stderr)
+        self.assertFalse((dest / ".venv").exists())
+
+    def test_hooks_fail_closed_without_a_venv(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Chore: initial import"], dest)
+        sh(["git", "config", "core.hooksPath", ".githooks"], dest)
+        done = self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: x"], dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("make install", done.stderr)
 
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")

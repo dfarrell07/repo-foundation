@@ -10,7 +10,7 @@ units_dir = "{{ units_dir }}"
 [files]
 allow = ["*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
          ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", "foundation.mk", "requirements*.txt", "requirements*.in", ".gitattributes"]
-deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*"]
+deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*", "GNUmakefile"]  # a lowercase makefile is refused in the code too: make reads both before Makefile
 max_mib = 5
 
 [keys]

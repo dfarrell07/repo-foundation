@@ -30,10 +30,11 @@ install-git: ## set core.fsync committed, core.hooksPath .githooks and make ever
 
 # The same scan as the pre-push hook, over the commits BASE..HEAD (CI runs it with a pull request's base and head).
 scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
-	$(PY) -m tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
+	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
 
 # Sealed bundles (docs/keys-runbook.md). HOUSE=<unit id> B=human|agent. Key steps need a person at a terminal.
-F = $(PY) -m tools.foundation $(if $(HOUSE),--house "$(HOUSE)")
+RUN = $(PY) -I -P tools/foundation/launch.py
+F = $(RUN) tools.foundation $(if $(HOUSE),--house "$(HOUSE)")
 
 seal: ## HOUSE= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
 	$(F) seal "$(B)" $(if $(FORCE),--force)
