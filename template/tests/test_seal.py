@@ -1671,15 +1671,115 @@ class Drift(unittest.TestCase):
         git("add", "-A")
         git("commit", "-q", "-m", "x")
         git("update-ref", "refs/remotes/origin/main", "HEAD")  # an adoption pull request: main has no answers file yet
-        with mock.patch.dict(os.environ, {"CI": "true"}):
-            drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+        for actions, shown in (("", "drift: origin/main has no"), ("true", "::warning::drift: origin/main has no")):
+            with self.subTest(actions=actions), mock.patch.dict(os.environ, {"CI": "true", "GITHUB_ACTIONS": actions}):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+                self.assertTrue(err.getvalue().startswith(shown), err.getvalue())
+                self.assertIn("adopts gh:owner/repo-foundation at v0.5.0", err.getvalue())
         (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0-1-gabc1234\n")
-        with mock.patch.object(drift.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), self.assertRaises(seal.SealError):
-            drift.refuse_downgrade(self.root, "main")
+        for failure in (subprocess.TimeoutExpired("git", 1), FileNotFoundError("git")):
+            with self.subTest(failure=failure), mock.patch.object(drift.subprocess, "run", side_effect=failure):
+                with self.assertRaises(seal.SealError):
+                    drift.refuse_downgrade(self.root, "main")
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": "/nonexistent/tpl"}):
             (self.root / ".copier-answers.yml").write_text("_src_path: /nonexistent/tpl\n_commit: v0.5.0\n")
-            with self.assertRaises(seal.SealError):
+            with self.assertRaises(seal.SealError) as caught:
                 drift.refuse_downgrade(self.root, "main")
+            self.assertIn("is not shown to be newer than the pinned", str(caught.exception))
+
+    def main_with(self, files):
+        """A repository whose refs/remotes/origin/main holds `files` (path -> text); HEAD is that commit."""
+        def git(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        git("init", "-q", "-b", "main")
+        for rel, text in files.items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def test_main_with_the_engine_but_no_answers_file_is_refused(self):
+        for engine in ("tools/foundation/seal.py", "foundation.manifest"):
+            with self.subTest(engine=engine):
+                shutil.rmtree(self.root / ".git", ignore_errors=True)
+                self.main_with({engine: "x\n"})
+                with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError) as caught:
+                    drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+                self.assertIn("has the foundation engine but no .copier-answers.yml", str(caught.exception))
+
+    def test_an_answers_file_listed_on_main_but_unreadable_is_refused(self):
+        self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n"})
+        real = subprocess.run
+
+        def fake(cmd, *a, **k):
+            if "show" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: unable to read blob")
+            return real(cmd, *a, **k)
+        with mock.patch.dict(os.environ, {"CI": "true"}), mock.patch.object(drift.subprocess, "run", side_effect=fake):
+            with self.assertRaises(seal.SealError) as caught:
+                drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+        self.assertIn("could not read .copier-answers.yml on origin/main", str(caught.exception))
+
+    def test_a_failing_listing_of_main_is_refused(self):
+        self.main_with({"README": "x\n"})
+        real = subprocess.run
+
+        def fake(cmd, *a, **k):
+            if "ls-tree" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal")
+            return real(cmd, *a, **k)
+        for ci in ("true", ""):
+            with self.subTest(ci=ci), mock.patch.dict(os.environ, {"CI": ci}), mock.patch.object(drift.subprocess, "run", side_effect=fake):
+                with self.assertRaises(seal.SealError) as caught:
+                    drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
+                self.assertIn("could not list origin/main", str(caught.exception))
+
+    def test_main_needs_exactly_one_source_line_and_the_quoted_forms_are_read(self):
+        src = "gh:owner/repo-foundation"
+        for text in ("_commit: v1\n", f"_src_path: {src}\n_src_path: {src}\n", "# nothing\n"):
+            with self.subTest(text=text):
+                shutil.rmtree(self.root / ".git", ignore_errors=True)
+                self.main_with({".copier-answers.yml": text})
+                with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError) as caught:
+                    drift.check_source_unchanged(self.root, src, "v0.5.0")
+                self.assertIn("expected exactly one", str(caught.exception))
+        for text in (f'"_src_path": "{src}"\n', f"_src_path: '{src}'\n", f'_src_path: "{src}"\n'):
+            with self.subTest(text=text):
+                shutil.rmtree(self.root / ".git", ignore_errors=True)
+                self.main_with({".copier-answers.yml": text})
+                drift.check_source_unchanged(self.root, src, "v0.5.0")
+                with self.assertRaises(seal.SealError) as caught:
+                    drift.check_source_unchanged(self.root, "gh:other/tpl", "v0.5.0")
+                self.assertIn("differs from origin/main's", str(caught.exception))
+
+    def test_a_copier_render_that_does_not_finish_is_refused(self):
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n")
+        with mock.patch.object(drift, "check_source_unchanged"), \
+                mock.patch.object(drift.subprocess, "run", side_effect=subprocess.TimeoutExpired("copier", 600)):
+            with self.assertRaises(seal.SealError) as caught:
+                drift.fresh_render(self.root, str(self.tmp / "out"))
+        self.assertIn("did not finish rendering gh:owner/repo-foundation at v0.5.0", str(caught.exception))
+        seen = []
+        with mock.patch.object(drift, "check_source_unchanged"), mock.patch.object(
+                drift.subprocess, "run", side_effect=lambda cmd, **k: seen.append(k.get("timeout")) or subprocess.CompletedProcess(cmd, 1, "", "")):
+            with self.assertRaises(seal.SealError):
+                drift.fresh_render(self.root, str(self.tmp / "out"))
+        self.assertEqual(seen, [600])  # the render has a deadline
+
+    def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(self):
+        self.main_with({"README": "x\n"})  # origin/main has no answers file and no engine
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:evil/tpl\n")
+        subprocess.run(["git", "-C", str(self.root), "add", "-A"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        "commit", "-q", "-m", "y"], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        subprocess.run(["git", "-C", str(self.root), "tag", "origin/main", "HEAD"], capture_output=True, check=True)
+        with mock.patch.dict(os.environ, {"CI": "true"}), contextlib.redirect_stderr(io.StringIO()) as err:
+            drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")  # judged on the real ref: an adoption
+        self.assertIn("adoption", err.getvalue())
 
     def test_a_missing_origin_main_fails_in_ci_and_passes_elsewhere(self):
         subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)

@@ -567,9 +567,9 @@ def refuse_unreviewed_engine(unit):
         names = ", ".join(sorted({line[3:].split("/")[0] for line in dirty.stdout.splitlines()}))
         raise SealError(f"engine files differ from HEAD ({names}): commit or revert them, and have the change reviewed on "
                         "origin/main, before sealing or unlocking")
-    if _git(top, "rev-parse", "--verify", "-q", "origin/main").returncode:
+    if _git(top, "rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode:
         raise SealError("no origin/main to compare the engine files with (git fetch origin); refusing")
-    diff = _git(top, "diff", "--name-only", "origin/main", "HEAD", "--", *present)
+    diff = _git(top, "diff", "--name-only", "refs/remotes/origin/main", "HEAD", "--", *present)
     if diff.returncode:
         raise SealError("git could not compare the engine files with origin/main; refusing")
     if diff.stdout.strip():

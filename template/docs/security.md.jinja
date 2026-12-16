@@ -67,6 +67,8 @@ as drift.
   owner has read, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
   template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it. It renders only a GitHub template source
   and, in CI, fails when `origin/main` is missing (the job fetches the full history): the source in `.copier-answers.yml` must equal the
-  one on `origin/main`, so a pull request cannot point the render at its own template.
+  one on `origin/main`, so a pull request cannot point the render at its own template. The one exception is the adoption pull request
+  (`origin/main` has neither `.copier-answers.yml` nor the engine): its source is not compared, the owner checks it by hand, and the
+  CI log names it in a warning. An `origin/main` with the engine but no answers file is refused.
 - Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
   keep to itself: see the rules in `AGENTS.md`.
