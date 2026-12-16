@@ -20,7 +20,8 @@ class HistoryError(Exception):
 
 def git(root, *args):
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120, check=False)
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=120, check=False)  # a sealed .age blob is binary: undecodable bytes become U+FFFD
     except (OSError, subprocess.SubprocessError) as e:
         raise HistoryError(f"git {args[0]} could not run: {e}") from e
     if done.returncode:

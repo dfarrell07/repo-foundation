@@ -498,6 +498,18 @@ class Render(unittest.TestCase):
         self.assertIn("adds an age secret key", ranged.stderr)
         self.assertNotIn(key, ranged.stderr)
 
+    def test_range_scan_reads_a_sealed_binary_file_that_is_not_utf8(self):
+        """A real .age bundle is binary (0xff bytes): the scan must read it and say nothing, not crash on decoding the diff."""
+        dest = self.hook_project()
+        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        (dest / "docs" / "bundle.age").write_bytes(b"age-encryption.org/v1\n\xff\xfe\x80\x00\xc3\x28 binary\n")
+        self.hermetic(["git", "add", "-f", "docs/bundle.age"], dest)
+        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: add a sealed blob"], dest)
+        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotIn("UnicodeDecodeError", ranged.stderr)
+        self.assertNotIn("Traceback", ranged.stderr)
+        self.assertEqual(ranged.returncode, 0, ranged.stderr)
+
     def test_range_scan_without_a_base_scans_everything_even_when_a_remote_branch_has_the_head(self):
         dest = self.hook_project()
         token = "ghp_" + "a1B2c3D4" * 5
