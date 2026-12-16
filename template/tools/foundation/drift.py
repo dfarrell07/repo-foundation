@@ -4,6 +4,7 @@ person who edits a shared file and runs `sh .githooks/manifest update --force` p
 (`make drift-rerender`). Needs copier (`requirements-drift.txt`) and a way to reach the template's source (`_src_path`)."""
 
 import difflib
+import os
 import re
 import subprocess
 import sys
@@ -48,19 +49,31 @@ def mapped(root):
 UNMAPPABLE = (".githooks/", "tests/")  # the hooks and the shared tests stay where the template puts them: a moved test no longer runs
 
 
+def unmappable(root, rel, to):
+    """Why a `.foundation-paths` entry is refused, or None: the same rules as .githooks/manifest (no hook or test moves, a relative target
+    without a `..` part or a leading `-`, no symlink, nothing resolving outside the checkout, no second copy at the template path)."""
+    target = Path(root) / to
+    if rel.startswith(UNMAPPABLE) or Path(to).is_absolute() or ".." in Path(to).parts or any(p.startswith("-") for p in Path(to).parts):
+        return "the hooks and the tests stay in place; a target is relative, has no .. part and does not start with -"
+    folder = target.parent.resolve()
+    if target.is_symlink() or Path(root).resolve() not in (folder, *folder.parents):
+        return "a target is not a symlink and does not resolve outside the checkout"
+    if (Path(root) / rel).exists() or (Path(root) / rel).is_symlink():
+        return "both exist: the shared file and its mapped copy"
+    return None
+
+
 def compare(root, fresh):
-    """Problems: a shared file of the fresh render that is missing in this checkout or differs from it. A file a `.foundation-paths`
-    map keeps elsewhere is compared at its mapped path, unless it is one that cannot be mapped (the hooks, the tests) or the target is
-    unsafe (absolute, a `..` part, a symlink)."""
+    """Problems: a shared file of the fresh render that is missing in this checkout or differs from it, and `.foundation-managed`
+    itself. A file a `.foundation-paths` map keeps elsewhere is compared at its mapped path, under the rules of the manifest check."""
     where = mapped(root)
     problems = []
     for rel, to in sorted(where.items()):
-        target = Path(root) / to
-        if rel.startswith(UNMAPPABLE) or Path(to).is_absolute() or ".." in Path(to).parts or target.is_symlink():
-            problems.append(f"{rel}: cannot be mapped to {to} (the hooks and the tests stay in place; a target is relative, "
-                            "has no .. part and is not a symlink)")
+        why = unmappable(root, rel, to)
+        if why:
+            problems.append(f"{rel}: cannot be mapped to {to} ({why})")
             where.pop(rel)
-    for rel in listed(fresh, ".foundation-managed"):
+    for rel in [".foundation-managed", *listed(fresh, ".foundation-managed")]:
         mine = Path(root) / where.get(rel, rel)
         theirs = Path(fresh) / rel
         if not mine.is_file():
@@ -75,6 +88,32 @@ def compare(root, fresh):
 def mapped_notes(root):
     """One line per shared file that `.foundation-paths` keeps elsewhere: the owner sees each at review."""
     return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
+
+
+SOURCE = re.compile(r"gh:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def check_source(src, commit):
+    """The render runs with --trust and the answers file is part of the pull request: only a GitHub template source and a plain ref are
+    rendered (no local path, no other host, nothing copier or git could read as an option)."""
+    if not SOURCE.fullmatch(src) and os.environ.get("FOUNDATION_DRIFT_SOURCE") != src:  # the variable names one other source exactly
+        raise SealError(f"drift: _src_path {src!r} is not a GitHub template (gh:owner/name or https://github.com/owner/name); "
+                        "refusing to render it (FOUNDATION_DRIFT_SOURCE=<that source> allows one other source)")
+    if not REF.fullmatch(commit or ""):
+        raise SealError(f"drift: _commit {commit!r} is not a plain commit, tag or branch name; refusing")
+
+
+def check_source_unchanged(root, src):
+    """Where origin/main (the reviewed branch) has an answers file, its _src_path must be the one rendered: a pull request cannot
+    point the render at another template. Skipped outside a git checkout or without origin/main (CI fetches the full history)."""
+    done = subprocess.run(["git", "-C", str(root), "show", "origin/main:.copier-answers.yml"], capture_output=True, text=True, check=False)
+    if done.returncode:
+        return
+    for line in done.stdout.splitlines():
+        match = re.fullmatch(r"_src_path:\s*(.*?)\s*", line)
+        if match and match.group(1).strip("'\"") != src:
+            raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
 
 
 def rerender(root, python=None):
@@ -99,6 +138,8 @@ def fresh_render(root, tmp, python=None):
     src, commit = answers.get("_src_path"), answers.get("_commit")
     if not src or not commit:
         raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
+    check_source(src, commit)
+    check_source_unchanged(root, src)
     fresh = Path(tmp) / "fresh"
     cmd = [python or sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]

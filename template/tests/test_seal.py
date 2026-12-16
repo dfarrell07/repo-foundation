@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import seal  # noqa: E402
+from tools.foundation import drift, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
@@ -1496,6 +1496,75 @@ class Pure(unittest.TestCase):
 
     def test_pack_is_deterministic(self):
         self.assertEqual(seal.pack({"b": b"2", "a": b"1"}), seal.pack({"a": b"1", "b": b"2"}))
+
+
+class Drift(unittest.TestCase):
+    """drift.compare reads .foundation-paths with the rules of .githooks/manifest, and fresh_render trusts only a known source."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root, self.fresh = self.tmp / "root", self.tmp / "fresh"
+        for d in (self.root, self.fresh):
+            (d / "tools" / "foundation").mkdir(parents=True)
+            (d / ".foundation-managed").write_text("tools/foundation/guard.py\n")
+        (self.fresh / "tools" / "foundation" / "guard.py").write_text("clean\n")
+
+    def test_a_shared_file_and_its_mapped_copy_may_not_both_exist(self):
+        (self.root / "tools" / "foundation" / "guard.py").write_text("tampered\n")
+        (self.root / "other").mkdir()
+        (self.root / "other" / "guard.py").write_text("clean\n")
+        (self.root / ".foundation-paths").write_text("tools/foundation/guard.py other/guard.py\n")
+        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "both exist" in p])
+
+    def test_the_hooks_cannot_be_mapped_and_a_missing_file_is_a_problem(self):
+        (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\n.githooks/manifest\n")
+        (self.fresh / ".githooks").mkdir()
+        (self.fresh / ".githooks" / "manifest").write_text("clean\n")
+        (self.root / "other").mkdir()
+        (self.root / "other" / "manifest").write_text("tampered\n")
+        (self.root / ".foundation-paths").write_text(".githooks/manifest other/manifest\n")
+        problems = drift.compare(self.root, self.fresh)
+        self.assertTrue([p for p in problems if ".githooks/manifest: cannot be mapped" in p])
+        self.assertTrue([p for p in problems if "tools/foundation/guard.py: missing here" in p])
+
+    def test_a_target_through_a_symlinked_folder_is_refused(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "guard.py").write_text("clean\n")
+        (self.root / "link").symlink_to(outside)
+        (self.root / ".foundation-paths").write_text("tools/foundation/guard.py link/guard.py\n")
+        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "cannot be mapped" in p])
+
+    def test_the_list_of_shared_files_is_compared_too(self):
+        (self.root / "tools" / "foundation" / "guard.py").write_text("clean\n")
+        self.assertEqual(drift.compare(self.root, self.fresh), [])
+        (self.root / ".foundation-managed").write_text("# nothing is shared any more\n")
+        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if ".foundation-managed: differs" in p])
+
+    def test_only_the_known_source_and_a_plain_ref_are_rendered(self):
+        for src in ("gh:someone/repo-foundation", "https://github.com/someone/repo-foundation.git", "https://github.com/someone/rf"):
+            drift.check_source(src, "v0.5.0")
+        for src in ("/tmp/evil-template", "../evil", "file:///tmp/evil", "https://evil.example/repo", "git@evil.example:a/b",
+                    "https://github.com.evil.example/a/b", "gh:a/b --trust", "https://github.com/a/b\n", "-c"):
+            with self.subTest(src=src), self.assertRaises(seal.SealError):
+                drift.check_source(src, "v0.5.0")
+        for ref in ("--exec", "-x", "a b", "", "v1;x"):
+            with self.subTest(ref=ref), self.assertRaises(seal.SealError):
+                drift.check_source("gh:a/b", ref)
+
+    def test_a_source_changed_against_the_merged_branch_is_refused(self):
+        def git(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        git("init", "-q", "-b", "main")
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+        with self.assertRaises(seal.SealError):
+            drift.check_source_unchanged(self.root, "gh:attacker/repo-foundation")
 
 
 if __name__ == "__main__":

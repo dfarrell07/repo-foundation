@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 COPIER = [sys.executable, "-m", "copier"]
@@ -45,6 +46,10 @@ class Render(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         self.tpl = self.tmp / "tpl"
         snapshot_template(self.tpl)
+        # the drift re-render renders only a GitHub source unless this names the one other source; the tests render a local snapshot
+        patch = mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(self.tpl)})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def copy(self, name, **answers):
         dest = self.tmp / name
@@ -733,6 +738,15 @@ class Render(unittest.TestCase):
         self.assertNotIn("docs/security.md", done.stderr)
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
+
+    def test_drift_rerender_refuses_a_local_template_source(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        env = {k: v for k, v in os.environ.items() if k != "FOUNDATION_DRIFT_SOURCE"}
+        done = subprocess.run(["make", "drift-rerender", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, env=env)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("is not a GitHub template", done.stderr)
 
     def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
         dest = self.copy("demo", project_name="demo")
