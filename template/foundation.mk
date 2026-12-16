@@ -1,4 +1,4 @@
-.PHONY: lint lint-extra install-git scan-range seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+.PHONY: lint lint-extra install-git scan-range seal unlock lock backup approve add-yubikey remove-owner recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
 # not change. `gate: lint` only adds a prerequisite: the project's own `gate:` recipe line still runs. In lint-extra a missing tool
@@ -53,6 +53,9 @@ approve: ## HOUSE=  approve the recipients on this computer after checking them 
 
 add-yubikey: ## HOUSE= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bundle recipient (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"
+
+remove-owner: ## HOUSE= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
+	$(F) remove-owner "$(NAME)"
 
 recovery-key: ## HOUSE=  make the offline recovery recipient and print its passphrase-protected paper copy
 	$(F) recovery-key

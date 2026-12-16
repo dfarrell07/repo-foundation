@@ -778,6 +778,123 @@ class Bundles(unittest.TestCase):
         self.assertEqual(run.call_args[0][0], ["tmutil", "addexclusion", "/x/unlocked"])
 
 
+    def test_approve_records_the_bytes_that_were_shown_not_a_later_read(self):
+        raw = seal.read_recipients(self.house, "human")
+        shown = seal.recipient_changes(self.house, "human", raw)
+        self.assertEqual(len(shown), 3)
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "late.txt"))  # changed after it was shown
+        seal.approve(self.house, "human", OWNERS, raw)
+        self.assertFalse(seal.approved(self.house, "human"), "the later file must not count as approved")
+        self.assertEqual(len(seal.recipient_changes(self.house, "human")), 1)
+
+    def test_only_ciphertext_and_sidecars_may_sit_in_a_sealed_folder(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        self.assertEqual(seal.check_sealed_folder(self.house), [])
+        sealed = self.house / "sealed"
+        (sealed / "notes.txt").write_text("plain")
+        (sealed / "other.age").write_text("not an age file")
+        (sealed / "sub").mkdir()
+        (sealed / "sub" / "codes.yml").write_text("plain")
+        found = "\n".join(seal.check_sealed_folder(self.house))
+        for name in ("notes.txt", "other.age", "sub/codes.yml"):
+            self.assertIn(name, found)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 3)
+        problems = cli.check_all(self.tmp)
+        self.assertTrue(any("notes.txt" in p for p in problems))
+
+    def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
+        fake = "AGE-SECRET-KEY-1" + "Q" * 20
+        (self.tmp / "notes").mkdir()
+        (self.tmp / "notes" / "todo.bin").write_bytes(b"\x00\x01 " + fake.encode() + b" \x02")
+        problems = cli.check_all(self.tmp)
+        self.assertTrue(any("notes/todo.bin" in p and "age secret key" in p for p in problems), problems)
+        self.assertNotIn(fake, "\n".join(problems))
+
+    def git_checkout(self):
+        """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+        def git(*args, cwd=self.tmp):
+            subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@example.invalid")
+        git("config", "user.name", "t")
+        (self.tmp / "tools" / "foundation").mkdir(parents=True)
+        (self.tmp / "tools" / "foundation" / "seal.py").write_text("# engine\n")
+        git("add", "tools", "policy.toml")
+        git("commit", "-q", "-m", "init")
+        origin = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, origin)
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        git("remote", "add", "origin", str(origin))
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        return git
+
+    def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
+        git = self.git_checkout()
+        seal.refuse_unreviewed_engine(self.house)  # clean and equal to origin/main: fine
+        engine = self.tmp / "tools" / "foundation" / "seal.py"
+        engine.write_text("# engine changed\n")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.refuse_unreviewed_engine(self.house)
+        self.assertIn("differ from HEAD", str(caught.exception))
+        git("add", "tools")
+        git("commit", "-q", "-m", "change the engine on a branch")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.refuse_unreviewed_engine(self.house)
+        self.assertIn("origin/main", str(caught.exception))
+        self.make()
+        for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
+            with self.assertRaises(seal.SealError):
+                operation()
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
+
+    def test_lost_key_restore_with_the_recovery_key_and_a_replacement(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        (self.tmp / "alpha.txt").unlink()  # alpha's key is gone
+        seal.unlock(self.house, "human", self.keys["offline"][0], OWNERS)  # the paper recovery key opens it
+        new = self.tmp / "alpha2.txt"
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(new))
+        removed = seal.remove_recipients(self.house, ["human"], key=self.keys["alpha"][1])
+        self.assertEqual([r[1:3] for r in removed], [("alpha", "primary")])
+        # alpha now has no primary: the rules ask for one before this can be approved or sealed
+        self.assertTrue(any("no primary key for alpha" in p for p in seal.check_bundle(self.house, "human", OWNERS)))
+
+    def test_owner_leaves_and_their_keys_stop_opening_new_ciphertext(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\nowners = ["alpha", "beta"]\n')
+        removed = seal.remove_recipients(self.house, list(seal.BUNDLES), owner="beta")
+        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        seal.rewrite_owners(self.tmp, "beta")
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
+        self.assertEqual(seal.units_dir(self.tmp), UNITS)
+        self.assertIn(self.keys["offline"][1], (self.house / "sealed" / "human.recipients").read_text())  # recovery stays
+        seal.approve(self.house, "human", ["alpha"])
+        seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
+        self.assertTrue(seal.seal(self.house, "human", ["alpha"]))
+        seal.lock(self.house, "human")
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["beta"][0], ["alpha"])
+        self.assertEqual(seal.check_bundle(self.house, "human", ["alpha"]), [])
+
+    def test_a_new_key_must_open_a_test_message_before_it_is_added(self):
+        seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["alpha"][0])])
+        with self.assertRaises(seal.SealError) as caught:
+            seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["beta"][0])])  # the identity is another key's
+        self.assertIn("nothing was added", str(caught.exception))
+
+
 class Pure(unittest.TestCase):
     """No age needed."""
 

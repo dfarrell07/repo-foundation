@@ -40,6 +40,22 @@ After an interrupted seal, further edits make `make seal` refuse (nothing is ove
 2. Rotate every secret the key could read: old history still opens with it.
 3. The other owner runs `make approve HOUSE=<unit id>` after checking the change.
 
+## An owner leaves
+
+1. `make remove-owner HOUSE=<unit id> NAME=<owner>` (type the name to confirm): it drops that owner's primary and spare keys from the
+   bundles (the offline recovery key stays) and the name from `policy.toml` `[keys] owners`.
+2. Commit the change, get it merged to `main` (`unlock` and `seal` refuse engine files, `policy.toml` among them, that differ from
+   `main`), then `make approve HOUSE=<unit id>`, `make unlock`, `make seal` and `make lock` for each bundle, so new ciphertext cannot
+   be opened with the old keys.
+3. Rotate what they could read: they keep every old clone, backup and history copy. Change the passwords, tokens and codes the sealed
+   files hold.
+
+## Enrolling a YubiKey from a second computer
+
+`make add-yubikey` generates the key, then asks the key to open a random test message (PIN once, touch) before it writes the recipient
+into `human.recipients`: a key that cannot decrypt is never added. Then commit the file; the other owner checks the fingerprints and runs
+`make approve`; seal again from a computer holding a key already in the list.
+
 ## Plaintext, backups and restore
 
 - `{{ units_dir }}/*/unlocked/` is plaintext inside the checkout (git-ignored, not encrypted). `make unlock` and `make seal` run

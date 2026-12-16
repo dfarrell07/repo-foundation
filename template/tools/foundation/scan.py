@@ -33,6 +33,25 @@ def scan_text(text):
     return [name for name, rx in SHAPES if rx.search(text)]
 
 
+def secret_key_files(root):
+    """Repo-relative files under `root` (the tracked ones; every file of an exported copy that has no .git) that hold an age
+    secret key. A hard failure wherever it is: a published secret key is lost for good."""
+    tracked = tracked_paths(root)
+    if tracked is None:
+        tracked = {p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and not p.is_symlink()}
+    out = []
+    for p in sorted(tracked):
+        path = Path(root) / p
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 20 * 1024 * 1024:
+                continue
+            if AGE_SECRET.search(path.read_bytes().decode("latin-1")):
+                out.append(p)
+        except OSError:
+            continue
+    return out
+
+
 def scan_files(root, paths):
     """`path: looks like <kind>` lines for the repo-relative text `paths` under `root`."""
     out = []

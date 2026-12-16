@@ -32,8 +32,10 @@ def house_dir(root, house):
 
 def check_all(root):
     """Problems in every house's bundles (the gate)."""
-    problems, own = [], owners(root)
+    own = owners(root)
+    problems = [f"{p}: holds an age secret key (remove it from git history and replace the key)" for p in scan.secret_key_files(root)]
     for d in sorted((Path(root) / seal.units_dir(root)).glob("*/")):
+        problems += seal.check_sealed_folder(d)
         for name in seal.BUNDLES:
             found = seal.check_bundle(d, name, own)
             if name == "human" and not own and (d / "sealed" / "human.age").exists():
@@ -112,10 +114,33 @@ def cmd_add_yubikey(args):
     print(f"Plug in only the key to enroll ({args.owner} {args.kind}). It will ask for a PIN, then a touch.")
     key = seal.new_yubikey(f"{args.owner}-{args.kind}", args.serial)
     print(f"New recipient: {key}")
+    print("Proving the new key: it must open a test message (PIN once, then a touch).")
+    seal.prove_key(key, ["-j", "yubikey"])  # the recipients file is written only after this succeeds
     if input(f"Type the last 8 characters ({key[-8:]}) to add it: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing added")
     seal.add_recipient(d, ["human"], args.owner, args.kind, key)
     print("Added to human.recipients. Next: make approve, then make unlock, make seal (re-wraps the data), make lock.")
+
+
+def cmd_remove_owner(args):
+    """An owner leaves: take their keys out of every bundle and out of policy.toml owners. The data they could read stays
+    readable to them in old clones and history, so the next step lists what to rotate."""
+    need_person()
+    d = house_dir(ROOT, args.house)
+    current = owners()
+    if args.name not in current:
+        raise seal.SealError(f"{args.name} is not an owner; policy.toml [keys] owners lists {', '.join(current) or 'nobody'}")
+    if len(current) < 2:
+        raise seal.SealError("the last owner cannot be removed")
+    if input(f"Remove every key of {args.name} from the bundles of {args.house}? Type the name: ").strip() != args.name:
+        raise seal.SealError("not confirmed; nothing removed")
+    removed = seal.remove_recipients(d, seal.BUNDLES, owner=args.name)
+    for bundle, who, kind, key in removed:
+        print(f"REMOVED {bundle}: {who} {kind} {key}  fingerprint {seal.fingerprint(key)}")
+    seal.rewrite_owners(ROOT, args.name)
+    print(f"{args.name} is out of policy.toml owners. Next: commit that change and have it merged to main, make approve, make unlock,")
+    print("make seal (re-wraps the data to the remaining keys), make lock. Anything they could read before is still readable to them")
+    print("in old clones and backups: rotate what the data holds (see docs/keys-runbook.md, section 'An owner leaves').")
 
 
 def cmd_recovery_key(args):
@@ -155,23 +180,20 @@ def cmd_agent_key(args):
 def cmd_approve(args):
     need_person()
     d = house_dir(ROOT, args.house)
-    for name in seal.BUNDLES:
-        _, rec, _, _ = seal.paths(d, name)
-        if rec.exists():
-            changes = seal.recipient_changes(d, name)
-            print(f"--- {name}.recipients: changes since the last approval on this computer")
-            print("\n".join(changes) if changes else "none (the keys are the ones you approved before)")
+    raws = {name: seal.read_recipients(d, name) for name in seal.BUNDLES if seal.paths(d, name)[1].exists()}  # read once
+    for name, raw in raws.items():
+        changes = seal.recipient_changes(d, name, raw)
+        print(f"--- {name}.recipients: changes since the last approval on this computer")
+        print("\n".join(changes) if changes else "none (the keys are the ones you approved before)")
     print("Compare each fingerprint with the other owner out loud (call or in person).")
     if input("Have you checked these keys with the other owner? Type yes: ").strip() != "yes":
         raise seal.SealError("not approved")
-    for name in seal.BUNDLES:  # check all before recording any
-        if seal.paths(d, name)[1].exists():
-            problems = seal.check_recipients(name, seal.parse_recipients(seal.paths(d, name)[1].read_text()), owners())
-            if problems:
-                raise seal.SealError("; ".join(problems))
-    for name in seal.BUNDLES:
-        if seal.paths(d, name)[1].exists():
-            seal.approve(d, name, owners())
+    for name, raw in raws.items():  # check all before recording any; what is recorded is what was shown
+        problems = seal.check_recipients(name, seal.parse_recipients(raw.decode(errors="replace")), owners())
+        if problems:
+            raise seal.SealError("; ".join(problems))
+    for name, raw in raws.items():
+        seal.approve(d, name, owners(), raw)
     print("approved on this computer")
 
 
@@ -202,6 +224,8 @@ def main(argv=None):
     p.add_argument("owner")
     p.add_argument("kind")
     p.add_argument("--serial")
+    p = sub.add_parser("remove-owner")
+    p.add_argument("name")
     sub.add_parser("recovery-key")
     p = sub.add_parser("agent-key")
     p.add_argument("--out", required=True)
@@ -229,7 +253,7 @@ def main(argv=None):
             else:
                 print("locked" if seal.lock(d, args.bundle, args.discard) else "already locked")
         else:
-            {"add-yubikey": cmd_add_yubikey, "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key,
+            {"add-yubikey": cmd_add_yubikey, "remove-owner": cmd_remove_owner, "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key,
              "approve": cmd_approve}[args.cmd](args)
     except seal.SealError as e:
         print(f"error: {e}", file=sys.stderr)

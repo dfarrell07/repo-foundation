@@ -128,6 +128,31 @@ def stanza_count(ciphertext):
     return len([t for t in STANZA.findall(head) if not t.endswith(b"-grease")])
 
 
+SEALED_SUFFIXES = (".age", ".recipients", ".sealed-to")
+
+
+def check_sealed_folder(house):
+    """Only ciphertext and its public sidecars may sit in a sealed/ folder: `*.age` (starting with the age header),
+    `*.recipients`, `*.sealed-to` and the untracked seal markers. Anything else there may be plaintext."""
+    sealed = Path(house) / "sealed"
+    if not sealed.is_dir():
+        return []
+    where, problems = Path(house).name, []
+    for p in sorted(sealed.rglob("*")):
+        rel = p.relative_to(sealed).as_posix()
+        if p.is_dir() and not p.is_symlink():
+            continue
+        if p.is_symlink() or not p.is_file():
+            problems.append(f"{where}/sealed/{rel}: a link or special file is not allowed in sealed/")
+        elif re.fullmatch(r"\.[a-z]+\.sealing", p.name) and p.parent == sealed:
+            continue
+        elif not p.name.endswith(SEALED_SUFFIXES):
+            problems.append(f"{where}/sealed/{rel}: only *.age, *.recipients and *.sealed-to belong in sealed/ (plaintext?)")
+        elif p.name.endswith(".age") and not p.read_bytes().startswith(MAGIC):
+            problems.append(f"{where}/sealed/{rel}: {p.name} is not an age file (no age header)")
+    return problems
+
+
 def check_bundle(house, name, owners):
     """Problems for one bundle of one house (empty when the bundle is not set up yet)."""
     age, rec, _, _ = paths(house, name)
@@ -352,11 +377,19 @@ def _entry(house, name):
     return _approved_data().get(f"{Path(house).resolve()}/{name}")
 
 
-def recipient_changes(house, name):
+def read_recipients(house, name):
+    """The bytes of a bundle's recipients file, read once: show, hash and record these same bytes (a second read could see a
+    file another process changed in between)."""
+    return paths(house, name)[1].read_bytes()
+
+
+def recipient_changes(house, name, raw=None):
     """Lines to show before approving: ADDED, CHANGED (same key, other owner or kind) and REMOVED keys against the last
-    approved copy of this recipients file on this computer. A first approval shows every key as ADDED."""
-    _, rec, _, _ = paths(house, name)
-    now = {k: (o, kind) for o, kind, k in parse_recipients(rec.read_text())}
+    approved copy of this recipients file on this computer. A first approval shows every key as ADDED. `raw`: the bytes read
+    once by the caller (read_recipients), the same ones it then passes to approve."""
+    if raw is None:
+        raw = read_recipients(house, name)
+    now = {k: (o, kind) for o, kind, k in parse_recipients(raw.decode(errors="replace"))}
     entry = _entry(house, name)
     before = {k: (o, kind) for o, kind, k in entry.get("keys", [])} if isinstance(entry, dict) else {}
     out = []
@@ -371,11 +404,11 @@ def recipient_changes(house, name):
     return out
 
 
-def approve(house, name, owners):
+def approve(house, name, owners, raw=None):
     """Record this computer's approval of the recipients now in the file (its hash and its key lines, so the next approval
-    shows only what changed). The caller shows the changes first."""
-    age_path, rec, _, _ = paths(house, name)
-    raw = rec.read_bytes()  # read once: the hash recorded is of the exact bytes the keys were parsed from
+    shows only what changed). The caller shows the changes first, from the same `raw` bytes it passes here."""
+    if raw is None:
+        raw = read_recipients(house, name)  # read once: the hash recorded is of the exact bytes the keys were parsed from
     entries = parse_recipients(raw.decode(errors="replace"))
     problems = check_recipients(name, entries, owners)
     if problems:
@@ -471,6 +504,44 @@ def refuse_unmerged(house, name):
             )
 
 
+ENGINE_PATHS = ("tools", ".githooks", "foundation.mk", "Makefile", "GNUmakefile", "makefile", "policy.toml", ".claude")
+
+
+def _git(top, *args):
+    try:
+        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SealError(f"cannot run git to check the engine files ({e}); refusing") from e
+
+
+def refuse_unreviewed_engine(house):
+    """unlock and seal run code that can see the plain data, so they run only when the engine files (tools, hooks, Makefile,
+    policy.toml, .claude) are the committed ones and the committed ones are those of origin/main, where review happens. A
+    changed working file, or a branch whose engine differs from origin/main, is refused. Skipped outside a git checkout."""
+    if not in_git_checkout(house):
+        return
+    top = _git(Path(house).resolve(), "rev-parse", "--show-toplevel")
+    if top.returncode:
+        raise SealError("git could not find the repository root; refusing")
+    top = top.stdout.strip()
+    present = [p for p in ENGINE_PATHS if (Path(top) / p).exists() or _git(top, "ls-files", "--", p).stdout.strip()]
+    dirty = _git(top, "status", "--porcelain", "--untracked-files=all", "--", *present)
+    if dirty.returncode:
+        raise SealError("git could not compare the engine files with HEAD; refusing")
+    if dirty.stdout.strip():
+        names = ", ".join(sorted({line[3:].split("/")[0] for line in dirty.stdout.splitlines()}))
+        raise SealError(f"engine files differ from HEAD ({names}): commit or revert them, and have the change reviewed on "
+                        "origin/main, before sealing or unlocking")
+    if _git(top, "rev-parse", "--verify", "-q", "origin/main").returncode:
+        raise SealError("no origin/main to compare the engine files with (git fetch origin); refusing")
+    diff = _git(top, "diff", "--name-only", "origin/main", "HEAD", "--", *present)
+    if diff.returncode:
+        raise SealError("git could not compare the engine files with origin/main; refusing")
+    if diff.stdout.strip():
+        raise SealError("HEAD's engine files differ from origin/main (" + ", ".join(diff.stdout.split()[:3])
+                        + "): merge the reviewed change into main and pull it before sealing or unlocking")
+
+
 def lock_file(house):
     """The flock file lives under the config dir, keyed by the resolved house path, away from the tracked tree."""
     d = config_dir() / "locks"
@@ -541,6 +612,7 @@ def seal(house, name, owners, force=False):
     age_path, rec, plain, stamp = paths(house, name)
     refuse_symlinks(house, plain)
     refuse_unmerged(house, name)
+    refuse_unreviewed_engine(house)
     if not plain.is_dir():
         raise SealError(f"nothing to seal: {plain} does not exist (unlock first, or create the folder)")
     if not rec.exists():
@@ -594,6 +666,7 @@ def unlock(house, name, identity, owners):
     age_path, rec, plain, stamp = paths(house, name)
     refuse_symlinks(house, plain)
     refuse_unmerged(house, name)
+    refuse_unreviewed_engine(house)
     if not age_path.exists():
         raise SealError(f"{age_path.name} does not exist")
     if name == "human":
@@ -718,6 +791,75 @@ def add_recipient(house, names, owner, kind, key):
         for tmp, _ in staged:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
+
+
+def remove_recipients(house, names, owner=None, key=None):
+    """Drop the recipients of `owner` (every kind, the recovery key excepted) or the one `key` from each named bundle's
+    recipients file, with their comment lines. Returns [(bundle, owner, kind, key)] removed. Files are replaced atomically; the
+    bundle must then be approved, unlocked, re-sealed and locked, so the ciphertext stops being readable with the old keys."""
+    if (owner is None) == (key is None):
+        raise SealError("name an owner or a key to remove, not both")
+    removed, staged = [], []
+    try:
+        for name in names:
+            _, rec, _, _ = paths(house, name)
+            if not rec.exists():
+                continue
+            kept, label = [], None
+            for line in rec.read_text().splitlines():
+                text = line.strip()
+                if text.startswith("#"):
+                    label = (text[1:].split(), line)
+                    continue
+                if text and label and len(label[0]) == 2:
+                    who, kind = label[0][0].lower(), label[0][1]
+                    if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
+                        removed.append((name, who, kind, text))
+                        label = None
+                        continue
+                if label:
+                    kept.append(label[1])
+                    label = None
+                kept.append(line)
+            if label:
+                kept.append(label[1])
+            staged.append((_stage(rec, ("\n".join(kept) + "\n").encode()), rec))
+        while staged:
+            tmp, rec = staged.pop(0)
+            os.replace(tmp, rec)
+    finally:
+        for tmp, _ in staged:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    return removed
+
+
+def rewrite_owners(root, drop):
+    """Take `drop` out of policy.toml [keys] owners (the one `owners = [...]` line under [keys])."""
+    path = Path(root) / "policy.toml"
+    text = path.read_text()
+    section = re.search(r"^\[keys\]\s*$", text, re.M)
+    line = re.compile(r"^owners\s*=\s*\[([^\]\n]*)\][ \t]*$", re.M)
+    found = line.search(text, section.end()) if section else None
+    if not found:
+        raise SealError("policy.toml has no single-line `owners = [...]` under [keys]; edit it by hand")
+    names = [n for n in re.findall(r'"([a-z]+)"', found.group(1)) if n != drop]
+    new = "owners = [" + ", ".join(f'"{n}"' for n in names) + "]"
+    atomic_write(path, (text[:found.start()] + new + text[found.end():]).encode(), 0o644)
+
+
+def prove_key(recipient, identity_args):
+    """Encrypt a random challenge to `recipient` and decrypt it with the key itself (`identity_args`: age's `-i FILE` or
+    `-j yubikey`, which asks for the PIN and a touch). Raises unless the key returns the challenge: a recipient that cannot
+    decrypt would lock its owner out once data is sealed to it."""
+    challenge = os.urandom(24).hex().encode()
+    locked_challenge = age(["-r", recipient], challenge)
+    try:
+        opened = age(["-d", *identity_args], locked_challenge, interactive=True)
+    except SealError as e:
+        raise SealError(f"the new key could not decrypt a test message ({e}); nothing was added") from e
+    if opened != challenge:
+        raise SealError("the new key returned something else than the test message; nothing was added")
 
 
 def _stage(path, data):
