@@ -30,11 +30,12 @@ def git(root, *args):
 
 def commits(root, base, head, exclude_remote=None):
     """The commits `head` adds over `base`, oldest first. A base that is empty or all zeros (a new branch) means everything
-    `head` reaches that no remote-tracking branch of `exclude_remote` (or of any remote) already has."""
+    `head` reaches that no remote-tracking branch of `exclude_remote` already has. Without `exclude_remote` (CI) that would fail
+    open, since a full checkout has the head on a remote-tracking ref: the whole history of `head` is scanned."""
     if base and not ZERO.fullmatch(base):
         spec = [f"{base}..{head}"]
     else:
-        spec = [head, "--not", f"--remotes={exclude_remote}" if exclude_remote else "--remotes"]
+        spec = [head, "--not", f"--remotes={exclude_remote}"] if exclude_remote else [head]
     return git(root, "rev-list", "--reverse", *spec).split()
 
 
@@ -49,7 +50,10 @@ def message_of(root, sha):
 
 
 def adds_secret_key(root, sha):
-    return scan.AGE_SECRET.search(git(root, "show", "--format=", "--no-ext-diff", "-U0", "-m", "--first-parent", sha)) is not None
+    """True when the commit's diff adds an age secret key. --text and --no-textconv: a file with NUL bytes, or one that a
+    committed .gitattributes marks binary or -diff, would otherwise print only "Binary files differ"."""
+    shown = git(root, "show", "--format=", "--text", "--no-textconv", "--no-ext-diff", "-U0", "-m", "--first-parent", sha)
+    return scan.AGE_SECRET.search(shown) is not None
 
 
 def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=None):

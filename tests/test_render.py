@@ -458,6 +458,33 @@ class Render(unittest.TestCase):
         self.assertEqual(self.push(dest).returncode, 0)
         self.assertEqual(self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest).returncode, 0)
 
+    def test_range_scan_finds_a_key_added_in_a_binary_or_no_diff_file_and_removed_again(self):
+        dest = self.hook_project()
+        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        key = "AGE-SECRET-KEY-1" + "A" * 40
+        (dest / ".gitattributes").write_text("docs/hidden.md -diff\n")
+        (dest / "docs" / "blob.md").write_bytes(b"\0\0" + key.encode() + b"\n")
+        (dest / "docs" / "hidden.md").write_text(key + "\n")
+        self.hermetic(["git", "add", "-A"], dest)
+        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: add two files"], dest)
+        self.hermetic(["git", "rm", "-q", "docs/blob.md", "docs/hidden.md"], dest)
+        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: remove them again"], dest)  # the tip is clean
+        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(ranged.returncode, 0)
+        self.assertIn("adds an age secret key", ranged.stderr)
+        self.assertNotIn(key, ranged.stderr)
+
+    def test_range_scan_without_a_base_scans_everything_even_when_a_remote_branch_has_the_head(self):
+        dest = self.hook_project()
+        token = "ghp_" + "a1B2c3D4" * 5
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: rotate {token}"], dest)
+        self.remote_for(dest)
+        self.hermetic(["git", "push", "-q", "--no-verify", "origin", "HEAD:refs/heads/work"], dest)  # origin/work now has the head
+        for base in ("0" * 40, ""):
+            ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+            self.assertNotEqual(ranged.returncode, 0, repr(base))
+            self.assertIn("message", ranged.stderr)
+
     def test_ci_runs_the_range_scan_on_full_history(self):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
