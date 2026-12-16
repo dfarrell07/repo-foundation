@@ -8,6 +8,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   pip-audit:
     name: Audit pinned packages
@@ -51,5 +55,5 @@ jobs:
       - name: Install and run the gate
         run: |
           python -m venv .venv
-          .venv/bin/pip install --quiet --require-hashes -r requirements-dev.txt -r requirements-lint.txt
+          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt -r requirements-lint.txt
           make gate

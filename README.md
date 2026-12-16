@@ -23,6 +23,7 @@ checks and where each runs is in the generated `docs/security.md`.
 
 `copier update` never overwrites the project-owned files `policy.toml`, `Makefile`, `.gitignore` and `requirements-dev.txt` (and
 `requirements-lint.*`, `requirements-audit.*`, `SECURITY.md`, `.gitattributes`, `.github/dependabot.yml`, `AGENTS.md`,
-`README.md`, `docs/decisions.md`, `.claude/settings.json`), so changes to them in a new template version are hand-merged: compare with `copier copy` into a scratch folder, or read the template diff, and copy over what you want.
+`README.md`, `docs/decisions.md`, `.claude/settings.json`), so changes to them in a new template version are hand-merged: compare with `copier copy` into a scratch folder, or read the
+template diff, and copy over what you want.
 
 Test: `make test` renders the template and runs the generated project's gate.
