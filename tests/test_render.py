@@ -252,11 +252,20 @@ class Render(unittest.TestCase):
         bad.write_text("import os\n")
         self.assertNotEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode, 0)
         bad.unlink()
-        env = {**os.environ, "PATH": "/usr/bin:/bin"}
+        env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": "", "LINT_EXTRA_REQUIRE": ""}
         done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env)
         self.assertEqual(done.returncode, 0, done.stderr)
         for tool in ("actionlint", "zizmor", "gitleaks"):
             self.assertIn(f"{tool} is not installed, skipped", done.stdout + done.stderr)
+
+    def test_lint_extra_fails_when_a_tool_is_missing_and_ci_is_set(self):
+        dest = self.copy("demo", project_name="demo")
+        for name, value in (("CI", "true"), ("LINT_EXTRA_REQUIRE", "1")):
+            env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": "", "LINT_EXTRA_REQUIRE": "", name: value}
+            done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env)
+            self.assertNotEqual(done.returncode, 0, name)
+            self.assertIn("is not installed and CI or LINT_EXTRA_REQUIRE is set", done.stderr)
+            self.assertNotIn("skipped", done.stdout + done.stderr)
 
     def hook_project(self, name="demo"):
         dest = self.copy(name, project_name=name)
