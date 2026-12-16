@@ -162,9 +162,22 @@ def kept_file_diffs(root, fresh):
     return out
 
 
+def version(ref):
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", ref or "")
+    return tuple(int(n) for n in match.groups()) if match else None
+
+
+def refuse_downgrade(root, ref):
+    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes)."""
+    old, new = version(read_answers(root).get("_commit")), version(ref)
+    if old and new and new < old:
+        raise SealError(f"foundation-update: {ref} is older than the pinned release; refusing a downgrade of the guard and the engine")
+
+
 def update(root, ref=None, python=None):
     """`copier update` on a clean tree (conflicts marked inline), then the diff of the files copier keeps against a fresh render of the
     new release. Returns the diff lines. The update changes the working tree only: review it and commit it yourself."""
+    refuse_downgrade(root, ref)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")

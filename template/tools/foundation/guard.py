@@ -75,6 +75,10 @@ def fold(text):
     return text.casefold() if sys.platform in ("darwin", "win32") else text
 
 
+if fold("A") == "A":  # make reads makefile before Makefile: where the two names differ, a new lowercase one would replace the rules
+    SELF_PROTECTED += (("makefile",),)
+
+
 def config_dirs():
     found = [os.path.join(os.path.expanduser("~"), *CONFIG_PARTS)]
     if os.environ.get(CONFIG_ENV):
@@ -235,10 +239,12 @@ CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
 CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
-    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key)(?![\w=.-])"
+    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])"
+    r"(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
     re.I,
 )
+GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a value: -C dir, -c k=v), then the command
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
@@ -247,13 +253,13 @@ SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
-    r"|(?<![\w.-])git\s+(?:-\S+\s+)*(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
+    rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
     r"|(?<![\w.-])sed(?![\w.-])[^;&|\n]*\s-[A-Za-z]*i",
     re.I,
 )
 WRITING = re.compile(
     r"(?<![\d&])>|\b(?:tee|cp|mv|rm|rmdir|sed|dd|ln|touch|install|truncate|chmod|shred|unlink|rsync|perl|awk|python3?)\b"
-    r"|\bgit\s+(?:-\S+\s+)*(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
+    rf"|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
     re.I,
 )
 
@@ -297,7 +303,7 @@ def writes_self(text):
 
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
-    r"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-])git\s+(?:-\S+\s+)*commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
+    rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )
@@ -415,7 +421,7 @@ def web_command_ok(segment, policy):
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 PUBLISHING = re.compile(
-    r"(?<![\w.-])git\s+(?:-\S+\s+)*(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
+    rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
 
 
 def check_outbound(tool, tool_input, command, root):

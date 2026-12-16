@@ -1553,6 +1553,14 @@ class Drift(unittest.TestCase):
             with self.subTest(ref=ref), self.assertRaises(seal.SealError):
                 drift.check_source("gh:a/b", ref)
 
+    def test_an_update_to_an_older_release_is_refused(self):
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1\n")
+        for older in ("v0.5.0", "v0.4.9", "v0.3.0", "0.5.0"):
+            with self.subTest(older=older), self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, older)
+        for fine in ("v0.5.1", "v0.5.2", "v0.6.0", "v1.0.0", "main", None):
+            drift.refuse_downgrade(self.root, fine)
+
     def test_a_source_changed_against_the_merged_branch_is_refused(self):
         def git(*a):
             subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",

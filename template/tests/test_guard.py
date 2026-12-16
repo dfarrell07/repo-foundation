@@ -405,6 +405,19 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_a_lowercase_makefile_that_would_shadow_the_project_one_is_refused_where_the_names_differ(self):
+        """make reads GNUmakefile, then makefile, then Makefile: on a case-sensitive system a new `makefile` would replace the rules."""
+        if guard.fold("A") != "A":
+            self.skipTest("a case-insensitive file system: `makefile` is the project's own Makefile")
+        self.assert_blocked("Write", {"file_path": str(self.root / "makefile"), "content": "x"})
+        self.assert_allowed("Edit", {"file_path": str(self.root / "Makefile"), "old_string": "a", "new_string": "b"})
+
+    def test_a_protected_word_in_a_fetched_url_is_refused(self):
+        self.write_policy('[net]\nallow = ["github.com"]\n[scan]\nwords = ["codename-y"]\n')
+        self.assert_allowed("WebFetch", {"url": "https://github.com/a/b", "prompt": "x"})
+        self.assert_blocked("WebFetch", {"url": "https://github.com/a/codename-y", "prompt": "x"})
+        self.assert_blocked("WebFetch", {"url": "https://github.com/a/b", "prompt": "about Codename Y"})
+
     def test_a_url_is_read_the_way_curl_reads_it(self):
         self.write_policy('[net]\nallow = ["github.com", "docs.python.org"]\n')
         for url in ("https://evil.example?@github.com/", "https://evil.example#@github.com/", "https://github.com@evil.example/",
@@ -531,6 +544,10 @@ class Shell(GuardCase):
         "git checkout HEAD~1 -- .githooks", "echo x > tools/foundation/scan.py", "cp x tools/foundation/history.py",
         "cd .githooks && cp /tmp/x pre-push",
         "sed -n 'p;w .claude/x' a", "git commit -m x -- private/a",
+        "make foundation-update V=v0.3.0", "make remove-key KEY=age1abc", "make remove-owner NAME=beta", "gmake foundation-update",
+        "python3 -I -P tools/foundation/launch.py tools.foundation seal human", "python3 tools/foundation/launch.py tools.foundation remove-key x",
+        "git -C . commit -n -m x", "git -C . commit --no-verify -m x", "git -c user.name=x commit -n -m x", "git -C . checkout HEAD~1 -- .claude",
+        "git --git-dir=.git checkout old -- .claude/settings.json", "git -C . restore --source=HEAD~1 .githooks",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -547,7 +564,7 @@ class Shell(GuardCase):
         "ls .claude", "head -5 .claude/settings.json 2>&1", "grep -n hooks .claude/settings.json", "git log -p -- tools/foundation/guard.py | head",
         "diff .claude/settings.json /tmp/x", "cd tools/foundation && cat guard.py", "git show HEAD:tools/foundation/guard.py > /tmp/g",
         "cat notes/.claude.md", "git commit -m 'costs $5'", "git commit --no-edit", "git commit --no-gpg-sign -F m", "git push --no-thin origin x", "cat policy.toml", "git diff -- policy.toml", "ls .githooks",
-        "cat .githooks/pre-push", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
+        "cat .githooks/pre-push", "git -C . log -n 3", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
     def test_blocked_commands(self):
