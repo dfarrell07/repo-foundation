@@ -271,21 +271,22 @@ class PrePush(HookCase):
         self.assertEqual(self.a.commit(f"add {KEY}", "--no-verify").returncode, 0)
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("message", done.stderr)
-        self.assertNotIn(KEY, done.stdout + done.stderr)
+        self.assertRegex(done.stderr, r"[0-9a-f]{10} message: ")
+        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
     def test_a_secret_key_in_an_allowed_file_is_refused(self):
         self.past_the_hooks("notes/a.md", f"{KEY}\n")
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("age secret key", done.stderr)
-        self.assertNotIn(KEY, done.stdout + done.stderr)
+        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
     def test_a_secret_key_in_a_file_with_nul_bytes_is_refused(self):
         self.past_the_hooks("notes/a.md", b"\0\0" + KEY.encode() + b"\0\n")  # git would print only "Binary files differ"
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("age secret key", done.stderr)
+        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
     def test_a_new_branch_is_scanned_from_what_no_remote_has(self):
         self.past_the_hooks(f"{UNITS}/{UNIT}/unlocked/human/a.md")
@@ -306,6 +307,92 @@ class PrePush(HookCase):
         self.assertIn("make install", done.stderr)
 
 
+class PrePushHistoryShapes(HookCase):
+    """Pushes whose range is not a plain fast-forward: a force push over a tip this clone never fetched (the scan must
+    cover more, never less) and merge commits (a second parent, or the merge itself)."""
+
+    BAD = f"{UNITS}/{UNIT}/unlocked/human/a.md"
+    past_the_hooks = PrePush.past_the_hooks
+    push = PrePush.push
+
+    def test_a_force_push_over_a_tip_this_clone_never_fetched_is_still_scanned(self):
+        other = self.clone("b")
+        other.write("notes/b.md", "# b\n")
+        other.ok("add", "notes/b.md")
+        self.assertEqual(other.commit().returncode, 0)
+        other.ok("push", "-q", "origin", "HEAD:main")  # the remote now has a commit that `a` has never fetched
+        self.past_the_hooks(self.BAD)
+        done = self.a.git("push", "-q", "--force", "origin", "HEAD:main")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
+
+    def test_a_force_push_over_a_known_diverged_tip_is_still_scanned(self):
+        other = self.clone("b")
+        other.write("notes/b.md", "# b\n")
+        other.ok("add", "notes/b.md")
+        self.assertEqual(other.commit().returncode, 0)
+        other.ok("push", "-q", "origin", "HEAD:main")
+        self.a.ok("fetch", "-q", "origin")
+        self.past_the_hooks(self.BAD)  # a's tip is not a descendant of the fetched remote tip
+        done = self.a.git("push", "-q", "--force", "origin", "HEAD:main")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
+
+    def merged(self, evil=False, evil_path="notes/evil.md", evil_text=None):
+        """main holds a clean commit, topic a bad one (or a clean one, with an evil merge); the merge is on main."""
+        self.a.ok("checkout", "-q", "-b", "topic")
+        if evil:
+            self.a.write("notes/t.md", "# t\n")
+            self.a.ok("add", "notes/t.md")
+        else:
+            self.a.write(self.BAD)
+            self.a.ok("add", "-f", self.BAD)
+        self.assertEqual(self.a.commit("topic", "--no-verify").returncode, 0)
+        self.a.ok("checkout", "-q", "main")
+        self.a.write("notes/m.md", "# m\n")
+        self.a.ok("add", "notes/m.md")
+        self.assertEqual(self.a.commit("main").returncode, 0)
+        if evil:
+            self.a.ok("merge", "-q", "--no-ff", "--no-commit", "topic")
+            self.a.write(evil_path, f"{KEY}\n" if evil_text is None else evil_text)
+            self.a.ok("add", "-f", evil_path)
+            self.assertEqual(self.a.commit("merge", "--no-verify").returncode, 0)
+        else:
+            self.a.ok("merge", "-q", "--no-ff", "-m", "merge", "topic")
+
+    def test_a_denied_path_on_the_second_parent_of_a_merge_is_refused(self):
+        self.merged()
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("denied by policy", done.stderr)
+
+    def test_a_key_added_by_the_merge_commit_itself_is_refused(self):
+        self.merged(evil=True)
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("age secret key", done.stderr)
+        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
+
+    def test_a_denied_path_added_by_the_merge_commit_itself_is_refused(self):
+        self.merged(evil=True, evil_path=self.BAD, evil_text="x\n")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
+
+    def test_a_clean_merge_pushes(self):
+        self.a.ok("checkout", "-q", "-b", "topic")
+        self.a.write("notes/t.md", "# t\n")
+        self.a.ok("add", "notes/t.md")
+        self.assertEqual(self.a.commit().returncode, 0)
+        self.a.ok("checkout", "-q", "main")
+        self.a.write("notes/m.md", "# m\n")
+        self.a.ok("add", "notes/m.md")
+        self.assertEqual(self.a.commit().returncode, 0)
+        self.a.ok("merge", "-q", "--no-ff", "-m", "merge", "topic")
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class CommitMessageHook(HookCase):
     def test_a_message_with_a_secret_key_is_refused_and_not_printed(self):
         self.a.write("notes/a.md", "# a\n")
@@ -314,7 +401,7 @@ class CommitMessageHook(HookCase):
         done = self.a.commit(f"add {KEY}")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("commit-msg: refused", done.stderr)
-        self.assertNotIn(KEY, done.stdout + done.stderr)
+        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
         self.assertEqual(self.a.ok("rev-parse", "HEAD"), before)
 
     def test_a_clean_message_commits(self):
@@ -356,7 +443,7 @@ class SealedFolderAndKeys(HookCase):
         done = self.checked("notes/a.md", f"{KEY}\n")
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn("holds an age secret key", done.stderr)
-        self.assertNotIn(KEY, done.stdout + done.stderr)
+        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
     def test_a_symlink_in_sealed_fails_the_gate(self):
         link = self.a.path / SEALED / "human.age"
