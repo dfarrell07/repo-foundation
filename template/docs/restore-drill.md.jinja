@@ -4,13 +4,16 @@ Agents never run these steps: they need a person, a terminal and a key or paper.
 keys or backup place, and note the date and the result in `docs/decisions.md`.
 
 1. Take the newest backup (`make backup DEST=...` output) from its place away from the computers. Copy it to an empty folder on a
-   computer that is offline and holds no checkout of {{ project_name }}.
-2. Check the files against their checksums: `make verify-backup DEST=<that folder>`. It must pass; a failure means the backup is
-   not usable, so fix the backup before going on.
-3. Bring a copy of this repository to the offline computer (a checkout made before going offline, or a USB stick you format
-   afterwards) with `age` installed.
-4. Open `human.age` of one unit using only the paper recovery key and its passphrase. Then open it with one owner's YubiKey.
-5. Check that the files are the ones you expect (names, sizes, a spot read of a few), and that `agent.age` opens with the agent key.
-6. Lock and delete the restored plaintext; empty the scratch folder. Confirm nothing from `{{ units_dir }}/*/unlocked/` landed in
-   a backup or cloud sync.
+   computer that is offline.
+2. Install `age` and `age-plugin-yubikey` there. Check the files against their checksums with a checkout of this repository
+   (a copy made before going offline, or a USB stick you format afterwards): `make verify-backup DEST=<that folder>`. It must pass and
+   lists every bundle the checkout holds; a failure means the backup is not usable, so fix the backup before going on.
+3. Paper alone, without the checkout: decrypt the paper block with its passphrase (`age -d paper-block.txt > recovery.key`), and
+   check that this works on its own. Then `age -d -i recovery.key <folder>/{{ units_dir }}/<unit id>/sealed/human.age | tar -x` in an empty
+   folder. This is the path when the repository is gone.
+4. Open `human.age` of one unit with one owner's YubiKey as well (needs the checkout's tooling or `age-plugin-yubikey`).
+5. Check that the files are the ones you expect (names, sizes, a spot read of a few). The agent key lives in the agent tier of the
+   password manager, not on paper: fetch it from there and check that `agent.age` opens with it.
+6. Lock and delete the restored plaintext and `recovery.key`; empty the scratch folder. Confirm nothing from
+   `{{ units_dir }}/*/unlocked/` landed in a backup or cloud sync.
 7. Fix whatever failed (a missing file, a wrong passphrase note, a stale recipient), repeat the failed step, and record the date.

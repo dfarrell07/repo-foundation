@@ -1,5 +1,5 @@
 _subdirectory: template
-_min_copier_version: "9.4"
+_min_copier_version: "9.6"
 _answers_file: .copier-answers.yml
 
 _exclude:
@@ -21,6 +21,8 @@ _exclude:
   - "{% if not with_engine %}.github{% endif %}"
   - "{% if not with_engine %}.githooks/pre-commit{% endif %}"
   - "{% if not with_engine %}.githooks/commit-msg{% endif %}"
+  - "{% if not with_engine %}.githooks/pre-push{% endif %}"
+  - "{% if not with_engine %}.githooks/prepare-commit-msg{% endif %}"
   - "{% if not with_engine %}ruff.toml{% endif %}"
   - "{% if not with_engine %}SECURITY.md{% endif %}"
   - "{% if not with_engine %}requirements-lint.in{% endif %}"
@@ -79,9 +81,16 @@ with_engine:
   help: "Install the sealed-bundle engine (tools/foundation) and the Python CI gate? (false: shared hook scripts only)"
   default: true
 
+unit_word:
+  type: str
+  help: "What one sealed unit is called (a house, a patient, a case): used in make variables (CASE=<id>) and messages"
+  default: unit
+  when: "{{ with_engine }}"
+  validator: "{% if not unit_word|regex_search('^[a-z][a-z]*$') %}lowercase letters{% endif %}"
+
 units_dir:
   type: str
   help: "Folder holding the sealed units, one sub-folder per unit (policy.toml [repo] units_dir)"
-  default: houses
+  default: units
   when: "{{ with_engine }}"
   validator: "{% if not units_dir|regex_search('^[a-z][a-z0-9_-]*$') or units_dir in ['unlocked', 'private', 'originals', 'tools', 'tests', 'docs', 'sealed'] or units_dir.startswith('.git') %}lowercase letters, digits, dashes, underscores; not unlocked, private, originals, tools, tests, docs, sealed{% endif %}"

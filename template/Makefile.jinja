@@ -1,19 +1,23 @@
 PY ?= .venv/bin/python
 
-.PHONY: help install {% if with_engine %}check test {% else %}lint {% endif %}gate drift
+.PHONY: help install {% if with_engine %}check test{% else %}lint gate drift{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
+PYTHON ?= python3
+
 install: ## create .venv from the pinned requirements and install the git hooks
-	python3 -m venv .venv
+	@$(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "install: $(PYTHON) is older than Python 3.12 (tomllib needs 3.11 at least, and the checks are written for 3.12): install a newer one, then: make install PYTHON=python3.12" >&2; exit 1; }
+	$(PYTHON) -m venv .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
 {% if with_engine %}	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
+	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
 	$(MAKE) install-git
 {% else %}	git config core.hooksPath .githooks
 {% endif %}
 {% if with_engine %}check: ## policy and project checks (what the pre-commit hook and CI run)
-	$(PY) -m tools.{{ package }} check
+	$(PY) -I -P tools/foundation/launch.py tools.{{ package }} check
 
 test: ## unit tests
 	$(PY) -m unittest discover -s tests
@@ -22,9 +26,11 @@ test: ## unit tests
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
 	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
 
-{% endif %}drift: ## shared files still match foundation.manifest
+{% endif %}{% if not with_engine %}drift: ## shared files still match foundation.manifest
 	sh .githooks/manifest check
 
-gate: drift{% if with_engine %} check test{% else %} lint{% endif %} ## everything a commit must pass{% if with_engine %} (foundation.mk adds lint){% endif %}
-
-{% if with_engine %}include foundation.mk{% endif %}
+gate: drift lint ## everything a commit must pass
+{% endif %}
+{% if with_engine %}{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
+UNIT ?= $({{ unit_word | upper }})
+{% endif %}include foundation.mk{% endif %}

@@ -65,18 +65,25 @@ ${hash%% *}  $map"
 fi
 case $1 in
 update)
-    printf '%s\n' "$now" > "$manifest"
+    # Only copier's task (COPIER_OPERATION is set) rewrites the manifest; by hand it would hide an edit of a shared file.
+    if [ -z "${COPIER_OPERATION:-}" ] && [ "${2:-}" != --force ]; then
+        echo "manifest: update runs in a copier task (copier update); --force rewrites it by hand and hides drift" >&2
+        exit 1
+    fi
+    # The first line records which template release the copy came from (read from copier's answers file).
+    commit=$(sed -n "s/^_commit:[[:space:]]*//p" .copier-answers.yml 2>/dev/null | head -n 1 | tr -d "'\"")
+    { printf '# template: %s\n' "${commit:-unknown}"; printf '%s\n' "$now"; } > "$manifest"
     ;;
 check)
     [ -f "$manifest" ] || { echo "manifest: no $manifest (run: sh .githooks/manifest update)" >&2; exit 1; }
-    if [ "$now" != "$(cat "$manifest")" ]; then
+    if [ "$now" != "$(grep -v '^#' "$manifest")" ]; then
         echo "manifest: shared files differ from $manifest; change them in repo-foundation and run copier update" >&2
-        printf '%s\n' "$now" | diff "$manifest" - >&2
+        printf '%s\n' "$now" | diff "$manifest" - >&2  # the recorded template line shows as removed: ignore it
         exit 1
     fi
     ;;
 *)
-    echo "usage: manifest update|check" >&2
+    echo "usage: manifest update [--force]|check" >&2
     exit 2
     ;;
 esac

@@ -1,6 +1,6 @@
 """Sealed bundles: private data as `age` ciphertext in normal Git.
 
-Per house, `sealed/` holds up to two bundles, each `<name>.age` (the ciphertext) beside `<name>.recipients` (the public
+Per unit, `sealed/` holds up to two bundles, each `<name>.age` (the ciphertext) beside `<name>.recipients` (the public
 keys it is sealed to, one per key, each under a `# <owner> <kind>` comment). `human` is for the owners; `agent` is the
 only one an agent session may unlock. The plain working copy lives in `unlocked/<name>/` (git-ignored, denied by
 policy.toml). No custom crypto: this wraps the `age` CLI and age-plugin-yubikey, and unpacks only plain, once-named,
@@ -50,12 +50,12 @@ def valid_units_dir(name):
 
 
 def units_dir(root):
-    """Name of the folder holding the units (houses, ...): policy.toml [repo] units_dir, default "houses"."""
+    """Name of the folder holding the units (units, ...): policy.toml [repo] units_dir, default "units"."""
     try:
         with open(Path(root) / "policy.toml", "rb") as f:
-            name = tomllib.load(f).get("repo", {}).get("units_dir", "houses")
+            name = tomllib.load(f).get("repo", {}).get("units_dir", "units")
     except FileNotFoundError:
-        name = "houses"
+        name = "units"
     except tomllib.TOMLDecodeError as e:
         raise SealError(f"policy.toml is not valid TOML: {e}") from e
     if not valid_units_dir(name):
@@ -64,20 +64,38 @@ def units_dir(root):
     return name
 
 
+def repo_settings(root):
+    """(project name, env prefix, unit word) from policy.toml [repo] (written by the template from the copier answers), with
+    defaults from the folder name when a key is missing."""
+    try:
+        with open(Path(root) / "policy.toml", "rb") as f:
+            repo = tomllib.load(f).get("repo", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        repo = {}
+    name = repo.get("name") or Path(root).resolve().name.lower()
+    prefix = repo.get("env_prefix") or re.sub(r"[^A-Z0-9]", "_", name.upper())
+    return name, prefix, repo.get("unit_word") or "unit"
+
+
+PROJECT, ENV_PREFIX, UNIT_WORD = repo_settings(Path(__file__).resolve().parents[2])
+CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves the config folder (approval store, locks, identity files)
+IDENTITY_ENV = f"{ENV_PREFIX}_IDENTITY"  # names the identity file `unlock` uses
+
+
 def config_dir():
-    return Path(os.environ.get("HOUSE_CONFIG", Path.home() / ".config" / "house"))
+    return Path(os.environ.get(CONFIG_ENV, Path.home() / ".config" / PROJECT))
 
 
-def sidecar(house, name):
+def sidecar(unit, name):
     """Tracked file: `<sha256 of the recipients file> <sha256 of the ciphertext>` as sealed together."""
-    return paths(house, name)[0].with_suffix(".sealed-to")
+    return paths(unit, name)[0].with_suffix(".sealed-to")
 
 
-def paths(house, name):
-    """(ciphertext, recipients file, working directory, stamp file) of a bundle of this house folder."""
-    house = Path(house)
-    sealed = house / "sealed"
-    return sealed / f"{name}.age", sealed / f"{name}.recipients", house / "unlocked" / name, house / "unlocked" / f".{name}.sha256"
+def paths(unit, name):
+    """(ciphertext, recipients file, working directory, stamp file) of a bundle of this unit folder."""
+    unit = Path(unit)
+    sealed = unit / "sealed"
+    return sealed / f"{name}.age", sealed / f"{name}.recipients", unit / "unlocked" / name, unit / "unlocked" / f".{name}.sha256"
 
 
 def parse_recipients(text):
@@ -112,15 +130,30 @@ def check_recipients(name, entries, owners):
         for owner in owners:
             if not any(o == owner and kind == "primary" for o, kind, _ in entries):
                 problems.append(f"human: no primary key for {owner}")
-        if kinds.count("recovery") != 1:
-            problems.append("human: exactly one recovery key is required")
+        if kinds.count("recovery") not in (1, 2):  # two only while the recovery paper is being replaced (old + new)
+            problems.append("human: one recovery key is required (two only while replacing the paper)")
         problems += [f"human: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
         problems += ["human: an agent key must not read it" for kind in kinds if kind == "agent"]
     elif name == "agent":
         problems += ["agent: the recovery key must not read it" for kind in kinds if kind == "recovery"]
+        named = {o for o, kind, _ in entries if kind not in ("agent", "recovery")}
+        problems += [f"agent: unknown owner {o}" for o in sorted(named - set(owners))]
         if "agent" not in kinds:
             problems.append("agent: no agent key")
     return problems
+
+
+def bundle_warnings(unit, name):
+    """Things that are allowed but should not last: two recovery keys in the human bundle (the old paper still opens it)."""
+    rec = paths(unit, name)[1]
+    try:
+        entries = parse_recipients(rec.read_text()) if rec.exists() else []
+    except (OSError, SealError):
+        return []
+    if name == "human" and [kind for _, kind, _ in entries].count("recovery") > 1:
+        return [f"{Path(unit).name}/human: two recovery keys are listed, so the old paper still opens it: finish replacing it "
+                "(make remove-key, then seal again; docs/keys-runbook.md)"]
+    return []
 
 
 def stanza_count(ciphertext):
@@ -128,12 +161,37 @@ def stanza_count(ciphertext):
     return len([t for t in STANZA.findall(head) if not t.endswith(b"-grease")])
 
 
-def check_bundle(house, name, owners):
-    """Problems for one bundle of one house (empty when the bundle is not set up yet)."""
-    age, rec, _, _ = paths(house, name)
+SEALED_SUFFIXES = (".age", ".recipients", ".sealed-to")
+
+
+def check_sealed_folder(unit):
+    """Only ciphertext and its public sidecars may sit in a sealed/ folder: `*.age` (starting with the age header),
+    `*.recipients`, `*.sealed-to` and the untracked seal markers. Anything else there may be plaintext."""
+    sealed = Path(unit) / "sealed"
+    if not sealed.is_dir():
+        return []
+    where, problems = Path(unit).name, []
+    for p in sorted(sealed.rglob("*")):
+        rel = p.relative_to(sealed).as_posix()
+        if p.is_dir() and not p.is_symlink():
+            continue
+        if p.is_symlink() or not p.is_file():
+            problems.append(f"{where}/sealed/{rel}: a link or special file is not allowed in sealed/")
+        elif re.fullmatch(r"\.[a-z]+\.sealing", p.name) and p.parent == sealed:
+            continue
+        elif not p.name.endswith(SEALED_SUFFIXES):
+            problems.append(f"{where}/sealed/{rel}: only *.age, *.recipients and *.sealed-to belong in sealed/ (plaintext?)")
+        elif p.name.endswith(".age") and not p.read_bytes().startswith(MAGIC):
+            problems.append(f"{where}/sealed/{rel}: {p.name} is not an age file (no age header)")
+    return problems
+
+
+def check_bundle(unit, name, owners):
+    """Problems for one bundle of one unit (empty when the bundle is not set up yet)."""
+    age, rec, _, _ = paths(unit, name)
     if not age.exists() and not rec.exists():
         return []
-    where = f"{Path(house).name}/{name}"
+    where = f"{Path(unit).name}/{name}"
     try:
         entries = parse_recipients(rec.read_text()) if rec.exists() else []
     except SealError as e:
@@ -143,12 +201,12 @@ def check_bundle(house, name, owners):
         data = age.read_bytes()
         if not data.startswith(MAGIC):
             problems.append(f"{where}: {age.name} is not an age file")
-        elif not sidecar_current(house, name) and sealing_marker(house, name).exists():
-            if interrupted_seal(house, name):
+        elif not sidecar_current(unit, name) and sealing_marker(unit, name).exists():
+            if interrupted_seal(unit, name):
                 problems.append(f"{where}: a previous seal was interrupted (the working copy still holds the content): re-seal: make seal")
             else:
                 try:
-                    read_tree(paths(house, name)[2])
+                    read_tree(paths(unit, name)[2])
                     readable = True
                 except OSError:
                     readable = False
@@ -159,7 +217,7 @@ def check_bundle(house, name, owners):
                 problems.append(f"{where}: a seal marker is left over but {why}, so make seal would refuse: if the changes "
                                 "in unlocked/ are your own edits, make seal FORCE=1; if a pull brought a new ciphertext, merge by "
                                 "hand (keep your edits aside, make lock DISCARD=1, make unlock, re-apply them, then seal)")
-        elif not sidecar_current(house, name):
+        elif not sidecar_current(unit, name):
             problems.append(f"{where}: {age.name} is not the file sealed to the current recipients (re-seal: make seal)")
         elif stanza_count(data) != len(entries):
             problems.append(f"{where}: {age.name} is sealed to {stanza_count(data)} keys but recipients lists {len(entries)}"
@@ -332,15 +390,15 @@ def recipients_hash(rec):
     return hashlib.sha256(Path(rec).read_bytes()).hexdigest()
 
 
-def sealed_pair(house, name):
+def sealed_pair(unit, name):
     """What the sidecar says the ciphertext and recipients were sealed as: `<recipients sha> <ciphertext sha>`."""
-    age_path, rec, _, _ = paths(house, name)
+    age_path, rec, _, _ = paths(unit, name)
     return f"{recipients_hash(rec)} {file_sha(age_path)}"
 
 
-def sidecar_current(house, name):
-    side = sidecar(house, name)
-    return side.exists() and side.read_text().strip() == sealed_pair(house, name)
+def sidecar_current(unit, name):
+    side = sidecar(unit, name)
+    return side.exists() and side.read_text().strip() == sealed_pair(unit, name)
 
 
 def fingerprint(key):
@@ -348,16 +406,24 @@ def fingerprint(key):
     return hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
-def _entry(house, name):
-    return _approved_data().get(f"{Path(house).resolve()}/{name}")
+def _entry(unit, name):
+    return _approved_data().get(f"{Path(unit).resolve()}/{name}")
 
 
-def recipient_changes(house, name):
+def read_recipients(unit, name):
+    """The bytes of a bundle's recipients file, read once: show, hash and record these same bytes (a second read could see a
+    file another process changed in between)."""
+    return paths(unit, name)[1].read_bytes()
+
+
+def recipient_changes(unit, name, raw=None):
     """Lines to show before approving: ADDED, CHANGED (same key, other owner or kind) and REMOVED keys against the last
-    approved copy of this recipients file on this computer. A first approval shows every key as ADDED."""
-    _, rec, _, _ = paths(house, name)
-    now = {k: (o, kind) for o, kind, k in parse_recipients(rec.read_text())}
-    entry = _entry(house, name)
+    approved copy of this recipients file on this computer. A first approval shows every key as ADDED. `raw`: the bytes read
+    once by the caller (read_recipients), the same ones it then passes to approve."""
+    if raw is None:
+        raw = read_recipients(unit, name)
+    now = {k: (o, kind) for o, kind, k in parse_recipients(raw.decode(errors="replace"))}
+    entry = _entry(unit, name)
     before = {k: (o, kind) for o, kind, k in entry.get("keys", [])} if isinstance(entry, dict) else {}
     out = []
     for k, (o, kind) in now.items():
@@ -371,18 +437,18 @@ def recipient_changes(house, name):
     return out
 
 
-def approve(house, name, owners):
+def approve(unit, name, owners, raw=None):
     """Record this computer's approval of the recipients now in the file (its hash and its key lines, so the next approval
-    shows only what changed). The caller shows the changes first."""
-    age_path, rec, _, _ = paths(house, name)
-    raw = rec.read_bytes()  # read once: the hash recorded is of the exact bytes the keys were parsed from
+    shows only what changed). The caller shows the changes first, from the same `raw` bytes it passes here."""
+    if raw is None:
+        raw = read_recipients(unit, name)  # read once: the hash recorded is of the exact bytes the keys were parsed from
     entries = parse_recipients(raw.decode(errors="replace"))
     problems = check_recipients(name, entries, owners)
     if problems:
         raise SealError("; ".join(problems))
     f = _approved_file()
     data = _approved_data()
-    data[f"{Path(house).resolve()}/{name}"] = {"sha256": hashlib.sha256(raw).hexdigest(), "keys": [list(e) for e in entries]}
+    data[f"{Path(unit).resolve()}/{name}"] = {"sha256": hashlib.sha256(raw).hexdigest(), "keys": [list(e) for e in entries]}
     private_dir(f.parent)
     atomic_write(f, json.dumps(data, indent=1, sort_keys=True).encode())
     return data
@@ -396,12 +462,13 @@ def _approved_data():
         raise SealError(f"{f} is damaged; delete it and approve again") from e
 
 
-def approved(house, name):
-    _, rec, _, _ = paths(house, name)
-    entry = _entry(house, name)
+def approved(unit, name, raw=None):
+    """True when the recipients are the ones approved on this computer. `raw`: the bytes the caller read once and goes on to use."""
+    _, rec, _, _ = paths(unit, name)
+    entry = _entry(unit, name)
     if isinstance(entry, dict):
         entry = entry.get("sha256")
-    return entry == recipients_hash(rec)
+    return entry == (hashlib.sha256(raw).hexdigest() if raw is not None else recipients_hash(rec))
 
 
 # --- operations ----------------------------------------------------------------------------------------------------
@@ -442,23 +509,23 @@ def in_step(stamp, files, age_path):
     return stamp.exists() and stamp.read_text().strip() == f"{digest(files)}:{file_sha(age_path)}"
 
 
-def refuse_symlinks(house, plain):
-    if (Path(house) / "unlocked").is_symlink() or plain.is_symlink():
+def refuse_symlinks(unit, plain):
+    if (Path(unit) / "unlocked").is_symlink() or plain.is_symlink():
         raise SealError("unlocked/ must be a real folder, not a link")
 
 
-def in_git_checkout(house):
-    return any((p / ".git").exists() for p in (Path(house).resolve(), *Path(house).resolve().parents))
+def in_git_checkout(unit):
+    return any((p / ".git").exists() for p in (Path(unit).resolve(), *Path(unit).resolve().parents))
 
 
-def refuse_unmerged(house, name):
+def refuse_unmerged(unit, name):
     """A ciphertext or sidecar with an unresolved merge conflict is never sealed or unlocked over. Skipped outside a git
     checkout; inside one, a git that is missing, times out or fails refuses too (the check cannot be done)."""
-    if not in_git_checkout(house):
+    if not in_git_checkout(unit):
         return
-    for path in (paths(house, name)[0], sidecar(house, name)):
+    for path in (paths(unit, name)[0], sidecar(unit, name)):
         try:
-            done = subprocess.run(["git", "-C", str(Path(house).resolve()), "ls-files", "--unmerged", "--", str(path.resolve())],
+            done = subprocess.run(["git", "-C", str(Path(unit).resolve()), "ls-files", "--unmerged", "--", str(path.resolve())],
                                   capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             raise SealError(f"cannot run git to check {path.name} for a merge conflict ({e}); refusing") from e
@@ -471,32 +538,71 @@ def refuse_unmerged(house, name):
             )
 
 
-def lock_file(house):
-    """The flock file lives under the config dir, keyed by the resolved house path, away from the tracked tree."""
+ENGINE_PATHS = ("tools", ".githooks", "foundation.mk", "Makefile", "GNUmakefile", "makefile", "policy.toml", ".claude",
+                ".copier-answers.yml")  # its _src_path and _commit feed `make foundation-update`, which runs the template with --trust
+
+
+def _git(top, *args):
+    try:
+        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SealError(f"cannot run git to check the engine files ({e}); refusing") from e
+
+
+def refuse_unreviewed_engine(unit):
+    """unlock and seal run code that can see the plain data, so they run only when the engine files (tools, hooks, Makefile,
+    policy.toml, .claude) are the committed ones and the committed ones are those of origin/main, where review happens. A
+    changed working file, or a branch whose engine differs from origin/main, is refused. Skipped outside a git checkout."""
+    if not in_git_checkout(unit):
+        return
+    top = _git(Path(unit).resolve(), "rev-parse", "--show-toplevel")
+    if top.returncode:
+        raise SealError("git could not find the repository root; refusing")
+    top = top.stdout.strip()
+    present = [p for p in ENGINE_PATHS if (Path(top) / p).exists() or _git(top, "ls-files", "--", p).stdout.strip()]
+    dirty = _git(top, "status", "--porcelain", "--untracked-files=all", "--", *present)
+    if dirty.returncode:
+        raise SealError("git could not compare the engine files with HEAD; refusing")
+    if dirty.stdout.strip():
+        names = ", ".join(sorted({line[3:].split("/")[0] for line in dirty.stdout.splitlines()}))
+        raise SealError(f"engine files differ from HEAD ({names}): commit or revert them, and have the change reviewed on "
+                        "origin/main, before sealing or unlocking")
+    if _git(top, "rev-parse", "--verify", "-q", "origin/main").returncode:
+        raise SealError("no origin/main to compare the engine files with (git fetch origin); refusing")
+    diff = _git(top, "diff", "--name-only", "origin/main", "HEAD", "--", *present)
+    if diff.returncode:
+        raise SealError("git could not compare the engine files with origin/main; refusing")
+    if diff.stdout.strip():
+        raise SealError("HEAD's engine files differ from origin/main (" + ", ".join(diff.stdout.split()[:3])
+                        + "): merge the reviewed change into main and pull it before sealing or unlocking")
+
+
+def lock_file(unit):
+    """The flock file lives under the config dir, keyed by the resolved unit path, away from the tracked tree."""
     d = config_dir() / "locks"
     private_dir(d)
-    return d / hashlib.sha256(str(Path(house).resolve()).encode()).hexdigest()
+    return d / hashlib.sha256(str(Path(unit).resolve()).encode()).hexdigest()
 
 
-def sealing_marker(house, name):
+def sealing_marker(unit, name):
     """Untracked marker: a seal started and has not finished. Holds `pending:<old ciphertext sha>:<new ciphertext sha>:
     <digest of the working copy being sealed>`."""
-    return paths(house, name)[0].parent / f".{name}.sealing"
+    return paths(unit, name)[0].parent / f".{name}.sealing"
 
 
-def interrupted_seal(house, name, files=None):
+def interrupted_seal(unit, name, files=None):
     """True only when the marker exists, the ciphertext on disk is the old one or the one the seal was writing, and the
     working copy is the content that seal was sealing (files: its {path: bytes}, read from unlocked/ when not given). A
     ciphertext that arrived later (a pull) or a working copy made by hand matches neither, so the marker never licenses
     overwriting anything: that needs FORCE."""
-    marker = sealing_marker(house, name)
+    marker = sealing_marker(unit, name)
     try:
         kind, old, new, plain_digest = marker.read_text().strip().split(":")
         if files is None:
-            files = read_tree(paths(house, name)[2])
+            files = read_tree(paths(unit, name)[2])
     except (OSError, ValueError, SealError):
         return False
-    return kind == "pending" and file_sha(paths(house, name)[0]) in (old, new) and digest(files) == plain_digest
+    return kind == "pending" and file_sha(paths(unit, name)[0]) in (old, new) and digest(files) == plain_digest
 
 
 def exclude_from_backup(folder):
@@ -507,25 +613,25 @@ def exclude_from_backup(folder):
 
 
 def locked(fn):
-    """Run seal, unlock or lock one at a time per house: a second one fails at once instead of interleaving."""
+    """Run seal, unlock or lock one at a time per unit: a second one fails at once instead of interleaving."""
     @functools.wraps(fn)
-    def run(house, *args, **kwargs):
-        if not Path(house).is_dir():
-            raise SealError(f"no such house folder: {house}")
-        fd = os.open(lock_file(house), os.O_RDWR | os.O_CREAT, 0o600)
+    def run(unit, *args, **kwargs):
+        if not Path(unit).is_dir():
+            raise SealError(f"no such unit folder: {unit}")
+        fd = os.open(lock_file(unit), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as e:
                 raise SealError("another seal/unlock/lock is running (wait for it to finish)") from e
-            return fn(house, *args, **kwargs)
+            return fn(unit, *args, **kwargs)
         finally:
             os.close(fd)
     return run
 
 
 @locked
-def seal(house, name, owners, force=False):
+def seal(unit, name, owners, force=False):
     """Seal unlocked/<name>/ to the bundle's recipients. Needs no secret. Returns True when the ciphertext was written.
     The check that the ciphertext is unchanged is made just before the write, not atomically with it: a small window
     remains in which a pull can still be overwritten (the lock only stops other seal/unlock/lock runs).
@@ -538,25 +644,28 @@ def seal(house, name, owners, force=False):
     a plain re-seal is allowed while the ciphertext on disk is the old or the new one and the working copy is the content
     that seal was sealing (a ciphertext that arrived by a pull, or a working copy made by hand, is refused without FORCE); the gate reports
     "a previous seal was interrupted"."""
-    age_path, rec, plain, stamp = paths(house, name)
-    refuse_symlinks(house, plain)
-    refuse_unmerged(house, name)
+    age_path, rec, plain, stamp = paths(unit, name)
+    refuse_symlinks(unit, plain)
+    refuse_unmerged(unit, name)
+    refuse_unreviewed_engine(unit)
     if not plain.is_dir():
         raise SealError(f"nothing to seal: {plain} does not exist (unlock first, or create the folder)")
     if not rec.exists():
         raise SealError(f"no {rec.name}: add recipients first (make add-yubikey)")
-    problems = check_recipients(name, parse_recipients(rec.read_text()), owners)
+    raw = rec.read_bytes()  # read once: what is checked, found approved and sealed to are these same bytes
+    parsed = parse_recipients(raw.decode(errors="replace"))
+    problems = check_recipients(name, parsed, owners)
     if problems:
         raise SealError("; ".join(problems))
-    if not approved(house, name):
+    if not approved(unit, name, raw):
         raise SealError(f"{rec.name} was not approved on this computer: check its keys with the other owner, then make approve")
     files = read_tree(plain)
-    side = sidecar(house, name)
+    side = sidecar(unit, name)
     before = file_sha(age_path)  # verified here; the write below is refused if the file is no longer this
     came_from = stamp.exists() and stamp.read_text().strip().endswith(":" + before)
-    interrupted = not stamp.exists() and interrupted_seal(house, name, files)  # only the marker proves a crash mid-seal
+    interrupted = not stamp.exists() and interrupted_seal(unit, name, files)  # only the marker proves a crash mid-seal
     if age_path.exists() and not force and not came_from and not interrupted:
-        if sealing_marker(house, name).exists():
+        if sealing_marker(unit, name).exists():
             raise SealError(
                 f"{age_path.name}: an earlier seal was interrupted and the working copy no longer matches it (or the ciphertext "
                 "is not the one it recorded). Nothing was overwritten. If the changes in unlocked/ are your own edits, "
@@ -567,13 +676,13 @@ def seal(house, name, owners, force=False):
             f"{age_path.name} changed since you unlocked (a pull or a checkout?): sealing now would drop what it "
             "gained. Copy your edits out, make lock DISCARD=1, unlock again, re-apply them, then seal (FORCE=1 overrides)"
         )
-    if age_path.exists() and sidecar_current(house, name) and in_step(stamp, files, age_path):
-        sealing_marker(house, name).unlink(missing_ok=True)
+    if age_path.exists() and sidecar_current(unit, name) and in_step(stamp, files, age_path):
+        sealing_marker(unit, name).unlink(missing_ok=True)
         return False
-    cipher = age(["-R", str(rec)], pack(files))
+    cipher = age([arg for _, _, key in parsed for arg in ("-r", key)], pack(files))
     age_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_from_backup(plain.parent)
-    marker = sealing_marker(house, name)
+    marker = sealing_marker(unit, name)
     atomic_write(marker, f"pending:{before}:{hashlib.sha256(cipher).hexdigest()}:{digest(files)}".encode())
     if file_sha(age_path) != before:  # a pull or another process replaced it while age ran
         marker.unlink(missing_ok=True)
@@ -581,19 +690,20 @@ def seal(house, name, owners, force=False):
                         "make lock DISCARD=1, make unlock, re-apply them, then seal")
     stamp.unlink(missing_ok=True)
     atomic_write(age_path, cipher, 0o644)
-    atomic_write(side, (sealed_pair(house, name) + "\n").encode(), 0o644)
+    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {file_sha(age_path)}\n".encode(), 0o644)
     write_stamp(stamp, files, age_path)
     marker.unlink(missing_ok=True)
     return True
 
 
 @locked
-def unlock(house, name, identity, owners):
+def unlock(unit, name, identity, owners):
     """Decrypt the bundle into unlocked/<name>/ with an identity file (a plain age identity, or one printed by
     `age-plugin-yubikey --identity`). The human bundle is refused while an agent program runs."""
-    age_path, rec, plain, stamp = paths(house, name)
-    refuse_symlinks(house, plain)
-    refuse_unmerged(house, name)
+    age_path, rec, plain, stamp = paths(unit, name)
+    refuse_symlinks(unit, plain)
+    refuse_unmerged(unit, name)
+    refuse_unreviewed_engine(unit)
     if not age_path.exists():
         raise SealError(f"{age_path.name} does not exist")
     if name == "human":
@@ -602,7 +712,7 @@ def unlock(house, name, identity, owners):
         running = agents_running()
         if running:
             raise SealError(f"human data stays locked while agent programs run ({', '.join(running)}); stop them first")
-    if not approved(house, name):
+    if not approved(unit, name):
         raise SealError(f"{rec.name} changed or was never approved on this computer: verify its keys, then make approve")
     if plain.exists():
         raise SealError(f"{plain} is already unlocked (make lock first)")
@@ -615,25 +725,25 @@ def unlock(house, name, identity, owners):
     exclude_from_backup(plain.parent)  # before any plaintext is written
     write_tree(plain, files)
     write_stamp(stamp, files, age_path, hashlib.sha256(cipher).hexdigest())
-    sealing_marker(house, name).unlink(missing_ok=True)
+    sealing_marker(unit, name).unlink(missing_ok=True)
     return sorted(files)
 
 
 @locked
-def lock(house, name, discard=False):
+def lock(unit, name, discard=False):
     """Remove the plain working copy. Refuses when it differs from what was sealed, or when the ciphertext on disk is no
     longer the one it came from (a checkout or a pull replaced it), unless discard."""
-    age_path, rec, plain, stamp = paths(house, name)
-    refuse_symlinks(house, plain)
+    age_path, rec, plain, stamp = paths(unit, name)
+    refuse_symlinks(unit, plain)
     if not plain.exists():
         return False
     if not discard:
-        refuse_unmerged(house, name)  # DISCARD=1 is the way out of a conflict, so only the plain lock refuses
+        refuse_unmerged(unit, name)  # DISCARD=1 is the way out of a conflict, so only the plain lock refuses
     if not discard and not in_step(stamp, read_tree(plain), age_path):
         raise SealError(f"{plain.name} has changes that are not sealed (make seal), or discard them: make lock DISCARD=1")
     shutil.rmtree(plain)
     stamp.unlink(missing_ok=True)
-    sealing_marker(house, name).unlink(missing_ok=True)
+    sealing_marker(unit, name).unlink(missing_ok=True)
     return True
 
 
@@ -641,7 +751,7 @@ BACKUP_SUFFIXES = (".age", ".recipients", ".sealed-to")
 
 
 def backup(root, dest):
-    """Copy every house's ciphertext and recipients to a folder outside the repository, with a sha256 list, and check it."""
+    """Copy every unit's ciphertext and recipients to a folder outside the repository, with a sha256 list, and check it."""
     root, dest = Path(root).resolve(), Path(dest).resolve()
     if dest == root or root in dest.parents:
         raise SealError("the backup folder must be outside the repository")
@@ -658,11 +768,12 @@ def backup(root, dest):
     if not sums:
         raise SealError("nothing to back up: no sealed files yet")
     (dest / "SHA256SUMS").write_text("\n".join(sums) + "\n")
-    return verify_backup(dest)
+    return verify_backup(dest, root)
 
 
-def verify_backup(dest):
-    """Check every file of a backup against its SHA256SUMS; returns the number of files."""
+def verify_backup(dest, root=None):
+    """Check every file of a backup against its SHA256SUMS; returns the number of files. With `root` (the checkout the backup was
+    made from), every bundle file the checkout holds must be in the backup too: a backup that lost a bundle must not pass."""
     dest = Path(dest).resolve()
     try:
         lines = [ln for ln in (dest / "SHA256SUMS").read_text().splitlines() if ln]
@@ -670,12 +781,20 @@ def verify_backup(dest):
         raise SealError(f"no SHA256SUMS in {dest}") from e
     if not lines:
         raise SealError("the backup lists no files")
+    listed = set()
     for ln in lines:
-        m = re.fullmatch(r"([0-9a-f]{64})  ([a-z][a-z0-9-]*/[a-z][a-z0-9-]*/sealed/[A-Za-z0-9._-]+)", ln)
+        m = re.fullmatch(r"([0-9a-f]{64})  ([a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*/sealed/[A-Za-z0-9._-]+)", ln)
         if not m or not m.group(2).endswith(BACKUP_SUFFIXES):
             raise SealError(f"malformed or unexpected line in SHA256SUMS: {ln[:80]!r}")
         if file_sha(dest / m.group(2)) != m.group(1):
             raise SealError(f"backup file differs or is missing: {m.group(2)}")
+        listed.add(m.group(2))
+    if root is not None:
+        root = Path(root).resolve()
+        found = (root / units_dir(root)).glob("*/sealed/*")
+        expected = {src.relative_to(root).as_posix() for src in found if src.suffix in BACKUP_SUFFIXES}
+        if expected - listed:
+            raise SealError("missing from the backup: " + ", ".join(sorted(expected - listed)))
     return len(lines)
 
 
@@ -692,10 +811,12 @@ def new_yubikey(name, serial=None):
     found = RECIPIENT.findall(done.stdout)
     if len(found) != 1:
         raise SealError("could not find the new recipient in the plugin's output")
+    if not found[0].startswith("age1yubikey1"):
+        raise SealError("the plugin printed a recipient that is not an age1yubikey1... key; nothing was added")
     return found[0]
 
 
-def add_recipient(house, names, owner, kind, key):
+def add_recipient(unit, names, owner, kind, key):
     """Append a labelled recipient to each named bundle's recipients file. The bundle must then be re-sealed and approved."""
     if kind not in KINDS or not re.fullmatch(r"[a-z]+", owner):
         raise SealError("owner is lowercase letters; kind is " + "|".join(KINDS))
@@ -704,7 +825,7 @@ def add_recipient(house, names, owner, kind, key):
     staged = []
     try:
         for name in names:  # stage every file first: a failure on a later one leaves the earlier ones untouched
-            _, rec, _, _ = paths(house, name)
+            _, rec, _, _ = paths(unit, name)
             rec.parent.mkdir(parents=True, exist_ok=True)
             text = rec.read_text() if rec.exists() else ""
             if key in text.split():
@@ -718,6 +839,190 @@ def add_recipient(house, names, owner, kind, key):
         for tmp, _ in staged:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
+
+
+def remove_recipients(unit, names, owner=None, key=None):
+    """Drop the recipients of `owner` (every kind, the recovery key excepted) or the one `key` from each named bundle's
+    recipients file, with their comment lines. Returns [(bundle, owner, kind, key)] removed. Files are replaced atomically; the
+    bundle must then be approved, unlocked, re-sealed and locked, so the ciphertext stops being readable with the old keys."""
+    if (owner is None) == (key is None):
+        raise SealError("name an owner or a key to remove, not both")
+    removed, staged = [], []
+    try:
+        for name in names:
+            _, rec, _, _ = paths(unit, name)
+            if not rec.exists():
+                continue
+            kept, notes = [], []  # notes: the comment lines above the next key; the last one is its label
+            for line in rec.read_text().splitlines():
+                text = line.strip()
+                if text.startswith("#") or not text:  # a blank line between a label and its key does not hide the label
+                    notes.append(line)
+                    continue
+                labels = [i for i, n in enumerate(notes) if n.strip().startswith("#")]
+                label = notes[labels[-1]].strip()[1:].split() if labels else []
+                if len(label) == 2:
+                    who, kind = label[0].lower(), label[1]
+                    if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
+                        removed.append((name, who, kind, text))
+                        kept += notes[:labels[-1]]  # the key's own label (and the blank lines after it) go with it; a free comment stays
+                        notes = []
+                        continue
+                kept += notes
+                notes = []
+                kept.append(line)
+            kept += notes
+            staged.append((_stage(rec, ("\n".join(kept) + "\n").encode()), rec))
+        while staged:
+            tmp, rec = staged.pop(0)
+            os.replace(tmp, rec)
+    finally:
+        for tmp, _ in staged:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    return removed
+
+
+def remove_key(unit, key, owners):
+    """Take one key out of every bundle that lists it, so losing one key never locks its owner out. Returns [(bundle, owner, kind,
+    key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
+    without a spare, the recovery key or the only agent key, the removal is refused until a replacement is in the file (enroll
+    or make it first, remove the old one after). Nothing is written unless every bundle ends with no new problem."""
+    if not RECIPIENT.fullmatch(key):
+        raise SealError("not an age public key")
+    plans, removed = [], []
+    for name in BUNDLES:
+        _, rec, _, _ = paths(unit, name)
+        if not rec.exists():
+            continue
+        text = rec.read_bytes().decode()
+        entries = parse_recipients(text)
+        hit = [e for e in entries if e[2] == key]
+        if not hit:
+            continue
+        who, kind, _ = hit[0]
+        rest = [e for e in entries if e[2] != key]
+        lines, note = text.splitlines(), "removed"
+        if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
+            raise SealError("that is the only recovery key: make the new one first (make recovery-key), then remove the old one")
+        if kind == "agent" and not any(k == "agent" for _, k, _ in rest):
+            raise SealError("that is the only agent key: make the new one first (make agent-key), then remove the old one")
+        if kind == "primary" and name == "human" and not any(o == who and k == "primary" for o, k, _ in rest):
+            spare = next((e for e in rest if e[0] == who and e[1] == "spare"), None)
+            if not spare:
+                raise SealError(f"{who} has no spare key to take over: enroll a replacement first "
+                                f"(make add-yubikey OWNER={who} KIND=primary), then remove the lost key")
+            lines = _relabel(lines, spare[2], f"# {who} primary")
+            rest = [(o, "primary" if k == "spare" and o == who and key_ == spare[2] else k, key_) for o, k, key_ in rest]
+            note = f"promoted {who}'s spare to primary (enroll a new spare when you can)"
+        lines = _drop_key(lines, key)
+        if set(check_recipients(name, rest, owners)) - set(check_recipients(name, entries, owners)):
+            raise SealError(f"{name}: removing it would leave: " + "; ".join(check_recipients(name, rest, owners)))
+        plans.append((rec, "\n".join(lines) + "\n"))
+        removed.append((name, who, kind, key, note))
+    if not removed:
+        raise SealError("that key is not a recipient of any bundle")
+    staged = []
+    try:
+        for rec, data in plans:
+            staged.append((_stage(rec, data.encode()), rec))
+        while staged:
+            tmp, rec = staged.pop(0)
+            os.replace(tmp, rec)
+    finally:
+        for tmp, _ in staged:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    return removed
+
+
+def _key_line(lines, key):
+    found = [i for i, line in enumerate(lines) if line.strip() == key]
+    if len(found) != 1:
+        raise SealError("the recipients file lists that key more than once")
+    return found[0]
+
+
+def _label_line(lines, at):
+    i = at - 1
+    while i >= 0 and not lines[i].strip().startswith("#"):
+        i -= 1
+    return i
+
+
+def _relabel(lines, key, label):
+    out = list(lines)
+    out[_label_line(out, _key_line(out, key))] = label
+    return out
+
+
+def _drop_key(lines, key):
+    at = _key_line(lines, key)
+    label = _label_line(lines, at)
+    return [line for i, line in enumerate(lines) if i not in (at, label)]
+
+
+def recovery_secret(keygen_output, public_key):
+    """The one secret line of age-keygen's output, checked: an empty or doubled secret, or one whose public key is not
+    `public_key` (age-keygen -y), is refused before anything is printed on paper or added to a file."""
+    found = [ln.strip() for ln in keygen_output.splitlines() if ln.startswith("AGE-SECRET-KEY-")]
+    if len(found) != 1 or not re.fullmatch(r"AGE-SECRET-KEY-1[A-Z0-9]{20,}", found[0]):
+        raise SealError("age-keygen printed no usable secret key; nothing was printed or added")
+    derived = run_tool(["age-keygen", "-y"], input=(found[0] + "\n").encode(), capture_output=True)
+    if derived.returncode or derived.stdout.decode(errors="replace").strip() != public_key:
+        raise SealError("the secret key does not match the public key age-keygen printed; nothing was printed or added")
+    return found[0]
+
+
+def verify_paper(armored, secret):
+    """Decrypt the armored paper block again (age asks for the passphrase at the terminal) and compare it with the secret key:
+    a mistyped passphrase or a damaged block is found now, not when the recovery is needed."""
+    done = run_tool(["age", "-d"], input=armored.encode(), stdout=subprocess.PIPE)
+    if done.returncode or done.stdout.decode(errors="replace").strip() != secret:
+        raise SealError("the paper copy does not decrypt back to the recovery key (wrong passphrase?); nothing added")
+
+
+def remove_owner(root, owner):
+    """An owner leaves: drop their keys (the recovery key excepted) from every bundle of every unit, then from policy.toml
+    [keys] owners. policy.toml is checked first, so an `owners` line that cannot be edited stops this before any file changes.
+    Returns [(unit, bundle, who, kind, key)]."""
+    rewrite_owners(root, owner, write=False)
+    out = []
+    for unit in sorted(p for p in (Path(root) / units_dir(root)).glob("*/") if p.is_dir()):
+        out += [(unit.name, *r) for r in remove_recipients(unit, BUNDLES, owner=owner)]
+    rewrite_owners(root, owner)
+    return out
+
+
+def rewrite_owners(root, drop, write=True):
+    """Take `drop` out of policy.toml [keys] owners (the one `owners = [...]` line under [keys]). write=False only checks that
+    the line can be edited."""
+    path = Path(root) / "policy.toml"
+    text = path.read_text()
+    section = re.search(r"^\[keys\]\s*$", text, re.M)
+    line = re.compile(r"^owners\s*=\s*\[([^\]\n]*)\][ \t]*$", re.M)
+    found = line.search(text, section.end()) if section else None
+    if not found:
+        raise SealError("policy.toml has no single-line `owners = [...]` under [keys]; edit it by hand")
+    names = [n for n in re.findall(r'"([a-z]+)"', found.group(1)) if n != drop]
+    new = "owners = [" + ", ".join(f'"{n}"' for n in names) + "]"
+    if not write:
+        return
+    atomic_write(path, (text[:found.start()] + new + text[found.end():]).encode(), 0o644)
+
+
+def prove_key(recipient, identity_args):
+    """Encrypt a random challenge to `recipient` and decrypt it with the key itself (`identity_args`: age's `-i FILE` or
+    `-j yubikey`, which asks for the PIN and a touch). Raises unless the key returns the challenge: a recipient that cannot
+    decrypt would lock its owner out once data is sealed to it."""
+    challenge = os.urandom(24).hex().encode()
+    locked_challenge = age(["-r", recipient], challenge)
+    try:
+        opened = age(["-d", *identity_args], locked_challenge, interactive=True)
+    except SealError as e:
+        raise SealError(f"the new key could not decrypt a test message ({e}); nothing was added") from e
+    if opened != challenge:
+        raise SealError("the new key returned something else than the test message; nothing was added")
 
 
 def _stage(path, data):

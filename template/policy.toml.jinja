@@ -2,6 +2,10 @@
 
 [repo]
 name = "{{ project_name }}"
+# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
+# config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
+env_prefix = "{{ env_prefix }}"
+unit_word = "{{ unit_word }}"
 # Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
 units_dir = "{{ units_dir }}"
 
@@ -10,8 +14,25 @@ units_dir = "{{ units_dir }}"
 [files]
 allow = ["*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
          ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", "foundation.mk", "requirements*.txt", "requirements*.in", ".gitattributes"]
-deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*"]
+deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*", "GNUmakefile"]  # a lowercase makefile is refused in the code too: make reads both before Makefile
 max_mib = 5
+
+[scan]
+# Sealed words: a commit message, branch name or web request holding one as a whole part (`_`, `-` and a camelCase step separate parts, a
+# plural s counts) is refused by the commit-msg hook and the agent guard. Empty here: the words are about this project's data, so they
+# belong in this file, written by its owner (for example alarm codes or door-lock terms).
+words = []
+
+[identifiers]
+# Names that identify a person or place and must not be sent out (a search query, a commit message, a branch name, a PR text). Fill in
+# by hand; the guard refuses a web request or a publishing command that holds one. The list itself is public: keep real names
+# in the untracked .git/info/scan-words (commit messages only) when they must not appear here.
+words = []
+
+[net]
+# Hosts the agent may fetch (WebFetch, curl, wget); a host matches itself and its sub-domains. "websearch" allows the WebSearch tool.
+# Empty: no web access. A person edits this list.
+allow = []
 
 [keys]
 # Owners who each need a primary key in the human bundle (lowercase letters; set from the `owners` question, empty until named).

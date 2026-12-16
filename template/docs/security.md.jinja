@@ -42,6 +42,8 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI `Gate` (shellcheck is skipped locally when not installed) |
 | `make test` | the unit tests, including the sealed-bundle and guard tests | gate, CI `Gate` |
 | commit-msg hook (`tools/foundation/scan.py`) | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
+| pre-push hook and CI `make scan-range` (`tools/foundation/history.py`) | the message, the added paths and the diff of every commit a push or pull request adds: a secret-shaped value or sealed word in a message, a path that policy.toml does not allow even if a later commit removed it, an age secret key anywhere in a diff | before a push, and CI on the full history |
+| CI `Drift re-render` (`make drift-rerender`) | a shared file that differs from a fresh render of the template at the pinned commit, even when `foundation.manifest` was rewritten by hand | CI |
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI `Lint extra` (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the CI jobs above not succeeding | CI; the one required branch-protection check |
 | monthly workflow | `pip-audit` on the pinned requirements, the gate on macOS | CI, monthly and on demand |
@@ -49,3 +51,22 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 Dependabot proposes weekly bumps of the pinned Python packages. The workflows are shared files, so Dependabot does not bump
 their actions: those bumps come with a new repo-foundation release through `copier update`. Editing a pinned action in place shows
 as drift.
+
+## Limits
+
+- The agent guard is not a sandbox. Bash is a soft boundary: the guard reads the command text and cannot parse a shell, so a
+  determined command gets past it (`docs/guard.md` lists the known holes). The hard limits are file permissions, the OS account
+  boundary and the refusals of the unlock commands.
+- The real control is owner review. Any change to an engine file (`tools/foundation/`, `foundation.mk`, `.githooks/`,
+  `Makefile`, `policy.toml`, `.claude/`, `.copier-answers.yml`) can switch a protection off, so the owner reviews every pull request
+  that touches one before it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged. "What is merged" is the local
+  `origin/main` ref, which `git fetch` updates: a person or program with write access to the checkout can move that ref
+  (`git update-ref`), so this is a check against mistakes and a changed engine, not against someone who owns the account.
+  The engine runs with bytecode kept in a private temporary folder, so a planted `.pyc` in the repository is not run.
+- A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change the
+  owner has read, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
+  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it. It renders only a GitHub template source
+  and, in CI, fails when `origin/main` is missing (the job fetches the full history): the source in `.copier-answers.yml` must equal the
+  one on `origin/main`, so a pull request cannot point the render at its own template.
+- Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
+  keep to itself: see the rules in `AGENTS.md`.

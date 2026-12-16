@@ -4,7 +4,7 @@ repo-foundation. What is and is not enforced: docs/guard.md.
 It decides by path and by tool class, and exits 2 (block) or 0 (allow):
 - Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the file path is resolved (`~`, `$HOME`, `..`, symlinks, case on macOS)
   and refused when a folder in it is `unlocked`, `private` or `originals` (in this project or in another checkout of it),
-  or it is the approval store or an identity file (`~/.config/house`, `identity*`, `*.key`, `*.pem`). Writes into
+  or it is the approval store or an identity file (`~/.config/<project>`, `identity*`, `*.key`, `*.pem`). Writes into
   `sealed/` are refused too (reading ciphertext is fine), and so are writes to this guard and to `.claude/`.
 - Glob, Grep: the search path and the glob text are checked the same way. A search whose path (or the fixed start of a glob) is
   another checkout's folder holding a protected folder, or is at or above a protected folder, is refused too.
@@ -21,9 +21,12 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -39,14 +42,33 @@ WRITING_TOOL_NAME = re.compile(r"write|edit|save|create|delete|remove|move|renam
 DENIED_DIRS = {"unlocked", "private", "originals"}  # in any path, inside this project or outside it (another checkout)
 SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
 KEY_NAMES = ("identity*", "*.key", "*.pem")  # matched against the file name, in any folder
-CONFIG_PARTS = (".config", "house")  # ~/.config/house: approval store, identity files, locks
+
+
+def project_names(root):
+    """(project name, env prefix) from policy.toml [repo]; the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
+    try:
+        with open(Path(root) / "policy.toml", "rb") as f:
+            repo = tomllib.load(f).get("repo", {})
+    except (OSError, ValueError):
+        repo = {}
+    name = repo.get("name") or Path(root).resolve().name.lower()
+    return name, repo.get("env_prefix") or re.sub(r"[^A-Z0-9]", "_", name.upper())
+
+
+PROJECT, ENV_PREFIX = project_names(ROOT)
+CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
+CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
-SELF_PROTECTED = ((".claude",), ("tools", "foundation", "guard.py"))  # project-relative; never written by an agent
+# Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
+# that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
+# Shared files change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile.
+SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",))
 
 
-SELF_WHY = "the guard and the agent settings are changed by a person"
-SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude/guard.py next to a writing word is refused, a commit message too: "
-                    "put the message in a file and run `git commit -F file`)")
+SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk and the agent settings "
+            "are changed by a person")
+SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .githooks, policy.toml, guard.py, seal.py or foundation.mk next to a "
+                    "writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
 
 
 def fold(text):
@@ -54,10 +76,14 @@ def fold(text):
     return text.casefold() if sys.platform in ("darwin", "win32") else text
 
 
+if fold("A") == "A":  # make reads makefile before Makefile: where the two names differ, a new lowercase one would replace the rules
+    SELF_PROTECTED += (("makefile",),)
+
+
 def config_dirs():
     found = [os.path.join(os.path.expanduser("~"), *CONFIG_PARTS)]
-    if os.environ.get("HOUSE_CONFIG"):
-        found.append(os.path.abspath(os.path.expanduser(os.environ["HOUSE_CONFIG"])))
+    if os.environ.get(CONFIG_ENV):
+        found.append(os.path.abspath(os.path.expanduser(os.environ[CONFIG_ENV])))
     return [fold(os.path.normpath(p)) for p in found] + [fold(os.path.realpath(p)) for p in found]
 
 
@@ -96,7 +122,7 @@ def refusal(form, roots, write):
         rel = tuple(form[len(base) + 1:].split(os.sep))
         if any(key_name(p) for p in rel):
             return "identity and key files are for a person"
-        if write and any(rel[:len(own)] == own for own in SELF_PROTECTED):
+        if write and any(rel[:len(own)] == tuple(fold(n) for n in own) for own in SELF_PROTECTED):
             return SELF_WHY
     return None
 
@@ -212,25 +238,32 @@ NOT_PLAIN = re.compile(r"[{}*?\[$~`\\'\"]")  # a word with one of these may name
 SEGMENT_END = re.compile(r";|&&|\|\||(?<!>)\||\n|(?<![>&])&(?![>&])")  # ; && || | newline and a lone &
 CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
-CONFIG_WORD = re.compile(r"\.config/house\b|HOUSE_CONFIG", re.I)
+CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
-    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key)(?![\w=.-])"
+    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])"
+    r"(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
     re.I,
 )
+COPIER = re.compile(r"(?<![\w-])copier(?![\w-])[^;&|\n]*?(?<=\s)(?:update|copy|recopy)(?![\w-])", re.I)  # skips the downgrade check
+GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a value: -C dir, -c k=v), then the command
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
-SELF_WORD = re.compile(r"(?<![\w.-])\.claude(?![\w.-])|(?<![\w-])guard\.py(?![\w-])", re.I)  # also bare: `cp x .claude`
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|tools/foundation)", re.I)  # later words are relative to it
+SELF_WORD = re.compile(  # also bare: `cp x .claude`
+    r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
+    r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
+    r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
+    r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
+SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
-    r"|(?<![\w.-])git\s+(?:-\S+\s+)*(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
+    rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
     r"|(?<![\w.-])sed(?![\w.-])[^;&|\n]*\s-[A-Za-z]*i",
     re.I,
 )
 WRITING = re.compile(
     r"(?<![\d&])>|\b(?:tee|cp|mv|rm|rmdir|sed|dd|ln|touch|install|truncate|chmod|shred|unlink|rsync|perl|awk|python3?)\b"
-    r"|\bgit\s+(?:-\S+\s+)*(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
+    rf"|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
     re.I,
 )
 
@@ -255,6 +288,55 @@ def names_denied_folder(text):
     return False
 
 
+ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
+WHOLE_TREE = {".", "./", ":/", "*", "./*"}
+
+
+def reaches_engine(word):
+    """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`)."""
+    word = re.sub(r"^:(?:\((?:top|glob|literal)[^)]*\)|/)", "", word) or "."
+    if word.startswith((":!", ":^", ":(exclude")):
+        return False
+    word = word[2:] if word.startswith("./") and len(word) > 2 else word
+    if word in WHOLE_TREE:
+        return True
+    if not re.search(r"[*?\[{]", word) or not re.search(r"[A-Za-z]", re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", word)):
+        return False
+    return any(fnmatch.fnmatchcase(name, word.rstrip("/")) for name in ENGINE_NAMES)
+
+
+def restores_engine(segment):
+    """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
+    (`git checkout <rev> -- .`, `git restore --source=<rev> .`): either brings back an older guard."""
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return False
+    git = next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] == "git"), None)
+    if git is not None:
+        i = git + 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in GIT_OPTION_VALUE else 1
+        sub, rest = (words[i], words[i + 1:]) if i < len(words) else ("", [])
+        if sub in ("checkout", "restore", "reset", "rm", "mv", "clean", "apply", "switch"):
+            before, _, after = (rest[:rest.index("--")], "--", rest[rest.index("--") + 1:]) if "--" in rest else (rest, "", [])
+            specs = after or ([w for w in rest if not w.startswith("-")] if sub in ("restore", "rm", "mv", "clean") else [])
+            fromrev = any(w == "-s" or w.startswith(("--source", "-s")) for w in rest if w.startswith("-")) if sub == "restore" else (
+                sub == "checkout" and bool([w for w in before if not w.startswith("-")]) and bool(after))
+            if sub in ("rm", "mv", "clean") or fromrev:
+                if any(reaches_engine(w) for w in specs):
+                    return True
+    return False
+
+
+def glob_names_engine(segment):
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return False
+    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in WHOLE_TREE for w in words)
+
+
 def writes_self(text):
     """Whether a command writes to the guard or `.claude/`: a redirect into it, or a writing command in a segment that names it
     (or that follows a `cd` into it). Reading it (cat, sed -n, git diff, running the guard on an event) is fine."""
@@ -267,25 +349,234 @@ def writes_self(text):
                 return True
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
             return True
-    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|guard\.py)", text))
+        if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
+            return True
+    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text)
+                and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py"
+                              r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
+
+
+AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
+SKIP_HOOKS = re.compile(
+    rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
+    r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
+    re.I,
+)
+GIT_ALIAS = re.compile(r"(?<![\w.-])git(?![\w-]).*(?<![\w-])alias\.[\w-]", re.I | re.S)  # an alias can hide `commit -n`
+GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"}
+
+
+def git_skips_hooks(segment):
+    """Whether a segment runs `git commit` with -n (also `-sn`), read with shell quoting: `git -C 'my dir' commit -n`. A segment
+    that does not parse is left to the text patterns."""
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return False
+    for at, word in enumerate(words):
+        if word.rsplit("/", 1)[-1] != "git":
+            continue
+        i = at + 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in GIT_OPTION_VALUE else 1
+        if i < len(words) and words[i] == "commit":
+            for arg in words[i + 1:]:
+                if arg == "--":
+                    break
+                if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) or re.match(r"--no-v", arg):
+                    return True
+    return False
+READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
+
+
+MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
 
 
 def check_command(command):
     """Refusal text for a shell command, or None."""
     text = command
-    if COMMANDS.search(text):
+    bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
+    if AGE_DECRYPT.search(text):
+        return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
+    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
+        return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner"
+    if COMMANDS.search(text) or COPIER.search(bare):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):
-        return "the approval store and identity files are for a person"
+        return f"the approval store and identity files are for a person ({READ_HINT})"
     if KEY_WORD.search(text):
-        return "identity and key files are for a person"
+        return f"identity and key files are for a person ({READ_HINT})"
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
-                "(a commit message or PR body that names it counts: put it in a file, `git commit -F file`)")
+                f"(a commit message or PR body that names it counts: put it in a file, `git commit -F file`; {READ_HINT})")
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
         return "sealed bundles change only through the seal commands, run by a person"
     if writes_self(text):
         return SELF_COMMAND_WHY
+    return None
+
+
+def load_policy(root):
+    try:
+        with open(Path(root) / "policy.toml", "rb") as f:
+            return tomllib.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or a lower-to-upper camelCase step
+WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a plural s allowed), or a camelCase step
+
+
+def word_pattern(word):
+    """Regex for one protected word as a whole part. Copied in scan.py (this file runs alone): keep the two the same."""
+    parts = r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", word.strip()))
+    return WORD_LEFT + parts + WORD_RIGHT
+
+
+def word_hit(text, words):
+    """Whether text holds one of the words as a whole part: `_`, `-`, `.`, `/`, spaces and a camelCase step separate parts, and a
+    plural `s` counts, so `alarm_panel`, `the-alarm`, `alarmPanel` and `alarms` hit and `alarmist` does not. Case-insensitive."""
+    return any(re.search(word_pattern(w), text, re.I) for w in words if isinstance(w, str) and w.strip())
+
+
+def protected_words(policy):
+    """policy.toml [identifiers] words (an owner-filled list of names that must not leave) and [scan] words (sealed words)."""
+    return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
+
+
+def host_allowed(host, policy):
+    host = (host or "").casefold().rstrip(".")
+    allow = [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]
+    return bool(host) and any(host == a or host.endswith("." + a) for a in allow)
+
+
+REDIRECT = re.compile(r"\d*>>?&?\s*\S*")
+# What curl and wget may be given: the flags listed here (a name not listed is refused, whatever its form: a proxy, a connect-to or
+# resolve override, a config or input-file flag), the value of a listed value flag, and URLs on a listed host. A bare host or an
+# extra word is refused as well. A value flag may be written `--flag value` or `--flag=value`.
+WEB_FLAGS = {
+    "curl": {"--silent", "--show-error", "--fail", "--fail-with-body", "--location", "--head", "--include", "--insecure", "--verbose",
+             "--no-progress-meter", "--compressed", "--globoff", "--remote-name", "--progress-bar", "--http1.1", "--http2", "--ipv4",
+             "--ipv6", "--no-buffer", "--no-keepalive"},
+    "wget": {"--quiet", "--no-verbose", "--no-clobber", "--continue", "--no-check-certificate", "--server-response", "--spider",
+             "--no-cache", "--no-cookies", "--content-disposition", "--show-progress"},
+}
+WEB_VALUE_FLAGS = {"curl": {"--output", "--max-time", "--retry", "--retry-delay", "--connect-timeout", "--max-redirs", "--header",
+                            "--request", "--user-agent", "--write-out", "--range"},
+                   "wget": {"--output-document", "--tries", "--timeout", "--output-file", "--header", "--user-agent", "--read-timeout"}}
+WEB_SHORT = {"curl": "sSfLIivkgNO#qV", "wget": "qvncSN"}  # letters without a value
+WEB_SHORT_VALUE = {"curl": "omrHXAwy", "wget": "OoTtU"}  # letters that take the next word (-m: curl's --max-time)
+# Settings that move curl or wget elsewhere: a proxy, a config file or its folder (`CURL_HOME`, `.curlrc`), written anywhere in the command
+WEB_ENV = re.compile(
+    r"(?<![\w-])(?:[A-Za-z0-9]*_proxy|CURL_[A-Z_]+|WGETRC|XDG_CONFIG_HOME|HOME|SSL_CERT_\w+)=|[._]?(?:curlrc|wgetrc)\b", re.I)
+
+
+def url_host(url):
+    """The host the URL names, read the way curl does (userinfo ends at the last `@` before the first `/`, `?` or `#`), or None for
+    anything that is not a plain http(s) URL (whitespace, control characters and backslashes are refused: clients differ on them)."""
+    if re.search(r"[\s\\\x00-\x1f\x7f]", url):
+        return None
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018  (a bad port raises)
+    except ValueError:
+        return None
+    return parts.hostname if parts.scheme.lower() in ("http", "https") else None
+
+
+def web_command_ok(segment, policy):
+    """Whether every word that follows curl or wget in this segment (read with shell quoting) is a listed flag, the value of a listed
+    value flag, or a URL whose host is listed under [net] allow."""
+    try:
+        words = shlex.split(REDIRECT.sub(" ", segment))
+    except ValueError:
+        return False
+    names = [w.rsplit("/", 1)[-1].lower() for w in words]
+    tool = next((n for n in names if n in ("curl", "wget")), None)
+    if tool is None:
+        return False
+    skip = False
+    for word in words[names.index(tool) + 1:]:
+        if skip:
+            skip = False
+        elif word.startswith("--"):
+            flag, has_value = word.split("=", 1)[0], "=" in word
+            if flag in WEB_VALUE_FLAGS[tool]:
+                skip = not has_value
+            elif flag not in WEB_FLAGS[tool] or has_value:
+                return False
+        elif word.startswith("-") and len(word) > 1:
+            for at, letter in enumerate(word[1:], 1):  # a value letter takes the rest of the word (`-oout`, `-O-`) or the next word
+                if letter in WEB_SHORT_VALUE[tool]:
+                    skip = at == len(word) - 1
+                    break
+                if letter not in WEB_SHORT[tool]:
+                    return False
+        elif not host_allowed(url_host(word), policy):
+            return False
+    return not skip
+
+
+OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
+GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
+PUBLISHING = re.compile(
+    rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
+
+
+def quoted_segments(command):
+    """The command split at `;`, `&&`, `||`, `|`, a lone `&` and a newline that are not inside quotes (`curl 'https://x/?a=1&b=2'`)."""
+    out, start, quote, i = [], 0, "", 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        else:
+            match = SEGMENT_END.match(command, i)
+            if match:
+                out.append(command[start:i])
+                start = i = match.end()
+                continue
+        i += 1
+    out.append(command[start:])
+    return out if not quote else SEGMENT_END.split(command)  # an open quote: split as the pattern does
+
+
+def check_outbound(tool, tool_input, command, root):
+    """Refusal text when a web tool or a command would send text out: to a host not in policy.toml [net] allow, or carrying a
+    protected word (a search query, a commit message, a branch name). The words are never echoed."""
+    policy = load_policy(root)
+    words = protected_words(policy)
+    if tool == "WebFetch":
+        url = text_field(tool_input, "url")
+        if not host_allowed(url_host(url), policy):
+            return "fetching a page sends text out: list its host under [net] allow in policy.toml (a person edits it)"
+        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
+            return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
+        return None
+    if tool == "WebSearch":
+        if "websearch" not in [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]:
+            return "a web search sends text out: list \"websearch\" under [net] allow in policy.toml (a person edits it)"
+        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
+            return "the search holds a protected word (policy.toml [scan] words or [identifiers] words)"
+        return None
+    if command is None:
+        return None
+    if GH_GIST.search(command):
+        return "a gist publishes text: a person does that"
+    if OUTBOUND.search(command):
+        segments = [seg for seg in quoted_segments(command) if OUTBOUND.search(seg)]
+        if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
+            return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
+                    "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
+    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(command, words):
+        return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
+                "web request or PR text: leave it out")
     return None
 
 
@@ -346,6 +637,8 @@ def decide(event, root=ROOT):
     tool, tool_input, cwd = event.get("tool_name"), event.get("tool_input"), event.get("cwd")
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         raise ValueError("the event has no tool_name and tool_input")
+    if tool in ("WebFetch", "WebSearch"):
+        return check_outbound(tool, tool_input, None, root)
     known = tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS
     if not known:
         return check_unrecognised(tool, tool_input, cwd, root)
@@ -365,7 +658,8 @@ def decide(event, root=ROOT):
         base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
-    return check_command(text_field(tool_input, "command"))
+    command = text_field(tool_input, "command")
+    return check_command(command) or check_outbound(tool, tool_input, command, root)
 
 
 def main(stream=None, root=ROOT):

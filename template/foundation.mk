@@ -1,9 +1,14 @@
-.PHONY: lint lint-extra install-git seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
-# not change. `gate: lint` only adds a prerequisite: the project's own `gate:` recipe line still runs. In lint-extra a missing tool
-# is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool install must not turn the job green).
-gate: lint
+# not change. In lint-extra a missing tool is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool
+# install must not turn the job green).
+# The gate recipes live here, in the shared file, so a project that updated from an older template gets them too (its own Makefile
+# may still say `drift:` and `gate: drift check test`; the same recipe twice is harmless, and the prerequisites add up).
+gate: drift check test lint ## everything a commit must pass
+
+drift: ## shared files still match foundation.manifest
+	sh .githooks/manifest check
 
 lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of gate)
 	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
@@ -20,36 +25,58 @@ lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job);
 	if [ -x "$$z" ]; then "$$z" --offline .github/workflows || exit 1; else miss zizmor; fi; \
 	if command -v gitleaks >/dev/null 2>&1; then gitleaks git --no-banner --redact || exit 1; else miss gitleaks; fi
 
-install-git: ## set core.fsync committed and core.hooksPath .githooks (safe to repeat; `make install` runs it)
+install-git: ## set core.fsync committed, core.hooksPath .githooks and make every hook executable (safe to repeat; `make install` runs it)
 	git config core.fsync committed
 	git config core.hooksPath .githooks
+	chmod +x .githooks/*
+	@# .githooks/chain runs the global hook of the same name (commit-msg, prepare-commit-msg, pre-commit, pre-push), which this
+	@# repository's core.hooksPath shadows.
+	@for h in commit-msg prepare-commit-msg pre-commit pre-push chain; do [ -x ".githooks/$$h" ] || { echo "install-git: .githooks/$$h is missing" >&2; exit 1; }; done
 
-# Sealed bundles (docs/keys-runbook.md). HOUSE=<unit id> B=human|agent. Key steps need a person at a terminal.
-F = $(PY) -m tools.foundation $(if $(HOUSE),--house "$(HOUSE)")
+# The same scan as the pre-push hook, over the commits BASE..HEAD (CI runs it with a pull request's base and head).
+scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
+	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
 
-seal: ## HOUSE= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
+# Needs copier (requirements-drift.txt): CI installs it from the hash-locked file. A local run uses the venv's copier.
+drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI job drift-rerender)
+	$(RUN) tools.foundation drift-rerender
+
+foundation-update: ## [V=vX.Y.Z]  copier update on a clean tree, then show how policy.toml, Makefile, .claude/settings.json ... differ from the template
+	$(RUN) tools.foundation foundation-update $(if $(V),--ref "$(V)")
+
+# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent. Key steps need a person at a terminal.
+RUN = $(PY) -I -P tools/foundation/launch.py
+F = $(RUN) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
+
+seal: ## UNIT= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
 	$(F) seal "$(B)" $(if $(FORCE),--force)
 
-unlock: ## HOUSE= B=  decrypt a bundle (human: only with no agent programs running; needs the key)
+unlock: ## UNIT= B=  decrypt a bundle (human: only with no agent programs running; needs the key)
 	$(F) unlock "$(B)"
 
-lock: ## HOUSE= B= [DISCARD=1]  remove the plain working copy
+lock: ## UNIT= B= [DISCARD=1]  remove the plain working copy
 	$(F) lock "$(B)" $(if $(DISCARD),--discard)
 
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
 	$(F) backup "$(DEST)"
 
-approve: ## HOUSE=  approve the recipients on this computer after checking them with the other owner
+approve: ## UNIT=  approve the recipients on this computer after checking them with the other owner
 	$(F) approve
 
-add-yubikey: ## HOUSE= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bundle recipient (person at the key)
+add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bundle recipient (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"
 
-recovery-key: ## HOUSE=  make the offline recovery recipient and print its passphrase-protected paper copy
+remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
+	$(F) remove-owner "$(NAME)"
+
+remove-key: ## UNIT= KEY=age1...  a key is lost or retired: take it out of every bundle (a lost primary is replaced by its owner's spare)
+	$(F) remove-key "$(KEY)"
+
+recovery-key: ## UNIT=  make the offline recovery recipient and print its passphrase-protected paper copy
 	$(F) recovery-key
 
 verify-backup: ## DEST=  check a backup folder against its checksums
 	$(F) verify-backup "$(DEST)"
 
-agent-key: ## HOUSE= OUT=  make the agent bundle's key (file mode 600) for the agent tier of the vault
+agent-key: ## UNIT= OUT=  make the agent bundle's key (file mode 600) for the agent tier of the vault
 	$(F) agent-key --out "$(OUT)"

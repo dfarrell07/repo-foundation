@@ -1,0 +1,11 @@
+#!/bin/sh
+# Installed by `make install-git` (core.hooksPath). Scans every commit this push adds, not only the tip: its message, the paths it
+# adds (a protected path that a later commit removed again is still in the history) and its diff, then runs the global
+# pre-push hook, if there is one. stdin carries the lines git gives a pre-push hook; the chain hook needs them too.
+top=$(git rev-parse --show-toplevel) || exit 1
+cd "$top" || exit 1
+. ./.githooks/pyfind
+[ -n "$venvpy" ] || { echo "pre-push: no .venv with Python 3.12 or later (here or in the main checkout); run make install" >&2; exit 1; }
+refs=$(cat)
+printf '%s\n' "$refs" | "$venvpy" -I -P tools/foundation/launch.py tools.foundation scan-push "$1" || exit 1
+printf '%s\n' "$refs" | CHAIN_HOOK=pre-push sh .githooks/chain "$@"

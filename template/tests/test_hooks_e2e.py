@@ -20,7 +20,7 @@ POLICY = tomllib.loads((ROOT / "policy.toml").read_text())
 UNITS = POLICY["repo"]["units_dir"]
 MAX_BYTES = int(POLICY["files"].get("max_mib", 10) * 1024 * 1024)
 ALLOWED = POLICY["files"]["allow"]
-PACKAGE = re.search(r"-m tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
+PACKAGE = re.search(r"launch\.py tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
 TIMEOUT = 120
 UNIT = "e2e-unit"
 
@@ -211,7 +211,7 @@ class BackstopWhenTheHookIsSkipped(HookCase):
         self.a.write(rel)
         self.a.ok("add", "-f", rel)
         self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
-        self.a.ok("push", "-q", "origin", "main")
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
         done = self.clone("ci", venv=False).check()  # a clean clone, as CI has it
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn(f"{rel}: denied by policy", done.stderr)

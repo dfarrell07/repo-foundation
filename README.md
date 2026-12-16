@@ -24,6 +24,20 @@ checks and where each runs is in the generated `docs/security.md`.
 `copier update` never overwrites the project-owned files `policy.toml`, `Makefile`, `.gitignore` and `requirements-dev.txt` (and
 `requirements-lint.*`, `requirements-audit.*`, `SECURITY.md`, `.gitattributes`, `.github/dependabot.yml`, `AGENTS.md`,
 `README.md`, `docs/decisions.md`, `.claude/settings.json`), so changes to them in a new template version are hand-merged: compare with `copier copy` into a scratch folder, or read the
-template diff, and copy over what you want.
+template diff, and copy over what you want. In a generated project `make foundation-update [V=vX.Y.Z]` runs the update on a clean tree and
+prints that comparison for you.
+
+### v0.5.0 (engine hardening)
+
+After `copier update`, hand-edit what copier keeps: `.claude/settings.json` (Edit deny rules for `/tools/foundation/**`, `/.githooks/**`,
+`/policy.toml`, `/foundation.mk` and `/GNUmakefile`; the config folder name; `WebSearch` is allowed only with `"websearch"` in `policy.toml`
+`[net] allow`), `policy.toml` (the template ships no `[scan] words` any more: keep your own list there) and a `Makefile` that still defines
+`drift:` or `gate:` (the recipes now live in `foundation.mk`).
+`foundation.manifest` now starts with a `# template:` line, and `.githooks/manifest update` runs only inside copier or with `--force`.
+`age` is required to run the tests (they fail without it). Python 3.12 or newer.
+`make drift-rerender` and `make foundation-update` render only a GitHub template source (`gh:owner/name` or `https://github.com/owner/name`) and a
+plain ref, and refuse a `_src_path` that differs from `origin/main`'s; `FOUNDATION_DRIFT_SOURCE=<source>` allows one other source (the tests
+use it for a local snapshot). `foundation-update` refuses an older release than the pinned one, and the agent guard refuses
+`make foundation-update`, `remove-key` and `remove-owner`: a person runs them. The minimum copier version is 9.6.
 
 Test: `make test` renders the template and runs the generated project's gate.

@@ -7,8 +7,8 @@ for a person. Neither replaces file permissions.
 
 1. **Permission rules** (`permissions.deny`): Claude Code itself refuses Read and Edit/Write on
    `{{ units_dir }}/*/unlocked/**`, `private/**`, `originals/**`, `identity*`, `*.key`, `*.pem` and
-   `~/.config/house/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
-   refuses `make seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key` and `python3 -m tools.foundation`.
+   `~/.config/{{ project_name }}/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
+   refuses `make seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update` and `python3 -m tools.foundation` (also through `launch.py`).
    Reading `*.age` files is allowed: they are ciphertext.
 2. **A PreToolUse hook** (`tools/foundation/guard.py`) runs before every tool call and exits 2 to block:
    - Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the path is resolved before the check (`~`, `$HOME`, `..`,
@@ -36,11 +36,44 @@ for a person. Neither replaces file permissions.
    - Input that is not valid JSON, or a checked tool call with a missing or retyped field, is blocked. So is a crash of
      the guard or a missing Python (the hook command ends in `|| exit 2`; other failure statuses would let the call through).
 
+## Also refused: bypasses and text leaving the project
+
+- `age -d` / `age --decrypt` (decrypting is for the unlock commands), `--no-verify`, `git commit -n`, any mention of
+  `core.hooksPath` (also `-c core.hooksPath=...`) and `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`: the hooks are neither skipped nor
+  moved by an agent. Git takes option prefixes, so any `--no-v...` word is refused too (`--no-veri`, which also stops
+  `wget --no-verbose`). A `git commit` is also read with shell quoting, so `git -C 'my dir' commit -n` and `-sn` are caught, and any
+  `alias.` setting on a git command line (`git -c alias.c=...`, `git config alias.x ...`) is refused. A commit message, title or body that only talks about `copier update` or `alias.` is fine; a direct `copier update`, `copy` or
+  `recopy` is refused: the update goes through `make foundation-update` (a person's), which refuses a downgrade (a release or describe
+  form older than the pin, or a commit or branch that is not a descendant of the pin in the template repository). Writes to everything
+  under `tools/foundation/` (`seal.py`, the scans, the drift check; also by `git checkout`, `git restore`, `git rm`, `rm -r tools/foundation`
+  or `rm -r tools`; the project's own `tools/report.py` is not the engine, and a branch `fix/tools` is fine) and a restore of the whole tree
+  from another revision (`git checkout <rev> -- .`, `git restore --source=<rev> .`, `:/`, or a pattern such as `t*/foundation`), `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and
+  `GNUmakefile` are refused like the guard: the guard reads the allowed hosts, the words and the project name from `policy.toml`, so
+  an agent that could edit it would loosen the guard. An existing project adds the matching `Edit(...)` deny rules by hand.
+- Web access needs a listed host: WebFetch, `curl` and `wget` only reach hosts under `[net] allow` in `policy.toml` (a host and its
+  sub-domains). The host is read as curl reads it (a URL with a backslash, whitespace or a `?` or `#` before an `@` does not pass),
+  and `curl` and `wget` may be given only the flags listed in the guard (harmless ones such as `-sSL`, `-o file`, `-H 'Accept: x'`,
+  `-X GET`, `--max-time 5`, in the `--flag value` and `--flag=value` forms) and listed URLs. Any other flag is refused, so a proxy, a
+  `--connect-to`, `--resolve`, config, input-file or URL flag (`-K`, `--url`, `-x`, `--socks5=...`, `wget -i`), a bare host and an extra
+  word all are, and so is a command that sets a proxy variable (`ALL_PROXY=`, `https_proxy=`), `CURL_HOME=`, `XDG_CONFIG_HOME=`,
+  `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: ask the owner to
+  extend the list); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
+- Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
+  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.`, spaces and a
+  camelCase step separate parts, and a plural `s` counts, so `alarm_panel`, `alarmPanel` and `alarms` hit and `alarmist` does not). The refusal never
+  repeats the word. The default lists are empty: the owner fills `[scan] words` (words about the sealed data) and `[identifiers] words` (names that must not leave).
+
 ## What is not enforced (Bash is a soft boundary)
+
+Not stopped by the guard, so not claimed: an agent that edits `Makefile` recipes, `.github/workflows/ci.yml` or any project-owned file
+that a hook, a make target or CI later runs (a pull request controls those, see `docs/security.md`); a command that builds a file name
+at run time; and anything done through an interpreter. The backstop for a skipped or edited hook is the CI scan of the pushed range
+(`make scan-range`), run by the required check on the pull request, and the owner's review. That scan runs the code in the pull request
+itself, so it holds only while the owner reads changes to `ci.yml`, `Makefile` and `tools/foundation/`.
 
 The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that
 has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),
-a key or identity file, the config folder or `HOUSE_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
+a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
 the plain commands an agent writes by habit. It does not stop a command that builds the name at run time, quotes it
 apart, uses a glob or a variable, goes through an interpreter or another program, or changes the directory first. A

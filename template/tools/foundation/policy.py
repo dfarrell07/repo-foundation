@@ -55,6 +55,13 @@ def _size(path):
     return st.st_size
 
 
+def shadows_makefile(path):
+    """Whether this path is a file GNU make reads before the project's Makefile: `GNUmakefile` in any case, or a lowercase
+    `makefile` (the check is case-exact here: policy globs fold case, so they cannot tell it from `Makefile`)."""
+    name = path.rsplit("/", 1)[-1]
+    return name.lower() == "gnumakefile" or name == "makefile"
+
+
 def violations(paths, files_policy, root=None):
     """Problems for these repo-relative paths: not allowed, denied, or over the size cap. Case-insensitive globs."""
     allow = [a.lower() for a in files_policy["allow"]]
@@ -63,7 +70,9 @@ def violations(paths, files_policy, root=None):
     out = []
     for p in paths:
         low = p.lower()
-        if any(_match(d, low) for d in deny):
+        if shadows_makefile(p):
+            out.append(f"{p}: denied by policy (make reads it before Makefile)")
+        elif any(_match(d, low) for d in deny):
             out.append(f"{p}: denied by policy")
         elif not any(_match(a, low) for a in allow):
             hint = ' (add "*.sealed-to" to allow; policy.toml is not updated by copier update)' if low.endswith(".sealed-to") else ""

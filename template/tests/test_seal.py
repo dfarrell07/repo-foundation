@@ -6,23 +6,26 @@ import hashlib
 import io
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import seal  # noqa: E402
+from tools.foundation import drift, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
 OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # the developer's git config never leaks in
 
 
 def keygen(path):
@@ -30,15 +33,45 @@ def keygen(path):
     return re.search(r"(age1[a-z0-9]+)", out.stderr + out.stdout).group(1)
 
 
-@unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age not installed")
+def age_with_passphrase(argv, passphrase, stdout_path):
+    """Run `age -p` or `age -d` on a block with the passphrase typed at its terminal prompt (a pseudo-terminal: age reads the passphrase
+    from /dev/tty, not from a pipe). Returns the exit status; the output goes to stdout_path."""
+    import pty
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.dup2(os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 1)
+        os.execvp(argv[0], argv)
+    typed, deadline = 0, time.time() + 30
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.5)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        if b"assphrase" in chunk and typed < 2:  # `-p` asks twice (passphrase, confirm), `-d` once
+            os.write(fd, passphrase.encode() + b"\n")
+            typed += 1
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
 class Bundles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A missing age fails the gate: the sealed-bundle tests are the ones that protect the data, so they never skip quietly.
+        if not (shutil.which("age") and shutil.which("age-keygen")):
+            raise AssertionError("age is required to run the sealed-bundle tests: install age (brew install age, apt install age)")
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n')
         self.house = self.tmp / UNITS / "x"
         (self.house / "sealed").mkdir(parents=True)
-        self.env = mock.patch.dict(os.environ, {"HOUSE_CONFIG": str(self.tmp / "cfg")})
+        self.env = mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(self.tmp / "cfg")})
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop("CLAUDECODE", None)  # restored by env.stop; these tests may run under an agent
@@ -70,6 +103,25 @@ class Bundles(unittest.TestCase):
             shutil.rmtree(self.house / "unlocked")
             seal.unlock(self.house, "human", self.keys[who][0], OWNERS)
             self.assertEqual((self.human() / "codes.yml").read_text(), "secret one")
+
+    def test_a_recipient_added_after_the_approval_check_is_not_sealed_to(self):
+        """seal reads the recipients bytes once: the keys it seals to are the ones it checked and found approved."""
+        self.make()
+        evil = self.tmp / "evil.txt"
+        evil_key = keygen(evil)
+        real = seal.approved
+        rec = self.house / "sealed" / "human.recipients"
+
+        def approved_then_swapped(*args, **kwargs):
+            result = real(*args, **kwargs)
+            rec.write_text(rec.read_text() + f"# alpha spare\n{evil_key}\n")  # another process, right after the check
+            return result
+
+        with mock.patch.object(seal, "approved", approved_then_swapped):
+            self.assertTrue(seal.seal(self.house, "human", OWNERS))
+        with self.assertRaises(seal.SealError):
+            seal.age(["-d", "-i", str(evil)], (self.house / "sealed" / "human.age").read_bytes())
+        seal.age(["-d", "-i", str(self.keys["alpha"][0])], (self.house / "sealed" / "human.age").read_bytes())
 
     def test_unchanged_content_is_not_resealed(self):
         self.make()
@@ -274,6 +326,91 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             seal.backup(self.tmp, self.tmp / "inside")
 
+    def test_backup_and_verify_accept_a_unit_folder_with_an_underscore(self):
+        (self.tmp / "policy.toml").write_text('[repo]\nunits_dir = "my_units"\n')
+        house = self.tmp / "my_units" / "first_floor"
+        (house / "sealed").mkdir(parents=True)
+        for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
+            seal.add_recipient(house, ["human"], who, kind, self.keys[who][1])
+        (house / "unlocked" / "human").mkdir(parents=True)
+        (house / "unlocked" / "human" / "n.yml").write_text("a: 1\n")
+        seal.approve(house, "human", OWNERS)
+        seal.seal(house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-us-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        self.assertEqual(seal.backup(self.tmp, dest), 3)
+        self.assertEqual(seal.verify_backup(dest, self.tmp), 3)
+
+    def test_verify_backup_with_the_checkout_finds_a_missing_bundle(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-miss-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        seal.backup(self.tmp, dest)
+        gone = f"{UNITS}/x/sealed/human.age"
+        (dest / gone).unlink()
+        sums = (dest / "SHA256SUMS").read_text().splitlines()
+        (dest / "SHA256SUMS").write_text("\n".join(ln for ln in sums if not ln.endswith(gone)) + "\n")  # a consistent but incomplete list
+        self.assertEqual(seal.verify_backup(dest), 2)  # without a checkout the list is all there is to check
+        with self.assertRaises(seal.SealError) as caught:
+            seal.verify_backup(dest, self.tmp)
+        self.assertIn("missing from the backup", str(caught.exception))
+        self.assertIn(gone, str(caught.exception))
+
+    def test_a_backup_holds_the_ciphertext_recipients_and_sealed_to_files_and_nothing_else(self):
+        self.make("the codes")
+        seal.seal(self.house, "human", OWNERS)
+        sealed = self.house / "sealed"
+        for stray in ("notes.txt", "human.age.bak", ".human.sealing", "run.sh"):
+            (sealed / stray).write_text("x")
+        dest = self.tmp.parent / ("bk-suffix-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        seal.backup(self.tmp, dest)
+        names = {p.name for p in (dest / UNITS / "x" / "sealed").iterdir()}
+        self.assertTrue({"human.age", "human.recipients", "human.sealed-to"} <= names, names)
+        self.assertFalse(names & {"notes.txt", "human.age.bak", ".human.sealing", "run.sh"})
+        sums = dest / "SHA256SUMS"
+        (dest / UNITS / "x" / "sealed" / "run.sh").write_text("x")
+        sums.write_text(sums.read_text() + f"{seal.file_sha(dest / UNITS / 'x' / 'sealed' / 'run.sh')}  {UNITS}/x/sealed/run.sh\n")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.verify_backup(dest)
+        self.assertIn("unexpected line", str(caught.exception))
+
+    def test_a_backup_restores_into_an_empty_folder_with_only_age_and_the_paper_key(self):
+        """No repository, no Python tooling of ours: `age -d -i recovery.key human.age | tar -x` (docs/keys-runbook.md)."""
+        self.make("the codes")
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-e2e-" + self.tmp.name)
+        empty = self.tmp.parent / ("restore-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        seal.backup(self.tmp, dest)
+        shutil.copytree(dest, empty)
+        self.assertEqual(seal.verify_backup(empty, self.tmp), 3)
+        cipher = empty / UNITS / "x" / "sealed" / "human.age"
+        out = empty / "plain"
+        out.mkdir()
+        opened = subprocess.run(["age", "-d", "-i", str(self.keys["offline"][0]), str(cipher)], capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", str(out)], input=opened.stdout, check=True)
+        restored = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+        self.assertEqual(restored, {"codes.yml": b"the codes"})
+
+    def test_a_backup_restores_from_the_passphrase_protected_paper_block(self):
+        """The paper holds `age -p -a` of the recovery identity: decrypt it with the passphrase, then the bundle (docs/keys-runbook.md)."""
+        self.make("the codes")
+        seal.seal(self.house, "human", OWNERS)
+        block, recovered = self.tmp / "paper-block.txt", self.tmp / "recovery.key"
+        self.assertEqual(age_with_passphrase(["age", "-p", "-a", str(self.keys["offline"][0])], "paper passphrase", block), 0)
+        self.assertIn("BEGIN AGE ENCRYPTED FILE", block.read_text())
+        self.assertNotIn("AGE-SECRET-KEY", block.read_text())
+        self.assertNotEqual(age_with_passphrase(["age", "-d", str(block)], "not the passphrase", self.tmp / "bad.key"), 0)
+        self.assertEqual(age_with_passphrase(["age", "-d", str(block)], "paper passphrase", recovered), 0)
+        opened = subprocess.run(["age", "-d", "-i", str(recovered), str(self.house / "sealed" / "human.age")], capture_output=True, check=True)
+        out = self.tmp / "restored"
+        out.mkdir()
+        subprocess.run(["tar", "-x", "-C", str(out)], input=opened.stdout, check=True)
+        self.assertEqual((out / "codes.yml").read_bytes(), b"the codes")
+
     def test_agent_identity_opens_agent_bundle_only(self):
         pub = keygen(self.tmp / "agent.txt")
         seal.add_recipient(self.house, ["agent"], "agent", "agent", pub)
@@ -295,7 +432,7 @@ class Bundles(unittest.TestCase):
 
     def git(self, *args, check=True):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                               "-C", str(self.tmp), *args], capture_output=True, text=True, check=check)
+                               "-C", str(self.tmp), *args], capture_output=True, text=True, check=check, env=GIT_ENV)
 
     def conflict(self):
         """A real merge conflict on human.age in a real git repository holding the house."""
@@ -707,7 +844,7 @@ class Bundles(unittest.TestCase):
         cfg = self.tmp / "fresh" / "deeper" / "cfg"
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
-        with mock.patch.dict(os.environ, {"HOUSE_CONFIG": str(cfg)}):
+        with mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(cfg)}):
             seal.lock_file(self.house)
         for d in (cfg.parent, cfg, cfg / "locks"):
             self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
@@ -776,6 +913,482 @@ class Bundles(unittest.TestCase):
                 mock.patch.object(seal.subprocess, "run", side_effect=OSError("no")) as run:
             REAL_EXCLUDE(Path("/x/unlocked"))
         self.assertEqual(run.call_args[0][0], ["tmutil", "addexclusion", "/x/unlocked"])
+
+
+    def test_approve_records_the_bytes_that_were_shown_not_a_later_read(self):
+        raw = seal.read_recipients(self.house, "human")
+        shown = seal.recipient_changes(self.house, "human", raw)
+        self.assertEqual(len(shown), 3)
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "late.txt"))  # changed after it was shown
+        seal.approve(self.house, "human", OWNERS, raw)
+        self.assertFalse(seal.approved(self.house, "human"), "the later file must not count as approved")
+        self.assertEqual(len(seal.recipient_changes(self.house, "human")), 1)
+
+    def test_only_ciphertext_and_sidecars_may_sit_in_a_sealed_folder(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        self.assertEqual(seal.check_sealed_folder(self.house), [])
+        sealed = self.house / "sealed"
+        (sealed / "notes.txt").write_text("plain")
+        (sealed / "other.age").write_text("not an age file")
+        (sealed / "sub").mkdir()
+        (sealed / "sub" / "codes.yml").write_text("plain")
+        found = "\n".join(seal.check_sealed_folder(self.house))
+        for name in ("notes.txt", "other.age", "sub/codes.yml"):
+            self.assertIn(name, found)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 3)
+        problems = cli.check_all(self.tmp)
+        self.assertTrue(any("notes.txt" in p for p in problems))
+
+    def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
+        fake = "AGE-SECRET-KEY-1" + "Q" * 20
+        (self.tmp / "notes").mkdir()
+        (self.tmp / "notes" / "todo.bin").write_bytes(b"\x00\x01 " + fake.encode() + b" \x02")
+        problems = cli.check_all(self.tmp)
+        self.assertTrue(any("notes/todo.bin" in p and "age secret key" in p for p in problems), problems)
+        self.assertNotIn(fake, "\n".join(problems))
+
+    def git_checkout(self):
+        """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+        def git(*args, cwd=self.tmp):
+            subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@example.invalid")
+        git("config", "user.name", "t")
+        (self.tmp / "tools" / "foundation").mkdir(parents=True)
+        (self.tmp / "tools" / "foundation" / "seal.py").write_text("# engine\n")
+        git("add", "tools", "policy.toml")
+        git("commit", "-q", "-m", "init")
+        origin = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, origin)
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, env=GIT_ENV)
+        git("remote", "add", "origin", str(origin))
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        return git
+
+    def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
+        git = self.git_checkout()
+        seal.refuse_unreviewed_engine(self.house)  # clean and equal to origin/main: fine
+        engine = self.tmp / "tools" / "foundation" / "seal.py"
+        engine.write_text("# engine changed\n")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.refuse_unreviewed_engine(self.house)
+        self.assertIn("differ from HEAD", str(caught.exception))
+        git("add", "tools")
+        git("commit", "-q", "-m", "change the engine on a branch")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.refuse_unreviewed_engine(self.house)
+        self.assertIn("origin/main", str(caught.exception))
+        self.make()
+        for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
+            with self.assertRaises(seal.SealError):
+                operation()
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
+
+    def test_the_copier_answers_file_counts_as_an_engine_file(self):
+        """`_src_path` and `_commit` there feed `make foundation-update` (copier update --trust), which runs the template's code."""
+        git = self.git_checkout()
+        (self.tmp / ".copier-answers.yml").write_text("_commit: v1\n_src_path: https://example.invalid/t\n")
+        git("add", ".copier-answers.yml")
+        git("commit", "-q", "-m", "answers")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        seal.refuse_unreviewed_engine(self.house)
+        (self.tmp / ".copier-answers.yml").write_text("_commit: v1\n_src_path: https://example.invalid/other\n")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.refuse_unreviewed_engine(self.house)
+        self.assertIn(".copier-answers.yml", str(caught.exception))
+
+    def test_lost_key_restore_with_the_recovery_key_and_a_replacement(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        (self.tmp / "alpha.txt").unlink()  # alpha's key is gone
+        seal.unlock(self.house, "human", self.keys["offline"][0], OWNERS)  # the paper recovery key opens it
+        new = self.tmp / "alpha2.txt"
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(new))
+        removed = seal.remove_recipients(self.house, ["human"], key=self.keys["alpha"][1])
+        self.assertEqual([r[1:3] for r in removed], [("alpha", "primary")])
+        # alpha now has no primary: the rules ask for one before this can be approved or sealed
+        self.assertTrue(any("no primary key for alpha" in p for p in seal.check_bundle(self.house, "human", OWNERS)))
+
+    def test_owner_leaves_and_their_keys_stop_opening_new_ciphertext(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\nowners = ["alpha", "beta"]\n')
+        removed = seal.remove_recipients(self.house, list(seal.BUNDLES), owner="beta")
+        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        seal.rewrite_owners(self.tmp, "beta")
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
+        self.assertEqual(seal.units_dir(self.tmp), UNITS)
+        self.assertIn(self.keys["offline"][1], (self.house / "sealed" / "human.recipients").read_text())  # recovery stays
+        seal.approve(self.house, "human", ["alpha"])
+        seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
+        self.assertTrue(seal.seal(self.house, "human", ["alpha"]))
+        seal.lock(self.house, "human")
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["beta"][0], ["alpha"])
+        self.assertEqual(seal.check_bundle(self.house, "human", ["alpha"]), [])
+
+    # --- review of the first engine commits: owners, comments, proofs, the CLI order of key steps ---
+
+    def second_house(self):
+        other = self.tmp / UNITS / "y"
+        (other / "sealed").mkdir(parents=True)
+        for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
+            seal.add_recipient(other, ["human"], who, kind, self.keys[who][1])
+        return other
+
+    def policy_with_owners(self, line='owners = ["alpha", "beta"]'):
+        (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\n{line}\n')
+
+    def test_remove_owner_covers_every_unit_and_the_policy(self):
+        other = self.second_house()
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(other, ["agent"], "agent", "agent", agent_key)
+        seal.add_recipient(other, ["agent"], "beta", "spare", self.keys["beta"][1])  # an owner's key in an agent bundle
+        self.policy_with_owners()
+        removed = seal.remove_owner(self.tmp, "beta")
+        self.assertEqual(sorted((u, b) for u, b, _, _, _ in removed), [("x", "human"), ("y", "agent"), ("y", "human")])
+        for house in (self.house, other):
+            for rec in (house / "sealed").glob("*.recipients"):
+                self.assertNotIn(self.keys["beta"][1], rec.read_text())
+                self.assertIn(self.keys["alpha"][1] if "human" in rec.name else agent_key, rec.read_text())
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
+
+    def test_remove_owner_changes_nothing_when_the_owners_line_cannot_be_edited(self):
+        other = self.second_house()
+        self.policy_with_owners('owners = [\n  "alpha",\n  "beta",\n]')
+        before = {p: p.read_bytes() for p in self.tmp.glob(f"{UNITS}/*/sealed/*.recipients")}
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_owner(self.tmp, "beta")
+        self.assertIn("owners", str(caught.exception))
+        self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
+
+    def test_an_agent_bundle_naming_an_unknown_owner_is_a_problem(self):
+        entries = [("gamma", "primary", keygen(self.tmp / "g.txt")), ("agent", "agent", keygen(self.tmp / "a.txt"))]
+        self.assertIn("agent: unknown owner gamma", seal.check_recipients("agent", entries, OWNERS))
+        self.assertEqual(seal.check_recipients("agent", entries[1:], OWNERS), [])
+        self.assertEqual(seal.check_recipients("agent", entries[1:] + [("beta", "spare", keygen(self.tmp / "b.txt"))], OWNERS), [])
+
+    def test_removing_a_key_keeps_the_free_comment_lines_around_the_others(self):
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(f"# a note for the owners\n# alpha primary\n{self.keys['alpha'][1]}\n# another note\n# beta primary\n"
+                       f"{self.keys['beta'][1]}\n# offline recovery\n{self.keys['offline'][1]}\n")
+        seal.remove_recipients(self.house, ["human"], owner="beta")
+        text = rec.read_text()
+        self.assertIn("# a note for the owners", text)
+        self.assertIn("# another note", text)
+        self.assertNotIn("# beta primary", text)
+
+    def test_a_blank_line_between_a_label_and_its_key_does_not_hide_the_key(self):
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(f"# alpha primary\n{self.keys['alpha'][1]}\n# beta primary\n\n{self.keys['beta'][1]}\n\n"
+                       f"# offline recovery\n{self.keys['offline'][1]}\n")
+        removed = seal.remove_recipients(self.house, ["human"], owner="beta")
+        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        text = rec.read_text()
+        self.assertNotIn(self.keys["beta"][1], text)
+        self.assertNotIn("# beta primary", text)
+        self.assertIn(self.keys["alpha"][1], text)
+        self.assertIn(self.keys["offline"][1], text)
+
+    def test_removing_an_owner_keeps_a_recovery_key_that_carries_that_owners_name(self):
+        recovery = keygen(self.tmp / "beta-paper.txt")
+        seal.add_recipient(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
+        removed = seal.remove_recipients(self.house, ["human"], owner="beta")
+        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        self.assertIn(recovery, self.recipients_text())
+
+    def test_the_proof_of_a_new_key_fails_when_the_decrypted_challenge_differs(self):
+        replies = iter([b"locked", b"not the challenge"])
+        with mock.patch.object(seal, "age", side_effect=lambda *a, **k: next(replies)):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.prove_key(self.keys["alpha"][1], ["-i", "x"])
+        self.assertIn("something else", str(caught.exception))
+
+    def test_a_new_yubikey_recipient_must_be_a_yubikey_one(self):
+        plain = keygen(self.tmp / "plain.txt")
+        done = mock.Mock(returncode=0, stdout=f"Recipient: {plain}\n")
+        with mock.patch.object(seal, "run_tool", return_value=done):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.new_yubikey("alpha-primary")
+        self.assertIn("age1yubikey1", str(caught.exception))
+        done = mock.Mock(returncode=0, stdout="Recipient: age1yubikey1q" + "q" * 40 + "\n")
+        with mock.patch.object(seal, "run_tool", return_value=done):
+            self.assertTrue(seal.new_yubikey("alpha-primary").startswith("age1yubikey1"))
+
+    def run_cli_step(self, func, args, answers):
+        """Call a key command of the CLI as a person at a terminal: its input() gets `answers`; returns what was asked."""
+        asked = []
+
+        def fake_input(prompt=""):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        with mock.patch.object(cli, "ROOT", self.tmp), mock.patch.object(cli, "need_person"), \
+                mock.patch.object(cli, "owners", return_value=OWNERS), \
+                mock.patch("builtins.input", fake_input), contextlib.redirect_stdout(io.StringIO()):
+            func(args)
+        return asked
+
+    def test_add_yubikey_proves_the_key_before_it_asks_and_writes_after_the_confirmation(self):
+        self.policy_with_owners()
+        key = "age1yubikey1q" + "q" * 40
+        args = mock.Mock(unit="x", kind="spare", owner="alpha", serial=None)
+        events = []
+        rec = self.house / "sealed" / "human.recipients"
+        with mock.patch.object(seal, "new_yubikey", return_value=key), \
+                mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append("proof")):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [key[-8:]])
+        self.assertEqual(events, ["proof"])
+        self.assertIn(key, rec.read_text())
+        before = rec.read_text()
+        with mock.patch.object(seal, "new_yubikey", return_value="age1yubikey1q" + "r" * 40), \
+                mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")):
+            with self.assertRaises(seal.SealError):
+                self.run_cli_step(cli.cmd_add_yubikey, args, [])  # input is never reached: the answers list is empty
+        self.assertEqual(rec.read_text(), before)
+        with mock.patch.object(seal, "new_yubikey", return_value="age1yubikey1q" + "s" * 40), mock.patch.object(seal, "prove_key"):
+            with self.assertRaises(seal.SealError):
+                self.run_cli_step(cli.cmd_add_yubikey, args, ["wrong"])
+        self.assertEqual(rec.read_text(), before)
+
+    def test_approve_records_nothing_until_yes_and_nothing_when_a_bundle_breaks_the_rules(self):
+        self.policy_with_owners()
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        args = mock.Mock(unit="x")
+        with self.assertRaises(seal.SealError):
+            self.run_cli_step(cli.cmd_approve, args, ["no"])
+        self.assertFalse(seal.approved(self.house, "human"))
+        seal.add_recipient(self.house, ["agent"], "offline", "recovery", keygen(self.tmp / "r.txt"))  # a rule break in the later bundle
+        with self.assertRaises(seal.SealError):
+            self.run_cli_step(cli.cmd_approve, args, ["yes"])
+        self.assertFalse(seal.approved(self.house, "human"), "the human bundle was recorded although the agent bundle failed")
+        rec = self.house / "sealed" / "agent.recipients"
+        rec.write_text(f"# agent agent\n{agent_key}\n")
+        self.run_cli_step(cli.cmd_approve, args, ["yes"])
+        self.assertTrue(seal.approved(self.house, "human"))
+
+    # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
+
+    def spare_for(self, owner, bundles=("human",)):
+        path = self.tmp / f"{owner}-spare.txt"
+        key = keygen(path)
+        seal.add_recipient(self.house, list(bundles), owner, "spare", key)
+        return path, key
+
+    def recipients_text(self, name="human"):
+        return (self.house / "sealed" / f"{name}.recipients").read_text()
+
+    def test_losing_a_primary_promotes_that_owners_spare_and_the_lost_key_stops_opening_new_data(self):
+        spare, spare_key = self.spare_for("alpha")
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        removed = seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+        self.assertEqual([(r[0], r[1], r[2]) for r in removed], [("human", "alpha", "primary")])
+        self.assertIn("promoted", removed[0][4])
+        self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
+        self.assertIn(f"# alpha primary\n{spare_key}", self.recipients_text())
+        self.assertNotIn(self.keys["alpha"][1], self.recipients_text())
+        seal.approve(self.house, "human", OWNERS)
+        seal.unlock(self.house, "human", spare, OWNERS)  # the spare now opens it as the primary
+        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
+        seal.lock(self.house, "human")
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)  # the lost key no longer opens the new ciphertext
+
+    def test_a_primary_without_a_spare_cannot_be_removed_before_a_replacement_exists(self):
+        before = self.recipients_text()
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+        self.assertIn("add-yubikey", str(caught.exception))
+        self.assertEqual(self.recipients_text(), before)
+
+    def test_remove_key_covers_every_bundle_and_refuses_an_unknown_key(self):
+        _, key = self.spare_for("alpha", ("human", "agent"))
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        removed = seal.remove_key(self.house, key, OWNERS)
+        self.assertEqual(sorted(r[0] for r in removed), ["agent", "human"])
+        self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("agent"))
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_key(self.house, "age1" + "z" * 30, OWNERS)
+        self.assertIn("not a recipient", str(caught.exception))
+        with self.assertRaises(seal.SealError) as only:  # the only agent key goes only with a replacement
+            seal.remove_key(self.house, agent_key, OWNERS)
+        self.assertIn("only agent key", str(only.exception))  # the plain refusal, not a later check's wording
+
+    def test_the_recovery_key_is_replaced_with_one_old_and_one_new_during_the_swap(self):
+        new = keygen(self.tmp / "offline2.txt")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_key(self.house, self.keys["offline"][1], OWNERS)  # the only recovery key goes only with a replacement
+        self.assertIn("only recovery key", str(caught.exception))
+        seal.add_recipient(self.house, ["human"], "offline", "recovery", new)
+        self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])  # old + new: allowed
+        warned = seal.bundle_warnings(self.house, "human")  # allowed, but the old paper still opens the bundle: the gate says so
+        self.assertEqual(len(warned), 1)
+        self.assertIn("two recovery keys", warned[0])
+        self.assertIn("remove-key", warned[0])
+        third = keygen(self.tmp / "offline3.txt")
+        seal.add_recipient(self.house, ["human"], "offline", "recovery", third)
+        self.assertTrue(any("recovery" in p for p in seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS)))
+        seal.remove_key(self.house, third, OWNERS)
+        removed = seal.remove_key(self.house, self.keys["offline"][1], OWNERS)
+        self.assertEqual([r[2] for r in removed], ["recovery"])
+        self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
+        self.assertEqual(seal.bundle_warnings(self.house, "human"), [])
+        self.assertIn(new, self.recipients_text())
+
+    def test_remove_key_writes_nothing_when_a_later_bundle_refuses(self):
+        spare, key = self.spare_for("alpha", ("human", "agent"))
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        human, agent = self.recipients_text("human"), self.recipients_text("agent")
+        real = seal.check_recipients  # the agent bundle would end with a problem: the human file must not have been rewritten already
+
+        def refuse_agent(name, entries, owners):
+            return ["agent: boom"] if name == "agent" and len(entries) == 1 else real(name, entries, owners)
+
+        with mock.patch.object(seal, "check_recipients", side_effect=refuse_agent):
+            with self.assertRaises(seal.SealError):
+                seal.remove_key(self.house, key, OWNERS)
+        self.assertEqual((self.recipients_text("human"), self.recipients_text("agent")), (human, agent))
+
+    def run_cmd_remove_key(self, answer, key, unit="x"):
+        asked = []
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house), \
+                mock.patch.object(cli, "owners", return_value=OWNERS), \
+                mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or answer), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_remove_key(mock.Mock(unit=unit, key=key))
+        self.asked = asked[0]
+        return out.getvalue()
+
+    def test_the_remove_key_command_asks_for_the_last_eight_characters(self):
+        _, key = self.spare_for("alpha")
+        with self.assertRaises(seal.SealError):
+            self.run_cmd_remove_key("nope", key)
+        self.assertIn(key, self.recipients_text())
+        shown = self.run_cmd_remove_key(key[-8:], key, unit=None)  # no --unit: the one unit is used, and the prompt names it
+        self.assertNotIn("None", self.asked)
+        self.assertIn(self.house.name, self.asked)
+        self.assertIn("REMOVED human: alpha spare", shown)
+        self.assertIn("make approve", shown)
+        self.assertNotIn(key, self.recipients_text())
+
+    def paper(self, secret_line="AGE-SECRET-KEY-1" + "Q" * 40):
+        """Mocked age tools for recovery-key: age-keygen prints the secret, age -p armors it, age -d reads the paper back."""
+        pub = "age1" + "r" * 30
+        calls = []
+
+        def fake(cmd, **kwargs):
+            calls.append(cmd)
+            done = subprocess.CompletedProcess(cmd, 0, b"", b"")
+            if cmd[0] == "age-keygen" and cmd[1:] == ["-y"]:
+                done.stdout = (pub + "\n").encode()
+            elif cmd[0] == "age-keygen":
+                text = f"# created: now\n# public key: {pub}\n" + (secret_line + "\n" if secret_line else "")
+                done = subprocess.CompletedProcess(cmd, 0, text, "")
+            elif cmd[:2] == ["age", "-p"]:
+                done.stdout = b"-----BEGIN AGE ENCRYPTED FILE-----\nabc\n-----END AGE ENCRYPTED FILE-----\n"
+            elif cmd[:2] == ["age", "-d"]:
+                done.stdout = (self.read_back + "\n").encode()
+            return done
+
+        return pub, fake, calls
+
+    def run_cmd_recovery_key(self, fake):
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house), \
+                mock.patch.object(seal, "run_tool", side_effect=fake), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_recovery_key(mock.Mock(unit="x"))
+        return out.getvalue()
+
+    def test_recovery_key_refuses_an_empty_secret_and_adds_nothing(self):
+        _, fake, calls = self.paper(secret_line=None)
+        before = self.recipients_text()
+        with self.assertRaises(seal.SealError) as caught:
+            self.run_cmd_recovery_key(fake)
+        self.assertIn("secret", str(caught.exception))
+        self.assertEqual(self.recipients_text(), before)
+        self.assertFalse(any(c[:2] == ["age", "-p"] for c in calls), "an empty secret must never be armored onto paper")
+
+    def test_recovery_key_adds_the_recipient_only_after_the_paper_reads_back(self):
+        secret = "AGE-SECRET-KEY-1" + "Q" * 40
+        pub, fake, _ = self.paper(secret)
+        self.read_back = "AGE-SECRET-KEY-1" + "X" * 40  # the passphrase was mistyped or the paper is wrong
+        before = self.recipients_text()
+        with self.assertRaises(seal.SealError) as caught:
+            self.run_cmd_recovery_key(fake)
+        self.assertIn("nothing added", str(caught.exception))
+        self.assertEqual(self.recipients_text(), before)
+        self.read_back = secret
+        self.run_cmd_recovery_key(fake)
+        self.assertIn(f"# offline recovery\n{pub}", self.recipients_text())
+
+    def test_recovery_key_refuses_a_public_key_that_does_not_match_the_secret(self):
+        secret = "AGE-SECRET-KEY-1" + "Q" * 40
+        _, fake, _ = self.paper(secret)
+        self.read_back = secret
+
+        def wrong(cmd, **kwargs):
+            done = fake(cmd, **kwargs)
+            if cmd[:2] == ["age-keygen", "-y"]:
+                done.stdout = b"age1" + b"w" * 30 + b"\n"
+            return done
+
+        with self.assertRaises(seal.SealError):
+            self.run_cmd_recovery_key(wrong)
+
+    def test_a_new_key_must_open_a_test_message_before_it_is_added(self):
+        seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["alpha"][0])])
+        with self.assertRaises(seal.SealError) as caught:
+            seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["beta"][0])])  # the identity is another key's
+        self.assertIn("nothing was added", str(caught.exception))
+
+    def test_a_key_that_decrypts_to_something_else_is_refused_by_the_comparison(self):
+        """age itself passes here (it decrypts without error), so only the comparison with the challenge can refuse."""
+        def fake_age(args, data, **kwargs):
+            return b"ciphertext" if "-r" in args else b"another message"
+
+        with mock.patch.object(seal, "age", side_effect=fake_age), self.assertRaises(seal.SealError) as caught:
+            seal.prove_key("age1" + "q" * 30, ["-i", "x"])
+        self.assertIn("returned something else", str(caught.exception))
+        seen = []
+
+        def honest_age(args, data, **kwargs):
+            if "-r" in args:
+                seen.append(data)
+                return b"locked"
+            return seen[0]
+
+        with mock.patch.object(seal, "age", side_effect=honest_age):
+            seal.prove_key("age1" + "q" * 30, ["-i", "x"])  # the same message back: accepted
+
+
+class UnitFolder(unittest.TestCase):
+    def test_a_unit_id_may_hold_underscores_like_the_seal_rules_allow(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "policy.toml").write_text('[repo]\nunits_dir = "units"\n')
+        (root / "units" / "case_one").mkdir(parents=True)
+        self.assertEqual(cli.unit_dir(root, "case_one").name, "case_one")
+        self.assertEqual(cli.unit_dir(root, None).name, "case_one")  # the only unit
+        with self.assertRaises(seal.SealError):
+            cli.unit_dir(root, "Case_One")
+        with self.assertRaises(seal.SealError):
+            cli.unit_dir(root, "_x")
 
 
 class Pure(unittest.TestCase):
@@ -880,7 +1493,7 @@ class Pure(unittest.TestCase):
             with self.assertRaises(seal.SealError) as caught:
                 seal.age(["-d"])
             self.assertIn("age is not installed (brew install", str(caught.exception))
-            with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "house_dir"):
+            with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir"):
                 with self.assertRaises(seal.SealError) as caught, contextlib.redirect_stdout(io.StringIO()):
                     cli.cmd_recovery_key(mock.Mock(house="x"))
                 self.assertIn("age-keygen is not installed (brew install", str(caught.exception))
@@ -907,7 +1520,7 @@ class Pure(unittest.TestCase):
     def test_units_dir_defaults_and_rejects_odd_names(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
-        self.assertEqual(seal.units_dir(root), "houses")
+        self.assertEqual(seal.units_dir(root), "units")
         (root / "policy.toml").write_text('[repo]\nunits_dir = "plots"\n')
         self.assertEqual(seal.units_dir(root), "plots")
         (root / "policy.toml").write_text('[repo]\nunits_dir = "../x"\n')
@@ -929,6 +1542,167 @@ class Pure(unittest.TestCase):
 
     def test_pack_is_deterministic(self):
         self.assertEqual(seal.pack({"b": b"2", "a": b"1"}), seal.pack({"a": b"1", "b": b"2"}))
+
+
+class Drift(unittest.TestCase):
+    """drift.compare reads .foundation-paths with the rules of .githooks/manifest, and fresh_render trusts only a known source."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root, self.fresh = self.tmp / "root", self.tmp / "fresh"
+        for d in (self.root, self.fresh):
+            (d / "tools" / "foundation").mkdir(parents=True)
+            (d / ".foundation-managed").write_text("tools/foundation/guard.py\n")
+        (self.fresh / "tools" / "foundation" / "guard.py").write_text("clean\n")
+
+    def test_a_shared_file_and_its_mapped_copy_may_not_both_exist(self):
+        (self.root / "tools" / "foundation" / "guard.py").write_text("tampered\n")
+        (self.root / "other").mkdir()
+        (self.root / "other" / "guard.py").write_text("clean\n")
+        (self.root / ".foundation-paths").write_text("tools/foundation/guard.py other/guard.py\n")
+        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "both exist" in p])
+
+    def test_the_hooks_cannot_be_mapped_and_a_missing_file_is_a_problem(self):
+        (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\n.githooks/manifest\n")
+        (self.fresh / ".githooks").mkdir()
+        (self.fresh / ".githooks" / "manifest").write_text("clean\n")
+        (self.root / "other").mkdir()
+        (self.root / "other" / "manifest").write_text("tampered\n")
+        (self.root / ".foundation-paths").write_text(".githooks/manifest other/manifest\n")
+        problems = drift.compare(self.root, self.fresh)
+        self.assertTrue([p for p in problems if ".githooks/manifest: cannot be mapped" in p])
+        self.assertTrue([p for p in problems if "tools/foundation/guard.py: missing here" in p])
+
+    def test_a_target_through_a_symlinked_folder_is_refused(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "guard.py").write_text("clean\n")
+        (self.root / "link").symlink_to(outside)
+        (self.root / ".foundation-paths").write_text("tools/foundation/guard.py link/guard.py\n")
+        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "cannot be mapped" in p])
+
+    def test_a_missing_or_extra_shared_file_is_named(self):
+        (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\ntools/foundation/new.py\n")
+        (self.root / ".foundation-managed").write_text((self.fresh / ".foundation-managed").read_text())
+        (self.root / "tools" / "foundation" / "guard.py").write_text("clean\n")
+        problems = drift.compare(self.root, self.fresh)
+        self.assertEqual(problems, ["tools/foundation/new.py: missing here"])
+        (self.root / "tools" / "foundation" / "new.py").write_text("x\n")
+        self.assertEqual(drift.compare(self.root, self.fresh), ["tools/foundation/new.py: not in the template at the pinned commit"])
+
+    def test_the_list_of_shared_files_is_compared_too(self):
+        (self.root / "tools" / "foundation" / "guard.py").write_text("clean\n")
+        self.assertEqual(drift.compare(self.root, self.fresh), [])
+        (self.root / ".foundation-managed").write_text("# nothing is shared any more\n")
+        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if ".foundation-managed: differs" in p])
+
+    def test_only_the_known_source_and_a_plain_ref_are_rendered(self):
+        for src in ("gh:someone/repo-foundation", "https://github.com/someone/repo-foundation.git", "https://github.com/someone/rf"):
+            drift.check_source(src, "v0.5.0")
+        for src in ("/tmp/evil-template", "../evil", "file:///tmp/evil", "https://evil.example/repo", "git@evil.example:a/b",
+                    "https://github.com.evil.example/a/b", "gh:a/b --trust", "https://github.com/a/b\n", "-c"):
+            with self.subTest(src=src), self.assertRaises(seal.SealError):
+                drift.check_source(src, "v0.5.0")
+        for ref in ("--exec", "-x", "a b", "", "v1;x"):
+            with self.subTest(ref=ref), self.assertRaises(seal.SealError):
+                drift.check_source("gh:a/b", ref)
+
+    def test_an_update_to_an_older_release_is_refused(self):
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1\n")
+        for older in ("v0.5.0", "v0.4.9", "v0.3.0", "0.5.0"):
+            with self.subTest(older=older), self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, older)
+        for fine in ("v0.5.1", "v0.5.2", "v0.6.0", "v1.0.0", "v0.5.1-3-gabc1234", None):
+            drift.refuse_downgrade(self.root, fine)
+
+    def template_repo(self):
+        """A local template repository with v0.4.0, v0.5.0 and a later commit on main; returns the three commit ids."""
+        repo = self.tmp / "tpl"
+        repo.mkdir()
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def git(*a):
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                                   *a], capture_output=True, text=True, check=True, env=env).stdout.strip()
+        git("init", "-q", "-b", "main")
+        ids = []
+        for n, tag in enumerate(("v0.4.0", "v0.5.0", None)):
+            (repo / "f").write_text(f"{n}\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", f"c{n}")
+            if tag:
+                git("tag", tag)
+            ids.append(git("rev-parse", "HEAD"))
+        return repo, ids
+
+    def test_a_describe_form_or_commit_target_is_compared_by_ancestry_in_the_template_repository(self):
+        repo, (old, mid, new) = self.template_repo()
+        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0-1-g{new[:7]}\n")
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
+            for older in (old, old[:12], mid, "v0.4.0", "v0.5.0"):
+                with self.subTest(older=older), self.assertRaises(seal.SealError):
+                    drift.refuse_downgrade(self.root, older)
+            for fine in (new, "main"):
+                drift.refuse_downgrade(self.root, fine)
+            for unknown in ("no-such-ref", "0" * 40):
+                with self.subTest(unknown=unknown), self.assertRaises(seal.SealError):
+                    drift.refuse_downgrade(self.root, unknown)
+        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: {mid}\n")  # a commit id as the pin
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
+            with self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, old)
+            drift.refuse_downgrade(self.root, new)
+
+    def test_a_describe_form_that_is_older_is_refused_without_the_repository(self):
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1-4-gabc1234\n")
+        for older in ("v0.5.1-3-gdef5678", "v0.5.0", "v0.5.1"):
+            with self.subTest(older=older), self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, older)
+        drift.refuse_downgrade(self.root, "v0.5.1-4-gabc1234")
+        drift.refuse_downgrade(self.root, "v0.5.1-9-gdef5678")
+
+    def test_origin_main_without_an_answers_file_is_skipped_in_ci_and_an_unreachable_template_is_refused_clearly(self):
+        def git(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        git("init", "-q", "-b", "main")
+        (self.root / "README").write_text("x\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")  # an adoption pull request: main has no answers file yet
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0-1-gabc1234\n")
+        with mock.patch.object(drift.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), self.assertRaises(seal.SealError):
+            drift.refuse_downgrade(self.root, "main")
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": "/nonexistent/tpl"}):
+            (self.root / ".copier-answers.yml").write_text("_src_path: /nonexistent/tpl\n_commit: v0.5.0\n")
+            with self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, "main")
+
+    def test_a_missing_origin_main_fails_in_ci_and_passes_elsewhere(self):
+        subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)
+        for ci, fails in (("true", True), ("", False)):
+            with self.subTest(ci=ci), mock.patch.dict(os.environ, {"CI": ci}):
+                if fails:
+                    with self.assertRaises(seal.SealError):
+                        drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+                else:
+                    drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+
+    def test_a_source_changed_against_the_merged_branch_is_refused(self):
+        def git(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        git("init", "-q", "-b", "main")
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+        with self.assertRaises(seal.SealError):
+            drift.check_source_unchanged(self.root, "gh:attacker/repo-foundation")
 
 
 if __name__ == "__main__":
