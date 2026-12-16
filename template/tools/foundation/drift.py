@@ -14,6 +14,7 @@ from pathlib import Path
 from .seal import SealError
 
 
+QUOTED = re.compile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^']|'')*'")  # one complete YAML double- or single-quoted scalar
 STRICT_KEYS = ("_src_path", "_commit")  # the keys the check relies on: their values must read the same everywhere
 
 
@@ -30,6 +31,8 @@ def parse_answers(text, where="the answers file"):
         if line.startswith((" ", "- ")):
             if not open_body:
                 raise SealError(f"drift: {where} has a line that does not belong to any key ({line[:40]!r}); refusing")
+            if "'" in line or '"' in line:  # a quote here could open a scalar that swallows the keys after it
+                raise SealError(f"drift: {where} has a quote in a list or mapping body ({line[:40]!r}); refusing")
             continue
         match = re.fullmatch(r"([A-Za-z_]\w*):(?:[ ]+(.*?))?[ ]*", line)
         if not match:
@@ -38,7 +41,7 @@ def parse_answers(text, where="the answers file"):
         if key in found:
             raise SealError(f"drift: {where} repeats the key {key}; refusing")
         if value[:1] in ("'", '"'):
-            if len(value) < 2 or value[-1] != value[0]:
+            if not QUOTED.fullmatch(value):
                 raise SealError(f"drift: {where} has a quoted value for {key} that does not end on its line; refusing")
             if key in STRICT_KEYS and ("'" in value[1:-1] or '"' in value[1:-1] or "\\" in value):
                 raise SealError(f"drift: {where} has a quoted value for {key} that is not plain; refusing")
