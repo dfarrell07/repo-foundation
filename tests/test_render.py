@@ -486,6 +486,62 @@ class Render(unittest.TestCase):
             self.assertNotEqual(ranged.returncode, 0, repr(base))
             self.assertIn("message", ranged.stderr)
 
+    def scan_push(self, dest, *lines):
+        """Run the pre-push scan on `lines` of `<local ref> <local sha> <remote ref> <remote sha>`."""
+        return subprocess.run([sys.executable, "-I", "-P", "tools/foundation/launch.py", "tools.foundation", "scan-push", "origin"],
+                              cwd=dest, input="".join(f"{ln}\n" for ln in lines), capture_output=True, text=True, timeout=120)
+
+    def test_scan_push_skips_a_deletion_and_scans_a_new_branch_and_a_force_push_that_was_never_fetched(self):
+        dest = self.hook_project()
+        self.remote_for(dest)
+        self.hermetic(["git", "push", "-q", "origin", "HEAD:refs/heads/main"], dest)
+        token = "ghp_" + "a1B2c3D4" * 5
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: rotate {token}"], dest)
+        bad = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        zero, unknown = "0" * 40, "1" * 40
+        self.assertEqual(self.scan_push(dest, f"(delete) {zero} refs/heads/old {bad}").returncode, 0)
+        new_branch = self.scan_push(dest, f"refs/heads/n {bad} refs/heads/n {zero}")
+        self.assertNotEqual(new_branch.returncode, 0)
+        self.assertIn("message", new_branch.stderr)
+        forced = self.scan_push(dest, f"refs/heads/main {bad} refs/heads/main {unknown}")  # the remote's old tip was never fetched
+        self.assertNotEqual(forced.returncode, 0)
+        self.assertIn("message", forced.stderr)
+        self.assertNotIn("cannot scan", forced.stderr)
+        self.assertNotIn(token, forced.stderr)
+        self.hermetic(["git", "reset", "-q", "--hard", "HEAD~1"], dest)
+        head = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        clean = self.scan_push(dest, f"refs/heads/main {head} refs/heads/main {unknown}")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+
+    def test_range_scan_reads_the_commits_of_a_merged_branch_and_the_merge_message(self):
+        dest = self.hook_project()
+        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        token = "ghp_" + "a1B2c3D4" * 5
+        self.hermetic(["git", "checkout", "-q", "-b", "topic"], dest)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: rotate {token}"], dest)
+        self.hermetic(["git", "checkout", "-q", "-"], dest)
+        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: work on main"], dest)
+        self.hermetic(["git", "merge", "-q", "--no-ff", "--no-verify", "-m", "Docs: merge the topic", "topic"], dest)
+        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(ranged.returncode, 0)
+        self.assertEqual(ranged.stderr.count("message"), 1, ranged.stderr)  # the topic commit, once; the merge itself is clean
+        self.hermetic(["git", "commit", "-q", "--amend", "--allow-empty", "--no-verify", "-m", f"Docs: merge {token}"], dest)
+        again = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertEqual(again.stderr.count("message"), 2, again.stderr)
+
+    def test_scan_words_of_the_main_checkout_apply_in_a_linked_worktree(self):
+        dest = self.hook_project()
+        (dest / ".git" / "info").mkdir(exist_ok=True)
+        (dest / ".git" / "info" / "scan-words").write_text("# local words\nzebrafoo\n")
+        self.assertNotEqual(self.commit(dest, "Docs: the zebrafoo wiring").returncode, 0)  # the main checkout
+        work = self.tmp / "linked"
+        self.hermetic(["git", "worktree", "add", "-q", "-b", "side", str(work)], dest)
+        self.assertTrue((work / ".git").is_file())
+        done = self.commit(work, "Docs: the zebrafoo wiring")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("line 1", done.stderr)
+        self.assertEqual(self.commit(work, "Docs: a clean message").returncode, 0)
+
     def test_ci_runs_the_range_scan_on_full_history(self):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()

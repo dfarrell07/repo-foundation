@@ -53,7 +53,10 @@ def check_all(root):
 
 def scan_words(root=ROOT):
     words = list(policy.load(Path(root) / "policy.toml").get("scan", {}).get("words", []))
-    local = Path(root) / ".git" / "info" / "scan-words"  # untracked: words that must not be published in policy.toml
+    # untracked: words that must not be published in policy.toml. In a linked worktree `.git` is a file; the info folder is shared.
+    done = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False)
+    common = Path(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip() else Path(".git")
+    local = (Path(root) / common if not common.is_absolute() else common) / "info" / "scan-words"
     if local.is_file():
         words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
     return words

@@ -30,11 +30,14 @@ def git(root, *args):
 
 def commits(root, base, head, exclude_remote=None):
     """The commits `head` adds over `base`, oldest first. A base that is empty or all zeros (a new branch) means everything
-    `head` reaches that no remote-tracking branch of `exclude_remote` already has. Without `exclude_remote` (CI) that would fail
+    `head` reaches that no remote-tracking branch of `exclude_remote` already has. The same for a base commit this clone does
+    not have (a force push over a tip that was never fetched): more is scanned, never less. Without `exclude_remote` (CI) that would fail
     open, since a full checkout has the head on a remote-tracking ref: the whole history of `head` is scanned."""
-    if base and not ZERO.fullmatch(base):
+    known = bool(base) and not ZERO.fullmatch(base) and subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True, check=False).returncode == 0
+    if known:
         spec = [f"{base}..{head}"]
-    else:
+    else:  # a new branch, or the remote's old tip is not here (a force push over a commit never fetched): scan what no remote has
         spec = [head, "--not", f"--remotes={exclude_remote}"] if exclude_remote else [head]
     return git(root, "rev-list", "--reverse", *spec).split()
 
