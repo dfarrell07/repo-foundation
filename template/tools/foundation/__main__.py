@@ -281,7 +281,7 @@ def main(argv=None):
         if args.cmd == "backup":
             print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
         elif args.cmd == "verify-backup":
-            print(f"verified {seal.verify_backup(args.dest)} files")
+            print(f"verified {seal.verify_backup(args.dest, ROOT)} files")
         elif args.cmd in ("seal", "unlock", "lock"):
             d = unit_dir(ROOT, args.unit)
             if args.cmd == "seal":

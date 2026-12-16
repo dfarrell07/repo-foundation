@@ -280,6 +280,56 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             seal.backup(self.tmp, self.tmp / "inside")
 
+    def test_backup_and_verify_accept_a_unit_folder_with_an_underscore(self):
+        (self.tmp / "policy.toml").write_text('[repo]\nunits_dir = "my_units"\n')
+        house = self.tmp / "my_units" / "first_floor"
+        (house / "sealed").mkdir(parents=True)
+        for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
+            seal.add_recipient(house, ["human"], who, kind, self.keys[who][1])
+        (house / "unlocked" / "human").mkdir(parents=True)
+        (house / "unlocked" / "human" / "n.yml").write_text("a: 1\n")
+        seal.approve(house, "human", OWNERS)
+        seal.seal(house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-us-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        self.assertEqual(seal.backup(self.tmp, dest), 3)
+        self.assertEqual(seal.verify_backup(dest, self.tmp), 3)
+
+    def test_verify_backup_with_the_checkout_finds_a_missing_bundle(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-miss-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        seal.backup(self.tmp, dest)
+        gone = f"{UNITS}/x/sealed/human.age"
+        (dest / gone).unlink()
+        sums = (dest / "SHA256SUMS").read_text().splitlines()
+        (dest / "SHA256SUMS").write_text("\n".join(ln for ln in sums if not ln.endswith(gone)) + "\n")  # a consistent but incomplete list
+        self.assertEqual(seal.verify_backup(dest), 2)  # without a checkout the list is all there is to check
+        with self.assertRaises(seal.SealError) as caught:
+            seal.verify_backup(dest, self.tmp)
+        self.assertIn("missing from the backup", str(caught.exception))
+        self.assertIn(gone, str(caught.exception))
+
+    def test_a_backup_restores_into_an_empty_folder_with_only_age_and_the_paper_key(self):
+        """No repository, no Python tooling of ours: `age -d -i recovery.key human.age | tar -x` (docs/keys-runbook.md)."""
+        self.make("the codes")
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-e2e-" + self.tmp.name)
+        empty = self.tmp.parent / ("restore-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        seal.backup(self.tmp, dest)
+        shutil.copytree(dest, empty)
+        self.assertEqual(seal.verify_backup(empty, self.tmp), 3)
+        cipher = empty / UNITS / "x" / "sealed" / "human.age"
+        out = empty / "plain"
+        out.mkdir()
+        opened = subprocess.run(["age", "-d", "-i", str(self.keys["offline"][0]), str(cipher)], capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", str(out)], input=opened.stdout, check=True)
+        restored = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+        self.assertEqual(restored, {"codes.yml": b"the codes"})
+
     def test_agent_identity_opens_agent_bundle_only(self):
         pub = keygen(self.tmp / "agent.txt")
         seal.add_recipient(self.house, ["agent"], "agent", "agent", pub)

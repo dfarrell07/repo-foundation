@@ -749,11 +749,12 @@ def backup(root, dest):
     if not sums:
         raise SealError("nothing to back up: no sealed files yet")
     (dest / "SHA256SUMS").write_text("\n".join(sums) + "\n")
-    return verify_backup(dest)
+    return verify_backup(dest, root)
 
 
-def verify_backup(dest):
-    """Check every file of a backup against its SHA256SUMS; returns the number of files."""
+def verify_backup(dest, root=None):
+    """Check every file of a backup against its SHA256SUMS; returns the number of files. With `root` (the checkout the backup was
+    made from), every bundle file the checkout holds must be in the backup too: a backup that lost a bundle must not pass."""
     dest = Path(dest).resolve()
     try:
         lines = [ln for ln in (dest / "SHA256SUMS").read_text().splitlines() if ln]
@@ -761,12 +762,20 @@ def verify_backup(dest):
         raise SealError(f"no SHA256SUMS in {dest}") from e
     if not lines:
         raise SealError("the backup lists no files")
+    listed = set()
     for ln in lines:
-        m = re.fullmatch(r"([0-9a-f]{64})  ([a-z][a-z0-9-]*/[a-z][a-z0-9-]*/sealed/[A-Za-z0-9._-]+)", ln)
+        m = re.fullmatch(r"([0-9a-f]{64})  ([a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*/sealed/[A-Za-z0-9._-]+)", ln)
         if not m or not m.group(2).endswith(BACKUP_SUFFIXES):
             raise SealError(f"malformed or unexpected line in SHA256SUMS: {ln[:80]!r}")
         if file_sha(dest / m.group(2)) != m.group(1):
             raise SealError(f"backup file differs or is missing: {m.group(2)}")
+        listed.add(m.group(2))
+    if root is not None:
+        root = Path(root).resolve()
+        found = (root / units_dir(root)).glob("*/sealed/*")
+        expected = {src.relative_to(root).as_posix() for src in found if src.suffix in BACKUP_SUFFIXES}
+        if expected - listed:
+            raise SealError("missing from the backup: " + ", ".join(sorted(expected - listed)))
     return len(lines)
 
 
