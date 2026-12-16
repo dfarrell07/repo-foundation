@@ -16,6 +16,7 @@ from tools.foundation import guard  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parents[1]
 GUARD = PROJECT / "tools" / "foundation" / "guard.py"
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # the developer's git config never leaks in
 KEY_FIELD = {"Read": "file_path", "MultiEdit": "file_path", "Write": "file_path", "Edit": "file_path", "NotebookEdit": "notebook_path"}
 
 
@@ -178,7 +179,7 @@ class Files(GuardCase):
     def test_a_second_git_worktree_is_protected(self):
         def git(*args, cwd):
             subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
-                           cwd=cwd, check=True, capture_output=True)
+                           cwd=cwd, check=True, capture_output=True, env=GIT_ENV)
 
         git("init", "-q", "-b", "main", cwd=self.root)
         git("add", "notes", cwd=self.root)
@@ -204,7 +205,7 @@ class Files(GuardCase):
     def test_a_nested_worktree_edits_its_own_docs_but_not_its_guard(self):
         def git(*args, cwd):
             subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
-                           cwd=cwd, check=True, capture_output=True)
+                           cwd=cwd, check=True, capture_output=True, env=GIT_ENV)
 
         git("init", "-q", "-b", "main", cwd=self.root)
         git("add", "notes", cwd=self.root)
@@ -314,7 +315,7 @@ class Search(GuardCase):
         """A second git worktree of the project (with private/ and a unit's unlocked/), a plain clone and a clean folder."""
         def git(*args, cwd):
             subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
-                           cwd=cwd, check=True, capture_output=True)
+                           cwd=cwd, check=True, capture_output=True, env=GIT_ENV)
 
         git("init", "-q", "-b", "main", cwd=self.root)
         git("add", "notes", cwd=self.root)

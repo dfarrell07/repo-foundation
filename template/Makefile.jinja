@@ -1,6 +1,6 @@
 PY ?= .venv/bin/python
 
-.PHONY: help install {% if with_engine %}check test {% else %}lint {% endif %}gate drift
+.PHONY: help install {% if with_engine %}check test{% else %}lint gate drift{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -25,11 +25,11 @@ test: ## unit tests
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
 	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
 
-{% endif %}drift: ## shared files still match foundation.manifest
+{% endif %}{% if not with_engine %}drift: ## shared files still match foundation.manifest
 	sh .githooks/manifest check
 
-gate: drift{% if with_engine %} check test{% else %} lint{% endif %} ## everything a commit must pass{% if with_engine %} (foundation.mk adds lint){% endif %}
-
+gate: drift lint ## everything a commit must pass
+{% endif %}
 {% if with_engine %}{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
 UNIT ?= $({{ unit_word | upper }})
 {% endif %}include foundation.mk{% endif %}

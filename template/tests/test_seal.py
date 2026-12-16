@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
 OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # the developer's git config never leaks in
 
 
 def keygen(path):
@@ -30,8 +31,13 @@ def keygen(path):
     return re.search(r"(age1[a-z0-9]+)", out.stderr + out.stdout).group(1)
 
 
-@unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age not installed")
 class Bundles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A missing age fails the gate: the sealed-bundle tests are the ones that protect the data, so they never skip quietly.
+        if not (shutil.which("age") and shutil.which("age-keygen")):
+            raise AssertionError("age is required to run the sealed-bundle tests: install age (brew install age, apt install age)")
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -295,7 +301,7 @@ class Bundles(unittest.TestCase):
 
     def git(self, *args, check=True):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                               "-C", str(self.tmp), *args], capture_output=True, text=True, check=check)
+                               "-C", str(self.tmp), *args], capture_output=True, text=True, check=check, env=GIT_ENV)
 
     def conflict(self):
         """A real merge conflict on human.age in a real git repository holding the house."""
@@ -829,7 +835,7 @@ class Bundles(unittest.TestCase):
         git("commit", "-q", "-m", "init")
         origin = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, origin)
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, env=GIT_ENV)
         git("remote", "add", "origin", str(origin))
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")

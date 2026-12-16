@@ -200,7 +200,7 @@ class Render(unittest.TestCase):
             self.assertTrue(os.access(dest / ".githooks" / hook, os.X_OK), f"{hook} is not executable")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("name: All Checks Pass", ci)
-        self.assertIn("needs: [gate, lint-extra]", ci)
+        self.assertIn("needs: [gate, lint-extra, drift-rerender]", ci)
         self.assertIn("if: always()", ci)
         self.assertIn("cancel-in-progress: true", ci)
         self.assertIn("make lint-extra", ci)
@@ -225,7 +225,7 @@ class Render(unittest.TestCase):
         checks = (dest / "docs" / "security.md").read_text().split("## Checks")[1]
         for needle in ("make lint", "make lint-extra", "commit-msg", "gitleaks", "actionlint", "zizmor", "pip-audit", "All Checks Pass"):
             self.assertIn(needle, checks)
-        self.assertIn("gate: lint", (dest / "foundation.mk").read_text())  # the project Makefile's own gate line is left alone
+        self.assertIn("gate: drift check test lint", (dest / "foundation.mk").read_text())  # the project Makefile carries no gate recipe
         self.assertNotIn("ruff", (dest / "Makefile").read_text())
         for pinned in ("requirements-lint.txt", "requirements-audit.txt"):
             text = (dest / pinned).read_text()
@@ -590,6 +590,65 @@ class Render(unittest.TestCase):
         self.assertIn("Sealed facts said in chat go nowhere", agents)
         self.assertIn("which make target the owner runs", agents)
 
+    def test_the_gate_fails_when_age_is_missing_instead_of_skipping_the_seal_tests(self):
+        dest = self.copy("demo", project_name="demo")
+        empty = self.tmp / "nopath"
+        empty.mkdir()
+        env = {k: v for k, v in os.environ.items() if k != "PATH"}
+        done = subprocess.run([sys.executable, "-m", "unittest", "tests.test_seal"], cwd=dest, capture_output=True, text=True,
+                              env={**env, "PATH": str(empty)}, check=False)
+        self.assertNotEqual(done.returncode, 0, done.stderr[-400:])
+        self.assertIn("age is required", done.stderr)
+        self.assertNotIn("skipped", done.stderr)
+
+    def test_guard_and_seal_tests_ignore_the_developers_git_config(self):
+        dest = self.copy("demo", project_name="demo")
+        hooks = self.tmp / "badhooks"
+        hooks.mkdir()
+        (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+        (hooks / "pre-commit").chmod(0o755)
+        gitconfig = self.tmp / "gitconfig"
+        gitconfig.write_text(f"[core]\n\thooksPath = {hooks}\n[init]\n\tdefaultBranch = nonsense\n")
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(gitconfig)}
+        for module in ("tests.test_guard", "tests.test_seal"):
+            done = subprocess.run([sys.executable, "-m", "unittest", module], cwd=dest, capture_output=True, text=True, env=env,
+                                  check=False)
+            self.assertEqual(done.returncode, 0, f"{module}: {done.stderr[-600:]}")
+
+    def test_the_hook_finds_the_main_checkouts_venv_from_a_worktree_without_one(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / ".venv" / "bin").mkdir(parents=True)
+        (dest / ".venv" / "bin" / "python3").symlink_to(sys.executable)
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "init"], dest)
+        wt = self.tmp / "wt"
+        sh(["git", "worktree", "add", "-q", str(wt)], dest)
+        self.assertFalse((wt / ".venv").exists())
+        (wt / "notes.md").write_text("a plain note\n")
+        sh(["git", "add", "notes.md"], wt)
+        done = sh(["sh", ".githooks/pre-commit"], wt, check=False)
+        self.assertNotIn("no .venv", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_gate_recipes_live_in_the_managed_foundation_makefile(self):
+        dest = self.copy("demo", project_name="demo")
+        project = (dest / "Makefile").read_text()
+        shared = (dest / "foundation.mk").read_text()
+        self.assertNotRegex(project, r"(?m)^drift:")
+        self.assertNotRegex(project, r"(?m)^gate:")
+        self.assertRegex(shared, r"(?m)^drift:.*\n\tsh \.githooks/manifest check")
+        self.assertRegex(shared, r"(?m)^gate: drift check test lint")
+        plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
+        for step in ("manifest check", "ruff check", "unittest discover"):
+            self.assertIn(step, plan)
+        lite = self.copy("litedemo", project_name="litedemo", with_engine="false")
+        self.assertRegex((lite / "Makefile").read_text(), r"(?m)^gate: drift lint")
+
+    def test_the_cli_entry_points_have_tests_in_every_project(self):
+        dest = self.copy("demo", project_name="demo")
+        self.assertIn("tests/test_cli.py", (dest / ".foundation-managed").read_text())
+        sh([sys.executable, "-m", "unittest", "tests.test_cli"], dest)
+
     def test_ci_runs_the_rerender_job_and_the_aggregate_needs_it(self):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
@@ -625,7 +684,7 @@ class Render(unittest.TestCase):
         moved = dest / "tools" / "check" / "runs.py"
         (dest / "tools" / "foundation" / "runs.py").rename(moved)
         (dest / ".foundation-paths").write_text("# vendored elsewhere\ntools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update"], dest)
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
         self.assertIn("tools/foundation/runs.py", (dest / "foundation.manifest").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         moved.write_text(moved.read_text() + "# edited\n")
@@ -634,7 +693,7 @@ class Render(unittest.TestCase):
     def test_a_path_map_to_a_missing_file_fails(self):
         dest = self.copy("demo", project_name="demo")
         (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/nowhere/runs.py\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "update"], dest, check=False).returncode, 0)
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "update", "--force"], dest, check=False).returncode, 0)
 
     def map_fails(self, name, mapping, setup=None):
         dest = self.copy(name, project_name="demo")
@@ -687,7 +746,7 @@ class Render(unittest.TestCase):
         (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
         (dest / ".foundation-paths").write_text(
             "  # indented comment\n\t# tab comment\n   \ntools/foundation/runs.py tools/check/runs.py  # why\n")
-        sh(["sh", ".githooks/manifest", "update"], dest)
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
     def test_path_map_with_cr_characters_says_so(self):
@@ -732,7 +791,7 @@ class Render(unittest.TestCase):
         (dest / "tools" / "check").mkdir(parents=True)
         (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
         (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update"], dest)
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
         self.assertIn(".foundation-paths", (dest / "foundation.manifest").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         (dest / ".foundation-paths").write_text("# edited\ntools/foundation/runs.py tools/check/runs.py\n")

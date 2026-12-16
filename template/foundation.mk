@@ -1,9 +1,14 @@
-.PHONY: lint lint-extra install-git scan-range drift-rerender seal unlock lock backup approve add-yubikey remove-owner recovery-key agent-key verify-backup
+.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender seal unlock lock backup approve add-yubikey remove-owner recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
-# not change. `gate: lint` only adds a prerequisite: the project's own `gate:` recipe line still runs. In lint-extra a missing tool
-# is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool install must not turn the job green).
-gate: lint
+# not change. In lint-extra a missing tool is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool
+# install must not turn the job green).
+# The gate recipes live here, in the shared file, so a project that updated from an older template gets them too (its own Makefile
+# may still say `drift:` and `gate: drift check test`; the same recipe twice is harmless, and the prerequisites add up).
+gate: drift check test lint ## everything a commit must pass
+
+drift: ## shared files still match foundation.manifest
+	sh .githooks/manifest check
 
 lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of gate)
 	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
