@@ -97,8 +97,8 @@ folder name in `Edit(~/.config/{{ project_name }}/**)`.
 
 ## An owner leaves
 
-1. `make remove-owner {{ unit_word | upper }}=<unit id> NAME=<owner>` (type the name to confirm): it drops that owner's primary and spare keys from the
-   bundles (the offline recovery key stays) and the name from `policy.toml` `[keys] owners`.
+1. `make remove-owner NAME=<owner>` (type the name to confirm): it drops that owner's primary and spare keys from the
+   bundles of every {{ unit_word }} (the offline recovery key stays) and the name from `policy.toml` `[keys] owners`.
 2. Commit the change, get it merged to `main` (`unlock` and `seal` refuse engine files, `policy.toml` among them, that differ from
    `main`), then `make approve {{ unit_word | upper }}=<unit id>`, `make unlock`, `make seal` and `make lock` for each bundle, so new ciphertext cannot
    be opened with the old keys.

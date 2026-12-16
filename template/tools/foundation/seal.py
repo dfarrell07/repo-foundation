@@ -136,6 +136,8 @@ def check_recipients(name, entries, owners):
         problems += ["human: an agent key must not read it" for kind in kinds if kind == "agent"]
     elif name == "agent":
         problems += ["agent: the recovery key must not read it" for kind in kinds if kind == "recovery"]
+        named = {o for o, kind, _ in entries if kind not in ("agent", "recovery")}
+        problems += [f"agent: unknown owner {o}" for o in sorted(named - set(owners))]
         if "agent" not in kinds:
             problems.append("agent: no agent key")
     return problems
@@ -795,6 +797,8 @@ def new_yubikey(name, serial=None):
     found = RECIPIENT.findall(done.stdout)
     if len(found) != 1:
         raise SealError("could not find the new recipient in the plugin's output")
+    if not found[0].startswith("age1yubikey1"):
+        raise SealError("the plugin printed a recipient that is not an age1yubikey1... key; nothing was added")
     return found[0]
 
 
@@ -835,24 +839,24 @@ def remove_recipients(unit, names, owner=None, key=None):
             _, rec, _, _ = paths(unit, name)
             if not rec.exists():
                 continue
-            kept, label = [], None
+            kept, notes = [], []  # notes: the comment lines above the next key; the last one is its label
             for line in rec.read_text().splitlines():
                 text = line.strip()
                 if text.startswith("#"):
-                    label = (text[1:].split(), line)
+                    notes.append(line)
                     continue
-                if text and label and len(label[0]) == 2:
-                    who, kind = label[0][0].lower(), label[0][1]
+                label = notes[-1].strip()[1:].split() if notes else []
+                if text and len(label) == 2:
+                    who, kind = label[0].lower(), label[1]
                     if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
                         removed.append((name, who, kind, text))
-                        label = None
+                        kept += notes[:-1]  # the key's own label goes with it; a free comment above stays
+                        notes = []
                         continue
-                if label:
-                    kept.append(label[1])
-                    label = None
+                kept += notes
+                notes = []
                 kept.append(line)
-            if label:
-                kept.append(label[1])
+            kept += notes
             staged.append((_stage(rec, ("\n".join(kept) + "\n").encode()), rec))
         while staged:
             tmp, rec = staged.pop(0)
@@ -963,8 +967,21 @@ def verify_paper(armored, secret):
         raise SealError("the paper copy does not decrypt back to the recovery key (wrong passphrase?); nothing added")
 
 
-def rewrite_owners(root, drop):
-    """Take `drop` out of policy.toml [keys] owners (the one `owners = [...]` line under [keys])."""
+def remove_owner(root, owner):
+    """An owner leaves: drop their keys (the recovery key excepted) from every bundle of every unit, then from policy.toml
+    [keys] owners. policy.toml is checked first, so an `owners` line that cannot be edited stops this before any file changes.
+    Returns [(unit, bundle, who, kind, key)]."""
+    rewrite_owners(root, owner, write=False)
+    out = []
+    for unit in sorted(p for p in (Path(root) / units_dir(root)).glob("*/") if p.is_dir()):
+        out += [(unit.name, *r) for r in remove_recipients(unit, BUNDLES, owner=owner)]
+    rewrite_owners(root, owner)
+    return out
+
+
+def rewrite_owners(root, drop, write=True):
+    """Take `drop` out of policy.toml [keys] owners (the one `owners = [...]` line under [keys]). write=False only checks that
+    the line can be edited."""
     path = Path(root) / "policy.toml"
     text = path.read_text()
     section = re.search(r"^\[keys\]\s*$", text, re.M)
@@ -974,6 +991,8 @@ def rewrite_owners(root, drop):
         raise SealError("policy.toml has no single-line `owners = [...]` under [keys]; edit it by hand")
     names = [n for n in re.findall(r'"([a-z]+)"', found.group(1)) if n != drop]
     new = "owners = [" + ", ".join(f'"{n}"' for n in names) + "]"
+    if not write:
+        return
     atomic_write(path, (text[:found.start()] + new + text[found.end():]).encode(), 0o644)
 
 

@@ -154,21 +154,20 @@ def cmd_remove_owner(args):
     """An owner leaves: take their keys out of every bundle and out of policy.toml owners. The data they could read stays
     readable to them in old clones and history, so the next step lists what to rotate."""
     need_person()
-    d = unit_dir(ROOT, args.unit)
     current = owners()
     if args.name not in current:
         raise seal.SealError(f"{args.name} is not an owner; policy.toml [keys] owners lists {', '.join(current) or 'nobody'}")
     if len(current) < 2:
         raise seal.SealError("the last owner cannot be removed")
-    if input(f"Remove every key of {args.name} from the bundles of {args.unit}? Type the name: ").strip() != args.name:
+    if input(f"Remove every key of {args.name} from the bundles of every {seal.UNIT_WORD}? Type the name: ").strip() != args.name:
         raise seal.SealError("not confirmed; nothing removed")
-    removed = seal.remove_recipients(d, seal.BUNDLES, owner=args.name)
-    for bundle, who, kind, key in removed:
-        print(f"REMOVED {bundle}: {who} {kind} {key}  fingerprint {seal.fingerprint(key)}")
-    seal.rewrite_owners(ROOT, args.name)
-    print(f"{args.name} is out of policy.toml owners. Next: commit that change and have it merged to main, make approve, make unlock,")
-    print("make seal (re-wraps the data to the remaining keys), make lock. Anything they could read before is still readable to them")
-    print("in old clones and backups: rotate what the data holds (see docs/keys-runbook.md, section 'An owner leaves').")
+    for unit, bundle, who, kind, key in seal.remove_owner(ROOT, args.name):
+        print(f"REMOVED {unit}/{bundle}: {who} {kind} {key}  fingerprint {seal.fingerprint(key)}")
+    print(f"{args.name} is out of policy.toml owners. Next: commit that change and have it merged to main, then, for each")
+    print(f"{seal.UNIT_WORD}:")
+    print("make approve, make unlock, make seal (re-wraps the data to the remaining keys), make lock. Anything they could read")
+    print("before is still readable to them in old clones and backups:")
+    print("rotate what the data holds (see docs/keys-runbook.md, section 'An owner leaves').")
 
 
 def cmd_remove_key(args):

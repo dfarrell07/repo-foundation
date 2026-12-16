@@ -963,6 +963,135 @@ class Bundles(unittest.TestCase):
             seal.unlock(self.house, "human", self.keys["beta"][0], ["alpha"])
         self.assertEqual(seal.check_bundle(self.house, "human", ["alpha"]), [])
 
+    # --- review of the first engine commits: owners, comments, proofs, the CLI order of key steps ---
+
+    def second_house(self):
+        other = self.tmp / UNITS / "y"
+        (other / "sealed").mkdir(parents=True)
+        for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
+            seal.add_recipient(other, ["human"], who, kind, self.keys[who][1])
+        return other
+
+    def policy_with_owners(self, line='owners = ["alpha", "beta"]'):
+        (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\n{line}\n')
+
+    def test_remove_owner_covers_every_unit_and_the_policy(self):
+        other = self.second_house()
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(other, ["agent"], "agent", "agent", agent_key)
+        seal.add_recipient(other, ["agent"], "beta", "spare", self.keys["beta"][1])  # an owner's key in an agent bundle
+        self.policy_with_owners()
+        removed = seal.remove_owner(self.tmp, "beta")
+        self.assertEqual(sorted((u, b) for u, b, _, _, _ in removed), [("x", "human"), ("y", "agent"), ("y", "human")])
+        for house in (self.house, other):
+            for rec in (house / "sealed").glob("*.recipients"):
+                self.assertNotIn(self.keys["beta"][1], rec.read_text())
+                self.assertIn(self.keys["alpha"][1] if "human" in rec.name else agent_key, rec.read_text())
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
+
+    def test_remove_owner_changes_nothing_when_the_owners_line_cannot_be_edited(self):
+        other = self.second_house()
+        self.policy_with_owners('owners = [\n  "alpha",\n  "beta",\n]')
+        before = {p: p.read_bytes() for p in self.tmp.glob(f"{UNITS}/*/sealed/*.recipients")}
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_owner(self.tmp, "beta")
+        self.assertIn("owners", str(caught.exception))
+        self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
+
+    def test_an_agent_bundle_naming_an_unknown_owner_is_a_problem(self):
+        entries = [("gamma", "primary", keygen(self.tmp / "g.txt")), ("agent", "agent", keygen(self.tmp / "a.txt"))]
+        self.assertIn("agent: unknown owner gamma", seal.check_recipients("agent", entries, OWNERS))
+        self.assertEqual(seal.check_recipients("agent", entries[1:], OWNERS), [])
+        self.assertEqual(seal.check_recipients("agent", entries[1:] + [("beta", "spare", keygen(self.tmp / "b.txt"))], OWNERS), [])
+
+    def test_removing_a_key_keeps_the_free_comment_lines_around_the_others(self):
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(f"# a note for the owners\n# alpha primary\n{self.keys['alpha'][1]}\n# another note\n# beta primary\n"
+                       f"{self.keys['beta'][1]}\n# offline recovery\n{self.keys['offline'][1]}\n")
+        seal.remove_recipients(self.house, ["human"], owner="beta")
+        text = rec.read_text()
+        self.assertIn("# a note for the owners", text)
+        self.assertIn("# another note", text)
+        self.assertNotIn("# beta primary", text)
+
+    def test_removing_an_owner_keeps_a_recovery_key_that_carries_that_owners_name(self):
+        recovery = keygen(self.tmp / "beta-paper.txt")
+        seal.add_recipient(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
+        removed = seal.remove_recipients(self.house, ["human"], owner="beta")
+        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        self.assertIn(recovery, self.recipients_text())
+
+    def test_the_proof_of_a_new_key_fails_when_the_decrypted_challenge_differs(self):
+        replies = iter([b"locked", b"not the challenge"])
+        with mock.patch.object(seal, "age", side_effect=lambda *a, **k: next(replies)):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.prove_key(self.keys["alpha"][1], ["-i", "x"])
+        self.assertIn("something else", str(caught.exception))
+
+    def test_a_new_yubikey_recipient_must_be_a_yubikey_one(self):
+        plain = keygen(self.tmp / "plain.txt")
+        done = mock.Mock(returncode=0, stdout=f"Recipient: {plain}\n")
+        with mock.patch.object(seal, "run_tool", return_value=done):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.new_yubikey("alpha-primary")
+        self.assertIn("age1yubikey1", str(caught.exception))
+        done = mock.Mock(returncode=0, stdout="Recipient: age1yubikey1q" + "q" * 40 + "\n")
+        with mock.patch.object(seal, "run_tool", return_value=done):
+            self.assertTrue(seal.new_yubikey("alpha-primary").startswith("age1yubikey1"))
+
+    def run_cli_step(self, func, args, answers):
+        """Call a key command of the CLI as a person at a terminal: its input() gets `answers`; returns what was asked."""
+        asked = []
+
+        def fake_input(prompt=""):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        with mock.patch.object(cli, "ROOT", self.tmp), mock.patch.object(cli, "need_person"), \
+                mock.patch.object(cli, "owners", return_value=OWNERS), \
+                mock.patch("builtins.input", fake_input), contextlib.redirect_stdout(io.StringIO()):
+            func(args)
+        return asked
+
+    def test_add_yubikey_proves_the_key_before_it_asks_and_writes_after_the_confirmation(self):
+        self.policy_with_owners()
+        key = "age1yubikey1q" + "q" * 40
+        args = mock.Mock(unit="x", kind="spare", owner="alpha", serial=None)
+        events = []
+        rec = self.house / "sealed" / "human.recipients"
+        with mock.patch.object(seal, "new_yubikey", return_value=key), \
+                mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append("proof")):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [key[-8:]])
+        self.assertEqual(events, ["proof"])
+        self.assertIn(key, rec.read_text())
+        before = rec.read_text()
+        with mock.patch.object(seal, "new_yubikey", return_value="age1yubikey1q" + "r" * 40), \
+                mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")):
+            with self.assertRaises(seal.SealError):
+                self.run_cli_step(cli.cmd_add_yubikey, args, [])  # input is never reached: the answers list is empty
+        self.assertEqual(rec.read_text(), before)
+        with mock.patch.object(seal, "new_yubikey", return_value="age1yubikey1q" + "s" * 40), mock.patch.object(seal, "prove_key"):
+            with self.assertRaises(seal.SealError):
+                self.run_cli_step(cli.cmd_add_yubikey, args, ["wrong"])
+        self.assertEqual(rec.read_text(), before)
+
+    def test_approve_records_nothing_until_yes_and_nothing_when_a_bundle_breaks_the_rules(self):
+        self.policy_with_owners()
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        args = mock.Mock(unit="x")
+        with self.assertRaises(seal.SealError):
+            self.run_cli_step(cli.cmd_approve, args, ["no"])
+        self.assertFalse(seal.approved(self.house, "human"))
+        seal.add_recipient(self.house, ["agent"], "offline", "recovery", keygen(self.tmp / "r.txt"))  # a rule break in the later bundle
+        with self.assertRaises(seal.SealError):
+            self.run_cli_step(cli.cmd_approve, args, ["yes"])
+        self.assertFalse(seal.approved(self.house, "human"), "the human bundle was recorded although the agent bundle failed")
+        rec = self.house / "sealed" / "agent.recipients"
+        rec.write_text(f"# agent agent\n{agent_key}\n")
+        self.run_cli_step(cli.cmd_approve, args, ["yes"])
+        self.assertTrue(seal.approved(self.house, "human"))
+
     # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
 
     def spare_for(self, owner, bundles=("human",)):
