@@ -982,16 +982,35 @@ class HouseScanCompat(unittest.TestCase):
         sh(["git", "add", "keys/server.key"], repo)  # staged counts as tracked
         scan = self.scan.scan_message
         self.assertEqual(scan("Docs: see keys/server.key.", root=repo), ["line 1: an identity or key file"])
-        self.assertEqual(scan("Docs: config.key and keys/other.key", root=repo), [])  # not tracked or staged
+        self.assertEqual(scan("Docs: config.key and identity.py", root=repo), [])  # no folder: a word, not a path
         self.assertEqual(scan("Docs: houses/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
-        self.assertEqual(scan("Docs: private/topic and unlocked/ in prose", root=repo), [])  # no such folder here
+        self.assertEqual(scan("Docs: see private/topic", root=repo), ["line 1: a path into a folder of unsealed data"])  # shape, no folder
+        self.assertEqual(scan("Docs: the unlocked/ folder", root=repo), ["line 1: a path into a folder of unsealed data"])
+        self.assertEqual(scan("Docs: a/private/x and not-private/x and unprivate/x", root=repo), [])
         self.assertEqual(scan("Merge branch 'private/topic'", root=repo), [])
         self.assertEqual(scan("Docs: https://example.com/houses/a/unlocked/x", root=repo), [])
         self.assertEqual(scan("Docs: ok\n# houses/a/unlocked/x", root=repo), [])
         (repo / "policy.toml").write_text('[repo]\nname = "acme"\n')
-        self.assertEqual(scan("Docs: .config/acme/identity-x", root=repo), ["line 1: a path into the approval store"])
+        self.assertEqual(scan("Docs: .config/acme/identity-x", root=repo),
+                         ["line 1: an identity or key file", "line 1: a path into the approval store"])
         self.assertEqual(scan("Docs: sk-" + "a1" * 12), ["line 1: an API key (sk-...)"])
         self.assertEqual(scan("Docs: sk-learn-pipeline-helpers"), [])
+
+    def test_message_scan_matches_private_folders_and_key_files_by_shape(self):
+        repo = Path(tempfile.mkdtemp())  # an empty repository: no such folder or file exists on disk
+        self.addCleanup(shutil.rmtree, repo)
+        sh(["git", "init", "-q", "-b", "main"], repo)
+        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
+        scan = self.scan.scan_message
+        folder = ["line 1: a path into a folder of unsealed data"]
+        for text in ("Docs: plots/first/private/a.pdf", "Docs: plots/first_floor/originals/x", "Docs: see ./unlocked/human/a",
+                     "Docs: originals/scan.pdf", "Docs: plots/a/Unlocked/x"):
+            self.assertEqual(scan(text, root=repo), folder, text)
+        keyfile = ["line 1: an identity or key file"]
+        for text in ("Docs: copy ~/keys/server.key", "Docs: see k/server.pem.", "Docs: used k/identity-human.txt", "Docs: ./identity"):
+            self.assertEqual(scan(text, root=repo), keyfile if "/" in text or "./" in text else [], text)
+        self.assertEqual(scan("Docs: the private key and identity matter", root=repo), [])
+        self.assertEqual(scan("Docs: src/identity.py and docs/keys.md", root=repo), [])
 
     def test_message_scan_leaves_the_file_scan_alone(self):
         self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])
