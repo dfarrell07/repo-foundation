@@ -1662,6 +1662,25 @@ class Drift(unittest.TestCase):
         drift.refuse_downgrade(self.root, "v0.5.1-4-gabc1234")
         drift.refuse_downgrade(self.root, "v0.5.1-9-gdef5678")
 
+    def test_origin_main_without_an_answers_file_is_skipped_in_ci_and_an_unreachable_template_is_refused_clearly(self):
+        def git(*a):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        git("init", "-q", "-b", "main")
+        (self.root / "README").write_text("x\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")  # an adoption pull request: main has no answers file yet
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
+        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0-1-gabc1234\n")
+        with mock.patch.object(drift.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)), self.assertRaises(seal.SealError):
+            drift.refuse_downgrade(self.root, "main")
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": "/nonexistent/tpl"}):
+            (self.root / ".copier-answers.yml").write_text("_src_path: /nonexistent/tpl\n_commit: v0.5.0\n")
+            with self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, "main")
+
     def test_a_missing_origin_main_fails_in_ci_and_passes_elsewhere(self):
         subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)
         for ci, fails in (("true", True), ("", False)):

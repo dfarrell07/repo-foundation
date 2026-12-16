@@ -106,13 +106,18 @@ def check_source(src, commit):
 
 def check_source_unchanged(root, src):
     """Where origin/main (the reviewed branch) has an answers file, its _src_path must be the one rendered: a pull request cannot
-    point the render at another template. Without origin/main it is skipped on a developer machine, but in CI (the `CI` variable is set)
-    it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template."""
-    done = subprocess.run(["git", "-C", str(root), "show", "origin/main:.copier-answers.yml"], capture_output=True, text=True, check=False)
-    if done.returncode:
+    point the render at another template. Without an `origin/main` ref it is skipped on a developer machine, but in CI (the `CI` variable
+    is set) it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template. An
+    origin/main that has no answers file (the foundation is added by this change) is skipped with a note."""
+    have = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"], capture_output=True, check=False)
+    if have.returncode:
         if os.environ.get("CI"):
             raise SealError("drift: origin/main is not available, so the template source cannot be compared with the reviewed branch "
                             "(check out with fetch-depth: 0); refusing")
+        return
+    done = subprocess.run(["git", "-C", str(root), "show", "origin/main:.copier-answers.yml"], capture_output=True, text=True, check=False)
+    if done.returncode:  # origin/main has no answers file: the foundation is being added by this change
+        print("drift: origin/main has no .copier-answers.yml; the template source is not compared", file=sys.stderr)
         return
     for line in done.stdout.splitlines():
         match = re.fullmatch(r"_src_path:\s*(.*?)\s*", line)
@@ -184,8 +189,11 @@ def is_older(root, old_ref, new_ref, src):
     shown (no network, an unknown ref): an update that cannot be compared with the pin is refused."""
     url = f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
     with tempfile.TemporaryDirectory() as tmp:
-        clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--", url, tmp], capture_output=True, text=True, check=False,
-                               timeout=300)
+        try:
+            clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", "--", url, tmp], capture_output=True,
+                                   text=True, check=False, timeout=300)
+        except (OSError, subprocess.SubprocessError):  # no git, no network, a timeout: refused with the message of the caller
+            return True
         old, new = (commit_of(tmp, r) for r in (old_ref, new_ref)) if clone.returncode == 0 else (None, None)
         if not old or not new:
             return True

@@ -220,6 +220,9 @@ class Render(unittest.TestCase):
             self.assertTrue((dest / name).is_file(), name)
         for hook in ("pre-commit", "commit-msg", "chain"):
             self.assertTrue(os.access(dest / ".githooks" / hook, os.X_OK), f"{hook} is not executable")
+        agents = (dest / "AGENTS.md").read_text()
+        self.assertIn("make foundation-update", agents)
+        self.assertNotIn("copier update --trust", agents)  # the guard refuses it
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("name: All Checks Pass", ci)
         self.assertIn("needs: [gate, lint-extra, drift-rerender]", ci)
