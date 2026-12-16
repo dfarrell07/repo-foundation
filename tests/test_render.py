@@ -17,7 +17,9 @@ COPIER = [sys.executable, "-m", "copier"]
 
 
 def sh(cmd, cwd, check=True):
-    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    # no global git config: a developer's own hooks, templates and identity stay out of the tests
+    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                          env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
     if check and done.returncode:
         raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
     return done
