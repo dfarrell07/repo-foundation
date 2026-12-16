@@ -1743,7 +1743,9 @@ class Drift(unittest.TestCase):
 
     def test_answers_that_copier_and_this_check_could_read_differently_are_refused(self):
         for text in ("_src_path: a\n_src_path : gh:evil/tpl\n", "_src_path: a\n? _src_path\n: gh:evil/tpl\n", "_src_path: a\n_src_path: b\n",
-                     "_src_path: a\n\"_src_path\": b\n", "_src_path: a\n{_src_path: b}\n", "---\n_src_path: a\n"):
+                     "_src_path: a\n\"_src_path\": b\n", "_src_path: a\n{_src_path: b}\n", "---\n_src_path: a\n",
+                     " {\n_src_path: gh:o/r\n ,\n_commit: v1\n , _src_path: gh:evil/tpl\n }\n", "_src_path: \"'gh:o/r'\"\n",
+                     "_src_path: gh:o/r\n  more\n", "_src_path: &a gh:o/r\n", "_src_path: gh:o/r # x\n", "_src_path: \"gh:o/r\n"):
             with self.subTest(text=text), self.assertRaises(seal.SealError):
                 drift.parse_answers(text)
         self.assertEqual(drift.parse_answers("# c\n_src_path: 'gh:o/r'\n_commit: v1\nlist:\n  - a\n- b\n"),
