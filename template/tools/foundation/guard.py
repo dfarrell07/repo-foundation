@@ -241,7 +241,8 @@ KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![
 CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
     r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])"
-    r"(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)(?![\w=.-])"
+    r"(?:seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)"
+    r"(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
     re.I,
 )

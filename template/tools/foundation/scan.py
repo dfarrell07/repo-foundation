@@ -155,7 +155,7 @@ def units_dir_name(root):
 
 # The engine's identity files are `identity-<bundle>.txt` (seal.BUNDLES; this file runs alone, so the names are repeated: a test compares
 # them). Any other `identity*` name that is not there, or holds no key, is a document (`docs/identity-model.txt`).
-IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent))?(?:\.\w+)?")
+IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent|inventory))?(?:\.\w+)?")
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
 
 
@@ -211,6 +211,25 @@ WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
 WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
 
 
+# An id from a unit's inventory bundle (a box or an item: at least one digit among the four characters, so `box-shadow`-like
+# words do not count). It points into private data, so it does not belong in a commit message or a branch name. File contents
+# are not scanned for it: plain files may name these ids.
+INVENTORY_ID = re.compile(r"(?<![A-Za-z0-9])(?:box|it)-(?=[a-z]{0,3}[0-9])[a-z0-9]{4}(?![A-Za-z0-9])")
+
+
+def keeps_inventory(root):
+    """True when the id rule applies: a unit of this repository has an inventory bundle (or no repository is given). A project
+    that does not use the bundle is unaffected."""
+    if root is None:
+        return True
+    units = units_dir_name(root) or "units"
+    return any((Path(root) / units).glob("*/sealed/inventory.*"))
+
+
+def names_inventory_id(text, root=None):
+    return keeps_inventory(root) and INVENTORY_ID.search(text) is not None
+
+
 def scan_message(raw, words=(), root=None):
     """Findings for a commit message file's text, as "line N: <kind>" (the matched text is never repeated). `root` is the
     repository: without it a path is judged by its shape alone and key files are not checked."""
@@ -220,6 +239,7 @@ def scan_message(raw, words=(), root=None):
              for w in words if w and w.strip()]
     tracked = tracked_paths(root) if root is not None else None
     store = approval_store(root) if root is not None else None
+    inventory = keeps_inventory(root)
     found = []
     for number, line, kept in message_lines(raw):
         kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
@@ -228,5 +248,7 @@ def scan_message(raw, words=(), root=None):
             if store is not None and store.search(line):
                 kinds.append("a path into the approval store")
             kinds += ["a project word" for pattern in extra if pattern.search(line)]
+            if inventory and INVENTORY_ID.search(line):
+                kinds.append("an inventory id")
         found += [f"line {number}: {kind}" for kind in dict.fromkeys(kinds)]
     return found

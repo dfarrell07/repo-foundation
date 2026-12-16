@@ -8,7 +8,7 @@ below is only an example id.
 ## First setup (once per unit)
 
 1. Install: `brew install age age-plugin-yubikey`, then `make install`.
-2. Stop every agent session on the computer (`unlock` of the human bundle refuses while `claude`, `codex` or `agy` runs).
+2. Stop every agent session on the computer (`unlock` of the human and inventory bundles refuses while `claude`, `codex` or `agy` runs).
 3. Each owner enrolls their primary and then their spare, plugged in alone: `make add-yubikey {{ unit_word | upper }}=first OWNER=alpha
    KIND=primary` (PIN policy once, touch always). Compare the printed key's last 8 characters when asked.
 4. Recovery key, on a computer that is offline: `make recovery-key {{ unit_word | upper }}=first`. Choose a passphrase, print the block, store the paper in two off-site
@@ -26,6 +26,22 @@ below is only an example id.
 - Read or edit: `make unlock {{ unit_word | upper }}=<unit id> B=human`, edit, `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`. Commit the `.age` file.
 - Identity file for unlock: `age-plugin-yubikey --identity > ~/.config/{{ project_name }}/identity-human.txt` (public handle, not a secret).
 - Back up: `make backup DEST=/Volumes/backup/{{ project_name }}`; test a restore yearly, offline, from the paper recovery key (`docs/restore-drill.md`).
+
+## Inventory (optional)
+
+A third bundle, `inventory`, holds what is stored where (containers and their items). It has the protection of the human bundle
+(owners' keys and the recovery key, never the agent key, no unlock while an agent program runs) but is a file of its own, so
+looking for a cable does not decrypt what `human` holds. A unit without `inventory.recipients` does not use it.
+
+1. Start it: `make add-inventory {{ unit_word | upper }}=<unit id>`. It copies the keys of `human.recipients` to `inventory.recipients`.
+2. `make approve {{ unit_word | upper }}=<unit id>` on each computer, as for any new list of keys.
+3. Create `{{ units_dir }}/<unit id>/unlocked/inventory/` with the files, `make seal {{ unit_word | upper }}=<unit id> B=inventory`,
+   `make lock {{ unit_word | upper }}=<unit id> B=inventory`. Commit `inventory.age`, `inventory.recipients` and `inventory.sealed-to`.
+
+Then `make unlock {{ unit_word | upper }}=<unit id> B=inventory`, edit, seal and lock as for `human`. Unlock uses `identity-inventory.txt` in the
+config folder if there is one and else `identity-human.txt`, so no second copy is needed. `make add-yubikey` and `make recovery-key`
+add the new key to both bundles, and `make remove-key` and `make remove-owner` take it out of both; approve, unlock, seal and lock
+each one afterwards. `make check` warns when the two lists of keys differ.
 
 ## Two owners edit
 
@@ -66,7 +82,7 @@ The paper is lost, stolen or unreadable: make a new one first, remove the old on
 
 ## Recover with the paper key and no repository
 
-All you need is `age` and the backup folder (or just a unit's `human.age`). Decrypt the paper block with its passphrase into a file on
+All you need is `age` and the backup folder (or just a unit's `human.age`, and `inventory.age` if it has one). Decrypt the paper block with its passphrase into a file on
 an offline computer, then open the bundle (a plain tar of the files):
 
 ```sh
@@ -111,14 +127,14 @@ folder name in `Edit(~/.config/{{ project_name }}/**)`.
 ## Enrolling a YubiKey from a second computer
 
 `make add-yubikey` generates the key, then asks the key to open a random test message (PIN once, touch) before it writes the recipient
-into `human.recipients`: a key that cannot decrypt is never added. Then commit the file; the other owner checks the fingerprints and runs
+into `human.recipients` (and `inventory.recipients` if the unit has one): a key that cannot decrypt is never added. Then commit the files; the other owner checks the fingerprints and runs
 `make approve`; seal again from a computer holding a key already in the list.
 
 ## Plaintext, backups and restore
 
 - `{{ units_dir }}/*/unlocked/` is plaintext inside the checkout (git-ignored, not encrypted). `make unlock` and `make seal` run
   `tmutil addexclusion` on that folder on macOS when `tmutil` exists (failures are ignored); also keep it out of cloud
-  sync, and lock when done. Unlock of the human bundle refuses while a process path or launcher argument (also the value of
+  sync, and lock when done. Unlock of the human or inventory bundle refuses while a process path or launcher argument (also the value of
   a `--flag=value`) has any part named `claude`, `codex`, `agy` or `gemini` or starting with `claude-` (and so on), case
   ignored: it fails closed. Launchers include node, npm, npx, bun, deno, python and python3.x, pnpm, yarn, env, uv, uvx and
   pipx.
@@ -138,6 +154,6 @@ into `human.recipients`: a key that cannot decrypt is never added. Then commit t
 
 ## Merge conflict on a `.age` file
 
-`make seal` refuses while `human.age` or `human.sealed-to` is unmerged. Resolve it by hand: copy your edits out of
+`make seal` refuses while `human.age` or `human.sealed-to` is unmerged (the same for `inventory`, with `B=inventory`). Resolve it by hand: copy your edits out of
 `unlocked/human/`, `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`, take one side of the conflict (`git checkout --theirs` or `--ours`, then
 `git add`), `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply your edits, `make seal {{ unit_word | upper }}=<unit id> B=human`.

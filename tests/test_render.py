@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -549,6 +550,22 @@ class Render(unittest.TestCase):
         """Run the pre-push scan on `lines` of `<local ref> <local sha> <remote ref> <remote sha>`."""
         return subprocess.run([sys.executable, "-I", "-P", "tools/foundation/launch.py", "tools.foundation", "scan-push", "origin"],
                               cwd=dest, input="".join(f"{ln}\n" for ln in lines), capture_output=True, text=True, timeout=120, check=False)
+
+    def test_scan_push_refuses_an_inventory_id_in_a_branch_name_only_where_there_is_an_inventory(self):
+        dest = self.hook_project()
+        head = self.hermetic(["git", "rev-parse", "HEAD"], dest).stdout.strip()
+        line = f"refs/heads/x {head} refs/heads/find-box-ab12 {'0' * 40}"
+        self.assertEqual(self.scan_push(dest, line).returncode, 0)
+        units = tomllib.loads((dest / "policy.toml").read_text())["repo"]["units_dir"]
+        (dest / units / "a" / "sealed").mkdir(parents=True)
+        (dest / units / "a" / "sealed" / "inventory.recipients").write_text("")
+        done = self.scan_push(dest, line)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("an inventory id", done.stderr)
+        self.assertNotIn("ab12", done.stderr)  # the name is never repeated
+        self.assertEqual(self.scan_push(dest, f"(delete) {'0' * 40} refs/heads/find-box-ab12 {head}").returncode, 0)  # removing it is fine
+        self.assertNotEqual(self.commit(dest, "Docs: label box-ab12").returncode, 0)
+        self.assertEqual(self.commit(dest, "Docs: label the boxes").returncode, 0)
 
     def test_scan_push_skips_a_deletion_and_scans_a_new_branch_and_a_force_push_that_was_never_fetched(self):
         dest = self.hook_project()
@@ -1281,6 +1298,22 @@ class HouseScanCompat(unittest.TestCase):
             self.assertEqual(scan(f"Docs: see {text}", root=repo), ["line 1: an identity or key file"], text)  # the engine's own names
         for text in ("Docs: see plots/a/unlocked", "Docs: see plots/a/private", "Docs: plots/a/originals."):
             self.assertEqual(scan(text, root=repo), ["line 1: a path into a folder of unsealed data"], text)
+
+    def test_message_scan_refuses_an_inventory_id_only_where_there_is_an_inventory(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        sh(["git", "init", "-q", "-b", "main"], repo)
+        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
+        scan = self.scan.scan_message
+        self.assertEqual(scan("Docs: move box-ab12", root=repo), [])  # no unit keeps an inventory: nothing changes
+        (repo / "plots" / "a" / "sealed").mkdir(parents=True)
+        (repo / "plots" / "a" / "sealed" / "inventory.recipients").write_text("")
+        for text in ("Docs: move box-ab12", "Docs: it-000z is gone", "fix/box-1abc-label", "Docs: (box-ab1c)."):
+            self.assertEqual(scan(text, root=repo), ["line 1: an inventory id"], text)
+        for text in ("Docs: box-abcd", "Docs: the sandbox-ab12", "Docs: box-ab123", "Docs: box-ab1", "Docs: commit-msg", "Docs: x\n# box-ab12"):
+            self.assertEqual(scan(text, root=repo), [], text)
+        self.assertEqual(scan("Docs: box-ab12"), ["line 1: an inventory id"])  # no repository given: judged by shape
+        self.assertEqual(self.scan.scan_text("id: box-ab12\n"), [])  # file contents are not scanned for it
 
     def test_message_scan_words_are_whole_parts_with_plurals_and_camel_case(self):
         scan = self.scan.scan_message
