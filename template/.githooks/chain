@@ -1,7 +1,10 @@
 #!/bin/sh
 # Installed by `make install` under the name of each other hook in a global core.hooksPath (commit-msg, say), which
-# this repository's own core.hooksPath shadows: it runs that global hook, if it is still there.
+# this repository's own core.hooksPath shadows: it runs that global hook, if it is still there. A hook of this repository
+# that chains on sets CHAIN_HOOK to its own name (commit-msg does).
 global=$(git config --global --path --get core.hooksPath)
-hook="$global/$(basename "$0")"
-[ -n "$global" ] && [ -x "$hook" ] && [ ! "$hook" -ef "$0" ] || exit 0
+name="${CHAIN_HOOK:-$(basename "$0")}"
+hook="$global/$name"
+# Not the hook that chained here (a global hooksPath that is this directory would loop), nor this script.
+[ -n "$global" ] && [ -x "$hook" ] && [ ! "$hook" -ef "$0" ] && [ ! "$hook" -ef "$(dirname "$0")/$name" ] || exit 0
 exec "$hook" "$@"

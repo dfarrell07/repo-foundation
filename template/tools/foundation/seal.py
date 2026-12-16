@@ -532,11 +532,12 @@ def seal(house, name, owners, force=False):
     It is rewritten when the content changed, when the recipients differ from those the ciphertext was sealed to (a key
     added or removed), or when the ciphertext on disk is not the one the working copy came from.
 
-    Write order and crash states: the marker `sealed/.<name>.sealing` (old and new ciphertext sha and the working copy's digest, untracked) is written, the
-    stamp is removed, then the ciphertext, the sidecar and the stamp are each replaced atomically, and the marker is
-    removed last. A missing stamp alone never licenses overwriting a ciphertext. After a crash the marker is present and
+    Write order and crash states: the marker `sealed/.<name>.sealing` (old and new ciphertext sha and the working copy's digest,
+    untracked) is written, the stamp is removed, then the ciphertext, the sidecar and the stamp are each replaced atomically, and
+    the marker is removed last. A missing stamp alone never licenses overwriting a ciphertext. After a crash the marker is present and
     a plain re-seal is allowed while the ciphertext on disk is the old or the new one and the working copy is the content
-    that seal was sealing (a ciphertext that arrived by a pull, or a working copy made by hand, is refused without FORCE); the gate reports "a previous seal was interrupted"."""
+    that seal was sealing (a ciphertext that arrived by a pull, or a working copy made by hand, is refused without FORCE); the gate reports
+    "a previous seal was interrupted"."""
     age_path, rec, plain, stamp = paths(house, name)
     refuse_symlinks(house, plain)
     refuse_unmerged(house, name)

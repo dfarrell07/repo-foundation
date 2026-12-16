@@ -1,0 +1,13 @@
+# Shared with repo-foundation (hashed in foundation.manifest). `make lint` runs `ruff check` on tools/ and tests/.
+# `ruff format --check` is not run: it would rewrite most of the shared files, which keep their own wrapping style.
+line-length = 140
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "S"]
+# S603/S607: the tools run git, age and age-plugin-yubikey by name, with arguments they build themselves, by design.
+ignore = ["S603", "S607"]
+
+[lint.per-file-ignores]
+# Tests assert, write to temporary files and keep long fixture lines; the shared tests are changed in repo-foundation.
+"tests/**" = ["S", "E501", "E402"]

@@ -1,0 +1,133 @@
+"""Value-shape scan of plain text (shared engine file: change it in repo-foundation).
+
+Two parts that share this module:
+- `scan_text(text)` and `scan_files(root, paths)`: advisory scan of committed plain text for values that look like secrets or
+  personal numbers; it only guesses from shape and its callers warn, never fail.
+- `scan_message(raw, words, root)`: the commit-msg hook's scan of a commit message, which is published with the history. It refuses
+  a secret-shaped value on any line, and a sealed word on the kept lines (a path into a folder of unsealed data that exists in
+  the repository, the approval store, a tracked identity or key file, a word from policy.toml `[scan] words` or the untracked
+  .git/info/scan-words). Findings name the kind and the line, never the matched text.
+Standard library only."""
+
+import fnmatch
+import re
+import subprocess
+from pathlib import Path
+
+TEXT_SUFFIXES = (".md", ".yml", ".yaml", ".toml", ".txt", ".json")
+
+SHAPES = (
+    ("an age secret key", re.compile(r"AGE-SECRET-KEY-", re.I)),
+    ("a long base64 run", re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=_-])")),
+    ("a long hex run", re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])")),
+    ("a social-security-like number", re.compile(r"(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])")),
+    ("a phone-like number", re.compile(r"(?<![\w.-])(?:\+?\d{1,2}[ .-])?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?![\w-])")),
+    ("an IBAN-like number", re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?(?![A-Za-z0-9])")),
+)
+
+
+def scan_text(text):
+    """The kinds of secret-looking value in `text`, each once, in a fixed order."""
+    return [name for name, rx in SHAPES if rx.search(text)]
+
+
+def scan_files(root, paths):
+    """`path: looks like <kind>` lines for the repo-relative text `paths` under `root`."""
+    out = []
+    for p in paths:
+        if not p.lower().endswith(TEXT_SUFFIXES):
+            continue
+        try:
+            text = (Path(root) / p).read_text(errors="replace")
+        except OSError:
+            continue
+        out += [f"{p}: looks like {kind}" for kind in scan_text(text)]
+    return out
+
+
+# Commit messages (the commit-msg hook): shapes with few false positives in prose, so not the advisory SHAPES above (a git
+# commit id is a long hex run). Run on every line of the message, comment lines and lines after a scissors line included: with
+# `git commit -m/-F` git keeps those lines in the message.
+MESSAGE_SHAPES = (
+    ("a private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
+    ("an age secret key or plugin identity", re.compile(r"AGE-(?:SECRET-KEY|PLUGIN-[A-Z0-9]+)-1[A-Z0-9]{8,}")),
+    ("an AWS access key id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("a GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("a Slack token", re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}")),
+    # 20 or more key characters with a digit and a letter among them: `sk-learn-pipeline-helpers` in prose has no digit
+    ("an API key (sk-...)", re.compile(r"\bsk-(?:(?:ant|proj)-)?(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")),
+    ("a JSON web token", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+    ("a credential in a URL", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]{3,}@")),
+)
+
+# Sealed words. Not matched as free text (a branch `private/topic`, a URL with /private/, `identity.py` are prose): a path is a
+# whole whitespace-separated word that names a folder of unsealed data and whose folder exists in the repository, or a whole
+# path to an identity or key file that git tracks or has staged. The approval store is the engine's own fixed folder.
+DENIED_DIRS = ("unlocked", "private", "originals")
+KEY_FILE_PATTERNS = ("identity*", "*.key", "*.pem")
+APPROVAL_STORE = re.compile(r"(?<![\w.-])\.config/house(?:/|\b)")
+TRAILING = ".,;:!?)]}>\"'`"
+
+
+def is_comment(line):
+    return line.startswith("#")
+
+
+def message_lines(raw):
+    """(number, text, kept) for every line: `kept` is false for comment lines and for everything after a scissors line, which git
+    drops only with an editor or --cleanup=strip. Words and paths are checked on kept lines only; secret shapes on all lines."""
+    scissored = False
+    out = []
+    for number, line in enumerate(raw.splitlines(), 1):
+        scissored = scissored or line.startswith("# ------------------------ >8")
+        out.append((number, line, not scissored and not is_comment(line)))
+    return out
+
+
+def tracked_paths(root):
+    """Repo-relative paths git tracks, staged ones included (None when root is not a git work tree)."""
+    try:
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {p for p in done.stdout.split("\0") if p} if done.returncode == 0 else None
+
+
+def path_words(line):
+    for word in line.split():
+        word = word.rstrip(TRAILING)
+        if word and "://" not in word and "@" not in word and re.match(r"[\w.~/-]", word[0]):
+            yield word
+
+
+def path_findings(line, root, tracked):
+    found = []
+    for word in path_words(line):
+        parts = word.split("/")
+        for i, part in enumerate(parts[:-1]):  # a folder name is followed by "/"
+            if part.casefold() in DENIED_DIRS:
+                if root is None or (Path(root) / "/".join(parts[: i + 1])).is_dir():
+                    found.append("a path into a folder of unsealed data")
+                break
+        name = parts[-1]
+        rel = word[2:] if word.startswith("./") else word
+        if tracked is not None and rel in tracked and any(fnmatch.fnmatchcase(name.casefold(), pat) for pat in KEY_FILE_PATTERNS):
+            found.append("an identity or key file")
+    return found
+
+
+def scan_message(raw, words=(), root=None):
+    """Findings for a commit message file's text, as "line N: <kind>" (the matched text is never repeated). `root` is the
+    repository: without it a path is judged by its shape alone and key files are not checked."""
+    extra = [re.compile(rf"(?<!\w){re.escape(w)}(?!\w)", re.I) for w in words if w]
+    tracked = tracked_paths(root) if root is not None else None
+    found = []
+    for number, line, kept in message_lines(raw):
+        kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
+        if kept:
+            kinds += path_findings(line, root, tracked)
+            if APPROVAL_STORE.search(line):
+                kinds.append("a path into the approval store")
+            kinds += ["a project word" for pattern in extra if pattern.search(line)]
+        found += [f"line {number}: {kind}" for kind in dict.fromkeys(kinds)]
+    return found

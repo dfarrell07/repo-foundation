@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import policy, seal
+from . import policy, scan, seal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,6 +40,20 @@ def check_all(root):
                 found.append(f"{d.name}/human: policy.toml [keys] owners is empty")
             problems += found
     return problems
+
+
+def cmd_scan_message(args):
+    """The commit-msg hook: refuse a message that holds a secret-shaped value or a sealed word (never printing the value)."""
+    words = list(policy.load(ROOT / "policy.toml").get("scan", {}).get("words", []))
+    local = ROOT / ".git" / "info" / "scan-words"  # untracked: words that must not be published in policy.toml
+    if local.is_file():
+        words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
+    found = scan.scan_message(Path(args.file).read_text(errors="replace"), words, ROOT)
+    if found:
+        print("commit-msg: refused, the message would publish data that is not sealed:", file=sys.stderr)
+        print("\n".join(f"  {f}" for f in found), file=sys.stderr)
+        print("Reword it without the value or the path (name what changed, not the data), then commit again.", file=sys.stderr)
+    return 1 if found else 0
 
 
 def need_person():
@@ -136,6 +150,8 @@ def main(argv=None):
         if n == "lock":
             p.add_argument("--discard", action="store_true")
     sub.add_parser("check")
+    p = sub.add_parser("scan-message")
+    p.add_argument("file")
     p = sub.add_parser("backup")
     p.add_argument("dest")
     p = sub.add_parser("verify-backup")
@@ -155,6 +171,8 @@ def main(argv=None):
             if problems:
                 print("\n".join(problems))
             return 1 if problems else 0
+        if args.cmd == "scan-message":
+            return cmd_scan_message(args)
         if args.cmd == "backup":
             print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
         elif args.cmd == "verify-backup":

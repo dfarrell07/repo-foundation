@@ -1,0 +1,59 @@
+name: Monthly
+
+# Slow or moving checks kept off the push gate: known vulnerabilities in the pinned tools, and the gate on macOS.
+on:
+  schedule:
+    - cron: '23 5 1 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pip-audit:
+    name: Audit pinned packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pip-audit from the hash-pinned requirements
+        run: |
+          python -m venv .audit-venv
+          .audit-venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-audit.txt
+      - name: Audit the pinned requirements
+        run: .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt -r requirements-lint.txt
+
+  gate-macos:
+    name: Gate on macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install age and shellcheck for the tests
+        run: brew install age shellcheck
+      - name: Install and run the gate
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt -r requirements-lint.txt
+          make gate

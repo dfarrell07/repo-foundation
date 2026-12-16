@@ -1,0 +1,8 @@
+#!/bin/sh
+# Installed by `make install` (core.hooksPath). A commit message is published with the history: refuse one that holds a
+# secret-shaped value or a sealed word (tools/foundation/scan.py), then run the global commit-msg hook, if there is one.
+top=$(git rev-parse --show-toplevel) || exit 1
+cd "$top" || exit 1
+[ -x .venv/bin/python ] || { echo "commit-msg: no .venv; run make install" >&2; exit 1; }
+.venv/bin/python -m tools.foundation scan-message "$1" || exit 1
+CHAIN_HOOK=commit-msg exec sh .githooks/chain "$@"

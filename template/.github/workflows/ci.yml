@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   gate:
-    name: All Checks Pass
+    name: Gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -28,9 +28,62 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install age for the sealed-bundle tests
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age shellcheck
       - name: Install and run the gate
         run: |
           python -m venv .venv
-          .venv/bin/pip install --quiet --require-hashes -r requirements-dev.txt
+          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt -r requirements-lint.txt
           make gate
+
+  lint-extra:
+    name: Lint extra
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install zizmor from the hash-pinned requirements
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-lint.txt
+      - name: Install actionlint 1.7.12 and gitleaks 8.30.1 (sha256 from each release's checksums file)
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum --check --strict
+          tar -xzf actionlint.tar.gz -C "$bin" actionlint
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf gitleaks.tar.gz -C "$bin" gitleaks
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Run actionlint, zizmor and gitleaks
+        run: make lint-extra
+
+  all-checks-pass:
+    name: All Checks Pass
+    if: always()
+    needs: [gate, lint-extra]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "a required job finished as: $result" >&2; exit 1; }
+          done

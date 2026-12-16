@@ -280,7 +280,8 @@ def check_command(command):
     if KEY_WORD.search(text):
         return "identity and key files are for a person"
     if CD_WORD.search(text) or names_denied_folder(text):
-        return "the command names unlocked, private or original data, which is for a person (a commit message or PR body that names it counts: put it in a file, `git commit -F file`)"
+        return ("the command names unlocked, private or original data, which is for a person "
+                "(a commit message or PR body that names it counts: put it in a file, `git commit -F file`)")
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
         return "sealed bundles change only through the seal commands, run by a person"
     if writes_self(text):

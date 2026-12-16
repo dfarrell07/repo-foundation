@@ -1,4 +1,24 @@
-.PHONY: install-git seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+.PHONY: lint lint-extra install-git seal unlock lock backup approve add-yubikey recovery-key agent-key verify-backup
+
+# Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
+# not change. `gate: lint` only adds a prerequisite: the project's own `gate:` recipe line still runs. In lint-extra a missing tool
+# is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool install must not turn the job green).
+gate: lint
+
+lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of gate)
+	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
+	$(PY) -m ruff check tools tests
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
+	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
+
+lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job); a missing tool is skipped unless CI or LINT_EXTRA_REQUIRE is set
+	@req="$(or $(LINT_EXTRA_REQUIRE),$(CI))"; \
+	miss() { if [ -n "$$req" ]; then echo "lint-extra: $$1 is not installed and CI or LINT_EXTRA_REQUIRE is set" >&2; exit 1; fi; \
+	  echo "lint-extra: $$1 is not installed, skipped (CI runs it)"; }; \
+	if command -v actionlint >/dev/null 2>&1; then actionlint || exit 1; else miss actionlint; fi; \
+	z=$$(command -v zizmor || echo .venv/bin/zizmor); \
+	if [ -x "$$z" ]; then "$$z" --offline .github/workflows || exit 1; else miss zizmor; fi; \
+	if command -v gitleaks >/dev/null 2>&1; then gitleaks git --no-banner --redact || exit 1; else miss gitleaks; fi
 
 install-git: ## set core.fsync committed and core.hooksPath .githooks (safe to repeat; `make install` runs it)
 	git config core.fsync committed
