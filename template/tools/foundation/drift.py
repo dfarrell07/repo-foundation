@@ -32,7 +32,7 @@ def parse_answers(text, where="the answers file"):
             if not open_body:
                 raise SealError(f"drift: {where} has a line that does not belong to any key ({line[:40]!r}); refusing")
             if any(c in line for c in "'\"[]{}&*!|>?"):  # a quote or flow bracket here could swallow the keys after it
-                raise SealError(f"drift: {where} has a quote in a list or mapping body ({line[:40]!r}); refusing")
+                raise SealError(f"drift: {where} has a quote or special character in a list or mapping body ({line[:40]!r}); refusing")
             continue
         match = re.fullmatch(r"([A-Za-z_]\w*):(?:[ ]+(.*?))?[ ]*", line)
         if not match:
