@@ -741,6 +741,25 @@ class Render(unittest.TestCase):
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
 
+    def test_docs_and_workflows_agree_with_the_engine(self):
+        dest = self.copy("demo", project_name="demo")
+        self.assertNotIn("house", (dest / "docs" / "decisions.md").read_text().lower())  # the first instance's decision is not a seed
+        runbook = " ".join((dest / "docs" / "keys-runbook.md").read_text().split())
+        self.assertIn("All you need is `age` and the backup folder", runbook)
+        self.assertNotIn("still needs a copy of this repository", runbook)  # the paper key restores with no repository
+        security = (dest / "docs" / "security.md").read_text()
+        self.assertIn("pre-push hook", security)
+        self.assertIn("make scan-range", security)
+        monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
+        for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
+            self.assertIn(f"-r {pinned}", monthly)
+        # drift.py imports from its package: read the tuple from the source
+        owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.S).group(1)
+        kept = re.findall(r"^  - (requirements\S+)$", (ROOT / "copier.yml").read_text(), re.M)
+        self.assertTrue(kept)
+        for name in kept:
+            self.assertIn(f'"{name}"', owned)
+
     def test_drift_rerender_refuses_a_local_template_source(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)

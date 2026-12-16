@@ -33,7 +33,7 @@ jobs:
           python -m venv .audit-venv
           .audit-venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-audit.txt
       - name: Audit the pinned requirements
-        run: .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt -r requirements-lint.txt
+        run: .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt -r requirements-lint.txt -r requirements-drift.txt
 
   gate-macos:
     name: Gate on macOS

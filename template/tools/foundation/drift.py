@@ -129,7 +129,8 @@ def rerender(root, python=None):
 
 # Files copier writes once and never touches again (copier.yml `_skip_if_exists`); an update shows how each differs from a fresh render.
 PROJECT_OWNED = ("policy.toml", "Makefile", ".claude/settings.json", ".gitignore", "AGENTS.md", "SECURITY.md", ".gitattributes",
-                 ".github/dependabot.yml", "requirements-dev.txt", "requirements-lint.in", "requirements-lint.txt")
+                 ".github/dependabot.yml", "requirements-dev.txt", "requirements-lint.in", "requirements-lint.txt",
+                 "requirements-audit.in", "requirements-audit.txt")
 
 
 def fresh_render(root, tmp, python=None):
