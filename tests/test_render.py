@@ -325,6 +325,18 @@ class Render(unittest.TestCase):
         done = self.commit_file(dest, message)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_commit_msg_hook_also_reads_identifiers_words(self):
+        dest = self.hook_project()
+        pol = dest / "policy.toml"
+        pol.write_text(pol.read_text().replace(
+            "words = []\n\n[net]", 'words = ["Elm Street"]\n\n[net]', 1))
+        self.assertIn('"Elm Street"', pol.read_text())
+        done = self.commit(dest, "Docs: the Elm Street visit")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("commit-msg: refused", done.stderr)
+        self.assertNotIn("Elm", done.stderr)
+        self.assertEqual(self.commit(dest, "Docs: an elmstreet note").returncode, 0)
+
     def commit_file(self, dest, message):
         return subprocess.run(["git", "commit", "--allow-empty", "-q", "-F", str(message)], cwd=dest, capture_output=True, text=True,
                               env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
