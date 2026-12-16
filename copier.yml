@@ -14,6 +14,8 @@ _exclude:
   - "{% if not with_engine %}docs/runs.md{% endif %}"
   - "{% if not with_engine %}docs/keys-runbook.md{% endif %}"
   - "{% if not with_engine %}docs/guard.md{% endif %}"
+  - "{% if not with_engine %}docs/security.md{% endif %}"
+  - "{% if not with_engine %}docs/restore-drill.md{% endif %}"
   - "{% if not with_engine %}.claude{% endif %}"
   - "{% if not with_engine %}foundation.mk{% endif %}"
   - "{% if not with_engine %}.github{% endif %}"
@@ -51,6 +53,12 @@ env_prefix:
   type: str
   help: "Upper-case prefix of the environment variable naming the repo for hooks (ACME gives ACME_REPO)"
   default: "{{ project_name | upper | replace('-', '_') }}"
+
+owners:
+  type: str
+  help: "Owners who each need a primary key, comma-separated lowercase names (empty: name them later in policy.toml)"
+  default: ""
+  validator: "{% if owners and not owners|regex_search('^\\s*[a-z]+\\s*(,\\s*[a-z]+\\s*)*$') %}comma-separated lowercase letters{% endif %}"
 
 with_engine:
   type: bool

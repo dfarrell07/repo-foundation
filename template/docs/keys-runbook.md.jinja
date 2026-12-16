@@ -2,7 +2,8 @@
 
 Agents never run these. Each step needs a person, a terminal and a YubiKey touch or a passphrase. Both owners hold their own
 YubiKeys (a primary and a spare each); the human bundle is sealed to all of them plus one offline recovery key. Run from the
-repository, with `HOUSE=first` (or any unit id).
+repository. `HOUSE=<unit id>` names the unit (its folder under `{{ units_dir }}/`, the same variable `foundation.mk` reads); `first`
+below is only an example id.
 
 ## First setup (once per unit)
 
