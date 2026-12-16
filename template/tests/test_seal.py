@@ -1812,7 +1812,7 @@ class Drift(unittest.TestCase):
         (self.root / ".copier-answers.yml").write_text("_src_path: gh:evil/tpl\n")
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], capture_output=True, check=True, env=GIT_ENV)
         subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        "commit", "-q", "-m", "y"], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+                        "commit", "-q", "-m", "y"], capture_output=True, check=True, env=GIT_ENV)
         subprocess.run(["git", "-C", str(self.root), "tag", "origin/main", "HEAD"], capture_output=True, check=True, env=GIT_ENV)
         with mock.patch.dict(os.environ, {"CI": "true"}), contextlib.redirect_stderr(io.StringIO()) as err:
             drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")  # judged on the real ref: an adoption
