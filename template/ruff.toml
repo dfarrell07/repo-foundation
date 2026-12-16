@@ -10,4 +10,4 @@ ignore = ["S603", "S607"]
 
 [lint.per-file-ignores]
 # Tests assert, write to temporary files and keep long fixture lines; the shared tests are changed in repo-foundation.
-"tests/**" = ["S", "E501"]
+"tests/**" = ["S", "E501", "E402"]

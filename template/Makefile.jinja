@@ -1,6 +1,6 @@
 PY ?= .venv/bin/python
 
-.PHONY: help install {% if with_engine %}check test {% endif %}lint {% if with_engine %}lint-extra {% endif %}gate drift
+.PHONY: help install {% if with_engine %}check test {% else %}lint {% endif %}gate drift
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -18,20 +18,13 @@ install: ## create .venv from the pinned requirements and install the git hooks
 test: ## unit tests
 	$(PY) -m unittest discover -s tests
 
-{% endif %}lint: ## {% if with_engine %}ruff check on tools and tests and {% endif %}shellcheck on the shell scripts (part of gate)
-{% if with_engine %}	$(PY) -m ruff check tools tests
-{% endif %}	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
+{% endif %}{% if not with_engine %}lint: ## shellcheck on the shell scripts (part of gate)
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
 	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
-
-{% if with_engine %}lint-extra: ## actionlint, zizmor (offline) and gitleaks (not in gate; its own CI job; a missing tool is skipped)
-	@if command -v actionlint >/dev/null 2>&1; then actionlint; else echo "lint-extra: actionlint is not installed, skipped (CI runs it)"; fi
-	@z=$$(command -v zizmor || echo .venv/bin/zizmor); \
-	if [ -x "$$z" ]; then "$$z" --offline .github/workflows; else echo "lint-extra: zizmor is not installed, skipped (CI runs it)"; fi
-	@if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --no-banner --redact; else echo "lint-extra: gitleaks is not installed, skipped (CI runs it)"; fi
 
 {% endif %}drift: ## shared files still match foundation.manifest
 	sh .githooks/manifest check
 
-gate: drift{% if with_engine %} lint check test{% else %} lint{% endif %} ## everything a commit must pass
+gate: drift{% if with_engine %} check test{% else %} lint{% endif %} ## everything a commit must pass{% if with_engine %} (foundation.mk adds lint){% endif %}
 
 {% if with_engine %}include foundation.mk{% endif %}

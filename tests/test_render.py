@@ -224,7 +224,8 @@ class Render(unittest.TestCase):
         checks = (dest / "docs" / "security.md").read_text().split("## Checks")[1]
         for needle in ("make lint", "make lint-extra", "commit-msg", "gitleaks", "actionlint", "zizmor", "pip-audit", "All Checks Pass"):
             self.assertIn(needle, checks)
-        self.assertIn("lint", (dest / "Makefile").read_text().split("gate:")[1].splitlines()[0])
+        self.assertIn("gate: lint", (dest / "foundation.mk").read_text())  # the project Makefile's own gate line is left alone
+        self.assertNotIn("ruff", (dest / "Makefile").read_text())
         for pinned in ("requirements-lint.txt", "requirements-audit.txt"):
             text = (dest / pinned).read_text()
             self.assertIn("--hash=sha256:", text)
@@ -459,6 +460,51 @@ class Render(unittest.TestCase):
         self.assertIn("# new in template", (dest / "tools" / "foundation" / "seal.py").read_text())
         self.assertIn("# mine", (dest / "policy.toml").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+    def update_from_v030(self):
+        """A project rendered at v0.3.0 (the last release before the quality tier), updated to the working tree of this branch."""
+        tags = subprocess.run(["git", "tag", "--list", "v0.3.0"], cwd=ROOT, capture_output=True, text=True).stdout
+        if "v0.3.0" not in tags:
+            self.skipTest("no v0.3.0 tag in this clone (git fetch --tags)")
+        old = self.tmp / "tpl-old"
+        old.mkdir()
+        archive = subprocess.run(["git", "archive", "v0.3.0"], cwd=ROOT, capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
+        git_init(old)
+        sh(["git", "add", "-A"], old)
+        sh(["git", "commit", "-qm", "v0.3.0"], old)
+        sh(["git", "tag", "v0.3.0"], old)
+        dest = self.tmp / "legacy"
+        dest.mkdir()
+        git_init(dest)
+        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", "v0.3.0", "-d", "project_name=legacy", str(old), str(dest)], dest)
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        for entry in old.iterdir():  # the new template content replaces the old one, as a release would
+            if entry.name != ".git":
+                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+        for entry in ROOT.iterdir():
+            if entry.name not in (".git", ".venv", "__pycache__"):
+                shutil.copytree(entry, old / entry.name, ignore=shutil.ignore_patterns("__pycache__")) if entry.is_dir() \
+                    else shutil.copy(entry, old / entry.name)
+        sh(["git", "add", "-A"], old)
+        sh(["git", "commit", "-qm", "head"], old)
+        sh(["git", "tag", "v0.4.0"], old)
+        sh([*COPIER, "update", "--trust", "--defaults", "--vcs-ref", "v0.4.0"], dest)
+        sh(["git", "add", "-A"], dest)  # the project commits the update; its own tests seed repositories from tracked files
+        sh(["git", "commit", "-qm", "Chore: template update"], dest)
+        return dest
+
+    def test_project_updated_from_v030_runs_lint_in_its_gate_and_has_lint_extra(self):
+        dest = self.update_from_v030()
+        self.assertNotIn("lint", (dest / "Makefile").read_text())  # the project-owned Makefile was not touched
+        plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
+        self.assertIn("ruff check", plan)
+        done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True,
+                              env={**os.environ, "PATH": "/usr/bin:/bin", "CI": ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("not installed, skipped", done.stdout + done.stderr)
+        sh(["make", "gate", f"PY={sys.executable}"], dest)
 
 
 class HouseScanCompat(unittest.TestCase):
