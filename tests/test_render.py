@@ -767,6 +767,7 @@ class Render(unittest.TestCase):
         security = (dest / "docs" / "security.md").read_text()
         self.assertIn("pre-push hook", security)
         self.assertIn("make scan-range", security)
+        self.assertIn("adoption pull request", " ".join(security.split()))  # the exception to the origin/main source check is stated
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
             self.assertIn(f"-r {pinned}", monthly)

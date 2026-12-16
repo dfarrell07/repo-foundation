@@ -104,25 +104,44 @@ def check_source(src, commit):
         raise SealError(f"drift: _commit {commit!r} is not a plain commit, tag or branch name; refusing")
 
 
-def check_source_unchanged(root, src):
-    """Where origin/main (the reviewed branch) has an answers file, its _src_path must be the one rendered: a pull request cannot
+def check_source_unchanged(root, src, commit=None):
+    """Where origin/main (the reviewed branch) has an answers file, its single _src_path must be the one rendered: a pull request cannot
     point the render at another template. Without an `origin/main` ref it is skipped on a developer machine, but in CI (the `CI` variable
-    is set) it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template. An
-    origin/main that has no answers file (the foundation is added by this change) is skipped with a note."""
-    have = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"], capture_output=True, check=False)
+    is set) it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template. Only when
+    origin/main has neither an answers file nor the engine (the pull request that adds the foundation) is the comparison skipped, with a
+    note naming the adopted source, which the owner checks by hand; an origin/main with the engine but no answers file is refused."""
+    main = "refs/remotes/origin/main"
+    have = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", main], capture_output=True, check=False)
     if have.returncode:
         if os.environ.get("CI"):
             raise SealError("drift: origin/main is not available, so the template source cannot be compared with the reviewed branch "
                             "(check out with fetch-depth: 0); refusing")
         return
-    done = subprocess.run(["git", "-C", str(root), "show", "origin/main:.copier-answers.yml"], capture_output=True, text=True, check=False)
-    if done.returncode:  # origin/main has no answers file: the foundation is being added by this change
-        print("drift: origin/main has no .copier-answers.yml; the template source is not compared", file=sys.stderr)
+
+    def listed(*paths):
+        done = subprocess.run(["git", "-C", str(root), "ls-tree", "--name-only", main, "--", *paths], capture_output=True, text=True,
+                              check=False)
+        if done.returncode:
+            raise SealError("drift: git could not list origin/main, so the template source cannot be compared with it; refusing")
+        return bool(done.stdout.strip())
+
+    if not listed(".copier-answers.yml"):
+        if listed("tools/foundation", "foundation.manifest"):
+            raise SealError("drift: origin/main has the foundation engine but no .copier-answers.yml, so the template source cannot be "
+                            "compared with it; restore the file on main first; refusing")
+        note = (f"drift: origin/main has no .copier-answers.yml (adoption): this change adopts {src} at {commit}; "
+                "confirm that is the intended template")
+        print(f"::warning::{note}" if os.environ.get("GITHUB_ACTIONS") else note, file=sys.stderr)
         return
-    for line in done.stdout.splitlines():
-        match = re.fullmatch(r"_src_path:\s*(.*?)\s*", line)
-        if match and match.group(1).strip("'\"") != src:
-            raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
+    done = subprocess.run(["git", "-C", str(root), "show", f"{main}:.copier-answers.yml"], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise SealError("drift: git could not read .copier-answers.yml on origin/main, so the template source cannot be compared with it; "
+                        "refusing")
+    found = [m.group(1) for m in (re.fullmatch(r"[\"']?_src_path[\"']?:\s*(.*?)\s*", ln) for ln in done.stdout.splitlines()) if m]
+    if len(found) != 1:
+        raise SealError(f"drift: origin/main's .copier-answers.yml has {len(found)} _src_path lines, expected exactly one; refusing")
+    if found[0].strip("'\"") != src:
+        raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
 
 
 def rerender(root, python=None):
@@ -149,11 +168,14 @@ def fresh_render(root, tmp, python=None):
     if not src or not commit:
         raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
     check_source(src, commit)
-    check_source_unchanged(root, src)
+    check_source_unchanged(root, src, commit)
     fresh = Path(tmp) / "fresh"
     cmd = [python or sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=600)
+    except subprocess.TimeoutExpired:
+        raise SealError(f"drift: copier did not finish rendering {src} at {commit} within 600 seconds; refusing") from None
     if done.returncode:
         raise SealError(f"drift: copier could not render {src} at {commit}:\n{done.stderr[-1500:]}")
     return fresh
