@@ -19,7 +19,7 @@ COPIER = [sys.executable, "-m", "copier"]
 def sh(cmd, cwd, check=True):
     # no global git config: a developer's own hooks, templates and identity stay out of the tests
     done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                          env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+                          env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, check=False)
     if check and done.returncode:
         raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
     return done
@@ -279,7 +279,7 @@ class Render(unittest.TestCase):
         self.assertNotEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode, 0)
         bad.unlink()
         env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": "", "LINT_EXTRA_REQUIRE": ""}
-        done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env)
+        done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         for tool in ("actionlint", "zizmor", "gitleaks"):
             self.assertIn(f"{tool} is not installed, skipped", done.stdout + done.stderr)
@@ -288,7 +288,7 @@ class Render(unittest.TestCase):
         dest = self.copy("demo", project_name="demo")
         for name, value in (("CI", "true"), ("LINT_EXTRA_REQUIRE", "1")):
             env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": "", "LINT_EXTRA_REQUIRE": "", name: value}
-            done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env)
+            done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env, check=False)
             self.assertNotEqual(done.returncode, 0, name)
             self.assertIn("is not installed and CI or LINT_EXTRA_REQUIRE is set", done.stderr)
             self.assertNotIn("skipped", done.stdout + done.stderr)
@@ -306,7 +306,7 @@ class Render(unittest.TestCase):
 
     def commit(self, dest, message, env=None):
         return subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", message], cwd=dest, capture_output=True, text=True,
-                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})})
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})}, check=False)
 
     def test_commit_msg_hook_refuses_secret_shapes_and_sealed_words(self):
         dest = self.hook_project()
@@ -352,14 +352,14 @@ class Render(unittest.TestCase):
 
     def commit_file(self, dest, message):
         return subprocess.run(["git", "commit", "--allow-empty", "-q", "-F", str(message)], cwd=dest, capture_output=True, text=True,
-                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}, check=False)
 
     def test_commit_msg_hook_scans_secrets_on_comment_and_after_scissors_lines(self):
         """`git commit -m/-F` keeps `#` lines and everything after a scissors line (cleanup=whitespace): they are published."""
         dest = self.hook_project()
         token = "ghp_" + "a1B2c3D4" * 5
         done = subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "Docs: x", "-m", f"# {token}"], cwd=dest,
-                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("line 3", done.stderr)
         self.assertNotIn(token, done.stderr)
@@ -381,7 +381,7 @@ class Render(unittest.TestCase):
             sh(["git", "commit", "--allow-empty", "-q", "-m", "Docs: on a branch"], dest)
             sh(["git", "checkout", "-q", "main"], dest)
             done = subprocess.run(["git", "merge", "--no-ff", "-q", branch], cwd=dest, capture_output=True, text=True,
-                                  env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_MERGE_AUTOEDIT": "no"})
+                                  env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_MERGE_AUTOEDIT": "no"}, check=False)
             self.assertEqual(done.returncode, 0, branch + done.stderr)
         head = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
         self.assertEqual(len(head), 40)
@@ -422,7 +422,7 @@ class Render(unittest.TestCase):
     def hermetic(self, cmd, cwd, check=True):
         """Like sh(), but with no global git config: the developer's own hooks and identity stay out."""
         done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120,
-                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, check=False)
         if check and done.returncode:
             raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
         return done
@@ -435,7 +435,7 @@ class Render(unittest.TestCase):
 
     def push(self, dest, env=None):
         return subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/heads/work"], cwd=dest, capture_output=True, text=True,
-                              timeout=120, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})})
+                              timeout=120, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})}, check=False)
 
     def test_install_git_makes_hooks_executable_and_chains_every_global_hook(self):
         dest = self.hook_project()
@@ -448,7 +448,7 @@ class Render(unittest.TestCase):
         env = {"GIT_CONFIG_GLOBAL": str(config)}
         self.remote_for(dest)
         done = subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "Docs: a clean message"], cwd=dest,
-                              capture_output=True, text=True, env={**os.environ, **env})
+                              capture_output=True, text=True, env={**os.environ, **env}, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         pushed = self.push(dest, env)
         self.assertEqual(pushed.returncode, 0, pushed.stderr)
@@ -548,7 +548,7 @@ class Render(unittest.TestCase):
     def scan_push(self, dest, *lines):
         """Run the pre-push scan on `lines` of `<local ref> <local sha> <remote ref> <remote sha>`."""
         return subprocess.run([sys.executable, "-I", "-P", "tools/foundation/launch.py", "tools.foundation", "scan-push", "origin"],
-                              cwd=dest, input="".join(f"{ln}\n" for ln in lines), capture_output=True, text=True, timeout=120)
+                              cwd=dest, input="".join(f"{ln}\n" for ln in lines), capture_output=True, text=True, timeout=120, check=False)
 
     def test_scan_push_skips_a_deletion_and_scans_a_new_branch_and_a_force_push_that_was_never_fetched(self):
         dest = self.hook_project()
@@ -724,21 +724,21 @@ class Render(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "COPIER_OPERATION"}
         before = (dest / "foundation.manifest").read_text()
         (dest / "docs" / "guard.md").write_text((dest / "docs" / "guard.md").read_text() + "\nlocal edit\n")
-        done = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True, env=env)
+        done = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("copier task", done.stderr)
         self.assertEqual((dest / "foundation.manifest").read_text(), before)
         self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-        forced = subprocess.run(["sh", ".githooks/manifest", "update", "--force"], cwd=dest, capture_output=True, text=True, env=env)
+        forced = subprocess.run(["sh", ".githooks/manifest", "update", "--force"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertEqual(forced.returncode, 0, forced.stderr)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)  # the forced update hid the edit
         task = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True,
-                              env={**env, "COPIER_OPERATION": "update"})
+                              env={**env, "COPIER_OPERATION": "update"}, check=False)
         self.assertEqual(task.returncode, 0, task.stderr)
 
     def test_the_minimum_copier_version_sets_copier_operation(self):
         """.githooks/manifest `update` runs only when COPIER_OPERATION is set: copier added it to tasks in 9.6.0 (9.4.0 and 9.5.0 lack it)."""
-        wanted = re.search(r'^_min_copier_version:\s*"?([\d.]+)"?', (ROOT / "copier.yml").read_text(), re.M).group(1)
+        wanted = re.search(r'^_min_copier_version:\s*"?([\d.]+)"?', (ROOT / "copier.yml").read_text(), re.MULTILINE).group(1)
         self.assertGreaterEqual(tuple(int(n) for n in wanted.split(".")), (9, 6))
 
     def test_drift_rerender_finds_an_edit_that_a_forced_manifest_update_hides(self):
@@ -775,8 +775,8 @@ class Render(unittest.TestCase):
         job = ci.split("  drift-rerender:", 1)[1].split("\n  all-checks-pass:", 1)[0]
         self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
         # drift.py imports from its package: read the tuple from the source
-        owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.S).group(1)
-        kept = re.findall(r"^  - (requirements\S+)$", (ROOT / "copier.yml").read_text(), re.M)
+        owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.DOTALL).group(1)
+        kept = re.findall(r"^  - (requirements\S+)$", (ROOT / "copier.yml").read_text(), re.MULTILINE)
         self.assertTrue(kept)
         for name in kept:
             self.assertIn(f'"{name}"', owned)
@@ -786,7 +786,7 @@ class Render(unittest.TestCase):
         sh(["git", "add", "-A"], dest)
         sh(["git", "commit", "-qm", "init"], dest)
         env = {k: v for k, v in os.environ.items() if k != "FOUNDATION_DRIFT_SOURCE"}
-        done = subprocess.run(["make", "drift-rerender", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, env=env)
+        done = subprocess.run(["make", "drift-rerender", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("is not a GitHub template", done.stderr)
 
@@ -899,7 +899,7 @@ class Render(unittest.TestCase):
         config = self.tmp / "gitconfig"
         config.write_text(f"[core]\n\thooksPath = {dest / '.githooks'}\n")
         done = subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "Docs: a clean message"], cwd=dest, capture_output=True,
-                              text=True, timeout=60, env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)})
+                              text=True, timeout=60, env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)}, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_drift_is_detected(self):
@@ -1087,7 +1087,7 @@ class Render(unittest.TestCase):
 
     def update_from_v030(self):
         """A project rendered at v0.3.0 (the last release before the quality tier), updated to the working tree of this branch."""
-        tags = subprocess.run(["git", "tag", "--list", "v0.3.0"], cwd=ROOT, capture_output=True, text=True).stdout
+        tags = subprocess.run(["git", "tag", "--list", "v0.3.0"], cwd=ROOT, capture_output=True, text=True, check=False).stdout
         if "v0.3.0" not in tags:
             self.skipTest("no v0.3.0 tag in this clone (git fetch --tags)")
         old = self.tmp / "tpl-old"
@@ -1125,7 +1125,7 @@ class Render(unittest.TestCase):
         plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
         self.assertIn("ruff check", plan)
         done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True,
-                              env={**os.environ, "PATH": "/usr/bin:/bin", "CI": ""})
+                              env={**os.environ, "PATH": "/usr/bin:/bin", "CI": ""}, check=False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("not installed, skipped", done.stdout + done.stderr)
         # settings.json is written once: v0.3.0 named the config folder `house` and lacked later rules; the owner edits it by hand after the update
@@ -1181,10 +1181,10 @@ class HouseScanCompat(unittest.TestCase):
 
     def test_aggregate_job_fails_unless_every_needed_job_succeeded(self):
         workflow = (ROOT / "template" / ".github" / "workflows" / "ci.yml").read_text()
-        script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.S).group(1)
+        script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.DOTALL).group(1)
         script = "\n".join(line[10:] for line in script.splitlines())
         for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):
-            done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True)
+            done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True, check=False)
             self.assertEqual(done.returncode, code, results)
 
     def test_message_scan_judges_paths_by_the_repository(self):
@@ -1258,7 +1258,7 @@ class HouseScanCompat(unittest.TestCase):
 
     def test_the_identity_file_names_follow_the_bundles(self):
         seal_src = (ROOT / "template" / "tools" / "foundation" / "seal.py").read_text()
-        bundles = re.search(r"^BUNDLES = \((.*?)\)", seal_src, re.M).group(1)
+        bundles = re.search(r"^BUNDLES = \((.*?)\)", seal_src, re.MULTILINE).group(1)
         names = [n.strip().strip('"') for n in bundles.split(",") if n.strip()]
         self.assertTrue(names)
         for name in names:
