@@ -143,6 +143,19 @@ def check_recipients(name, entries, owners):
     return problems
 
 
+def bundle_warnings(unit, name):
+    """Things that are allowed but should not last: two recovery keys in the human bundle (the old paper still opens it)."""
+    rec = paths(unit, name)[1]
+    try:
+        entries = parse_recipients(rec.read_text()) if rec.exists() else []
+    except (OSError, SealError):
+        return []
+    if name == "human" and [kind for _, kind, _ in entries].count("recovery") > 1:
+        return [f"{Path(unit).name}/human: two recovery keys are listed, so the old paper still opens it: finish replacing it "
+                "(make remove-key, then seal again; docs/keys-runbook.md)"]
+    return []
+
+
 def stanza_count(ciphertext):
     head = ciphertext.split(b"\n--- ", 1)[0]
     return len([t for t in STANZA.findall(head) if not t.endswith(b"-grease")])

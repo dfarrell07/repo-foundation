@@ -1162,6 +1162,10 @@ class Bundles(unittest.TestCase):
         self.assertIn("recovery", str(caught.exception))
         seal.add_recipient(self.house, ["human"], "offline", "recovery", new)
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])  # old + new: allowed
+        warned = seal.bundle_warnings(self.house, "human")  # allowed, but the old paper still opens the bundle: the gate says so
+        self.assertEqual(len(warned), 1)
+        self.assertIn("two recovery keys", warned[0])
+        self.assertIn("remove-key", warned[0])
         third = keygen(self.tmp / "offline3.txt")
         seal.add_recipient(self.house, ["human"], "offline", "recovery", third)
         self.assertTrue(any("recovery" in p for p in seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS)))
@@ -1169,6 +1173,7 @@ class Bundles(unittest.TestCase):
         removed = seal.remove_key(self.house, self.keys["offline"][1], OWNERS)
         self.assertEqual([r[2] for r in removed], ["recovery"])
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
+        self.assertEqual(seal.bundle_warnings(self.house, "human"), [])
         self.assertIn(new, self.recipients_text())
 
     def test_remove_key_writes_nothing_when_a_later_bundle_refuses(self):

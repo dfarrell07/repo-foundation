@@ -60,6 +60,9 @@ The paper is lost, stolen or unreadable: make a new one first, remove the old on
 3. `make remove-key {{ unit_word | upper }}=<unit id> KEY=<the old recovery key>`, then approve, unlock, seal and lock again. Until then the old paper still
    opens the bundle.
 4. Store the new paper in two off-site places, destroy the old one, `make backup`, and retire the older backups.
+5. If the old paper was stolen (not just lost), also change every secret the sealed data holds (passwords, codes, API keys): the old paper and
+   its passphrase still open every earlier `human.age` in git history and in every backup and clone, and removing the key does not change those.
+   `make check` warns while two recovery keys are listed.
 
 ## Recover with the paper key and no repository
 

@@ -51,6 +51,12 @@ def check_all(root):
     return problems
 
 
+def warn_all(root):
+    """Warnings (the gate still passes) for every unit's bundles."""
+    units = sorted((Path(root) / seal.units_dir(root)).glob("*/"))
+    return [w for d in units for name in seal.BUNDLES for w in seal.bundle_warnings(d, name)]
+
+
 def scan_words(root=ROOT):
     loaded = policy.load(Path(root) / "policy.toml")  # [scan] words (sealed words) and [identifiers] words (names that must not leave)
     words = list(loaded.get("scan", {}).get("words", [])) + list(loaded.get("identifiers", {}).get("words", []))
@@ -289,6 +295,8 @@ def main(argv=None):
     try:
         if args.cmd == "check":
             problems = check_all(ROOT)
+            for warning in warn_all(ROOT):
+                print(f"warning: {warning}", file=sys.stderr)
             if problems:
                 print("\n".join(problems))
             return 1 if problems else 0
