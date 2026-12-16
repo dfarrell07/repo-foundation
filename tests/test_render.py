@@ -820,7 +820,7 @@ class Render(unittest.TestCase):
         empty = self.tmp / "nopath"
         empty.mkdir()
         env = {k: v for k, v in os.environ.items() if k != "PATH"}
-        done = subprocess.run([sys.executable, "-m", "unittest", "tests.test_seal"], cwd=dest, capture_output=True, text=True,
+        done = subprocess.run([sys.executable, "-m", "unittest", "tests.test_seal.Bundles"], cwd=dest, capture_output=True, text=True,
                               env={**env, "PATH": str(empty)}, check=False)
         self.assertNotEqual(done.returncode, 0, done.stderr[-400:])
         self.assertIn("age is required", done.stderr)

@@ -1662,7 +1662,7 @@ class Drift(unittest.TestCase):
         drift.refuse_downgrade(self.root, "v0.5.1-4-gabc1234")
         drift.refuse_downgrade(self.root, "v0.5.1-9-gdef5678")
 
-    def test_a_missing_origin_main_fails_in_ci_and_is_skipped_elsewhere(self):
+    def test_a_missing_origin_main_fails_in_ci_and_passes_elsewhere(self):
         subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)
         for ci, fails in (("true", True), ("", False)):
             with self.subTest(ci=ci), mock.patch.dict(os.environ, {"CI": ci}):
