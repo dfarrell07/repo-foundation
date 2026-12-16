@@ -187,7 +187,7 @@ def cmd_remove_key(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
     key = args.key
-    if input(f"Remove {key[:14]}...{key[-8:]} from every bundle of {args.unit}? Type its last 8 characters: ").strip() != key[-8:]:
+    if input(f"Remove {key[:14]}...{key[-8:]} from every bundle of {d.name}? Type its last 8 characters: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing removed")
     for bundle, who, kind, found, note in seal.remove_key(d, key, owners()):
         print(f"REMOVED {bundle}: {who} {kind} {found}  fingerprint {seal.fingerprint(found)}  ({note})")

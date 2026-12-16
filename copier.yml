@@ -1,5 +1,5 @@
 _subdirectory: template
-_min_copier_version: "9.4"
+_min_copier_version: "9.6"
 _answers_file: .copier-answers.yml
 
 _exclude:

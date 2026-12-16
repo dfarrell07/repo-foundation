@@ -700,6 +700,11 @@ class Render(unittest.TestCase):
                               env={**env, "COPIER_OPERATION": "update"})
         self.assertEqual(task.returncode, 0, task.stderr)
 
+    def test_the_minimum_copier_version_sets_copier_operation(self):
+        """.githooks/manifest `update` runs only when COPIER_OPERATION is set: copier added it to tasks in 9.6.0 (9.4.0 and 9.5.0 lack it)."""
+        wanted = re.search(r'^_min_copier_version:\s*"?([\d.]+)"?', (ROOT / "copier.yml").read_text(), re.M).group(1)
+        self.assertGreaterEqual(tuple(int(n) for n in wanted.split(".")), (9, 6))
+
     def test_drift_rerender_finds_an_edit_that_a_forced_manifest_update_hides(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)

@@ -6,11 +6,13 @@ import hashlib
 import io
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,6 +31,31 @@ GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM":
 def keygen(path):
     out = subprocess.run(["age-keygen", "-o", str(path)], capture_output=True, text=True, check=True)
     return re.search(r"(age1[a-z0-9]+)", out.stderr + out.stdout).group(1)
+
+
+def age_with_passphrase(argv, passphrase, stdout_path):
+    """Run `age -p` or `age -d` on a block with the passphrase typed at its terminal prompt (a pseudo-terminal: age reads the passphrase
+    from /dev/tty, not from a pipe). Returns the exit status; the output goes to stdout_path."""
+    import pty
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.dup2(os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 1)
+        os.execvp(argv[0], argv)
+    typed, deadline = 0, time.time() + 30
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.5)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        if b"assphrase" in chunk and typed < 2:  # `-p` asks twice (passphrase, confirm), `-d` once
+            os.write(fd, passphrase.encode() + b"\n")
+            typed += 1
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
 class Bundles(unittest.TestCase):
@@ -348,6 +375,22 @@ class Bundles(unittest.TestCase):
         subprocess.run(["tar", "-x", "-C", str(out)], input=opened.stdout, check=True)
         restored = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
         self.assertEqual(restored, {"codes.yml": b"the codes"})
+
+    def test_a_backup_restores_from_the_passphrase_protected_paper_block(self):
+        """The paper holds `age -p -a` of the recovery identity: decrypt it with the passphrase, then the bundle (docs/keys-runbook.md)."""
+        self.make("the codes")
+        seal.seal(self.house, "human", OWNERS)
+        block, recovered = self.tmp / "paper-block.txt", self.tmp / "recovery.key"
+        self.assertEqual(age_with_passphrase(["age", "-p", "-a", str(self.keys["offline"][0])], "paper passphrase", block), 0)
+        self.assertIn("BEGIN AGE ENCRYPTED FILE", block.read_text())
+        self.assertNotIn("AGE-SECRET-KEY", block.read_text())
+        self.assertNotEqual(age_with_passphrase(["age", "-d", str(block)], "not the passphrase", self.tmp / "bad.key"), 0)
+        self.assertEqual(age_with_passphrase(["age", "-d", str(block)], "paper passphrase", recovered), 0)
+        opened = subprocess.run(["age", "-d", "-i", str(recovered), str(self.house / "sealed" / "human.age")], capture_output=True, check=True)
+        out = self.tmp / "restored"
+        out.mkdir()
+        subprocess.run(["tar", "-x", "-C", str(out)], input=opened.stdout, check=True)
+        self.assertEqual((out / "codes.yml").read_bytes(), b"the codes")
 
     def test_agent_identity_opens_agent_bundle_only(self):
         pub = keygen(self.tmp / "agent.txt")
@@ -1191,11 +1234,14 @@ class Bundles(unittest.TestCase):
                 seal.remove_key(self.house, key, OWNERS)
         self.assertEqual((self.recipients_text("human"), self.recipients_text("agent")), (human, agent))
 
-    def run_cmd_remove_key(self, answer, key):
+    def run_cmd_remove_key(self, answer, key, unit="x"):
+        asked = []
         with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house), \
-                mock.patch.object(cli, "owners", return_value=OWNERS), mock.patch("builtins.input", return_value=answer), \
+                mock.patch.object(cli, "owners", return_value=OWNERS), \
+                mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or answer), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            cli.cmd_remove_key(mock.Mock(unit="x", key=key))
+            cli.cmd_remove_key(mock.Mock(unit=unit, key=key))
+        self.asked = asked[0]
         return out.getvalue()
 
     def test_the_remove_key_command_asks_for_the_last_eight_characters(self):
@@ -1203,7 +1249,9 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             self.run_cmd_remove_key("nope", key)
         self.assertIn(key, self.recipients_text())
-        shown = self.run_cmd_remove_key(key[-8:], key)
+        shown = self.run_cmd_remove_key(key[-8:], key, unit=None)  # no --unit: the one unit is used, and the prompt names it
+        self.assertNotIn("None", self.asked)
+        self.assertIn(self.house.name, self.asked)
         self.assertIn("REMOVED human: alpha spare", shown)
         self.assertIn("make approve", shown)
         self.assertNotIn(key, self.recipients_text())
@@ -1276,6 +1324,25 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["beta"][0])])  # the identity is another key's
         self.assertIn("nothing was added", str(caught.exception))
+
+    def test_a_key_that_decrypts_to_something_else_is_refused_by_the_comparison(self):
+        """age itself passes here (it decrypts without error), so only the comparison with the challenge can refuse."""
+        def fake_age(args, data, **kwargs):
+            return b"ciphertext" if "-r" in args else b"another message"
+
+        with mock.patch.object(seal, "age", side_effect=fake_age), self.assertRaises(seal.SealError) as caught:
+            seal.prove_key("age1" + "q" * 30, ["-i", "x"])
+        self.assertIn("returned something else", str(caught.exception))
+        seen = []
+
+        def honest_age(args, data, **kwargs):
+            if "-r" in args:
+                seen.append(data)
+                return b"locked"
+            return seen[0]
+
+        with mock.patch.object(seal, "age", side_effect=honest_age):
+            seal.prove_key("age1" + "q" * 30, ["-i", "x"])  # the same message back: accepted
 
 
 class Pure(unittest.TestCase):
