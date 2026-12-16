@@ -1,0 +1,32 @@
+#!/bin/sh
+# Drift check for the files this repository takes from repo-foundation (listed in .foundation-managed, one path per line,
+# no spaces). `update` rewrites foundation.manifest (copier runs it after a copy or update); `check` fails when a shared file
+# differs from the manifest. Change the template, not the copy: a local edit shows up here.
+top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)  # copier runs its task in a scratch copy with no .git
+cd "$top" || exit 1
+list=.foundation-managed
+manifest=foundation.manifest
+[ -f "$list" ] || { echo "manifest: no $list" >&2; exit 1; }
+sum() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+paths=$(grep -v '^#' "$list" | grep -v '^$')
+# shellcheck disable=SC2086  # paths hold no spaces, by the rule above
+now=$(sum $paths) || { echo "manifest: a path in $list is missing" >&2; exit 1; }
+case $1 in
+update)
+    printf '%s\n' "$now" > "$manifest"
+    ;;
+check)
+    [ -f "$manifest" ] || { echo "manifest: no $manifest (run: sh .githooks/manifest update)" >&2; exit 1; }
+    if [ "$now" != "$(cat "$manifest")" ]; then
+        echo "manifest: shared files differ from $manifest; change them in repo-foundation and run copier update" >&2
+        printf '%s\n' "$now" | diff "$manifest" - >&2
+        exit 1
+    fi
+    ;;
+*)
+    echo "usage: manifest update|check" >&2
+    exit 2
+    ;;
+esac

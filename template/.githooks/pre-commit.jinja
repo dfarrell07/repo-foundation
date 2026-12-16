@@ -1,0 +1,10 @@
+#!/bin/sh
+# Installed by `make install` (core.hooksPath). Runs the CI gate on what is staged, not on the working tree.
+top=$(git rev-parse --show-toplevel) || exit 1
+cd "$top" || exit 1
+[ -x .venv/bin/python ] || { echo "pre-commit: no .venv; run make install" >&2; exit 1; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/{{ project_name }}-hook.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+git checkout-index -a --prefix="$tmp/" || exit 1
+sh .githooks/manifest check || exit 1
+.venv/bin/python -m tools.{{ package }} check --content-root "$tmp"

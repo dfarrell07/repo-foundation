@@ -1,0 +1,385 @@
+"""PreToolUse guard for Claude Code (`.claude/settings.json` runs it before every tool call). Shared file: change it in
+repo-foundation. What is and is not enforced: docs/guard.md.
+
+It decides by path and by tool class, and exits 2 (block) or 0 (allow):
+- Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the file path is resolved (`~`, `$HOME`, `..`, symlinks, case on macOS)
+  and refused when a folder in it is `unlocked`, `private` or `originals` (in this project or in another checkout of it),
+  or it is the approval store or an identity file (`~/.config/house`, `identity*`, `*.key`, `*.pem`). Writes into
+  `sealed/` are refused too (reading ciphertext is fine), and so are writes to this guard and to `.claude/`.
+- Glob, Grep: the search path and the glob text are checked the same way. A search whose path (or the fixed start of a glob) is
+  another checkout's folder holding a protected folder, or is at or above a protected folder, is refused too.
+- Any other tool: each field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or `target`, is
+  checked like a file path (a `path` field that is not text is refused).
+- Bash, Monitor, PowerShell: a coarse text check of the command (see `check_command`). Bash is a SOFT boundary: no shell parsing is
+  claimed, so a determined command can slip past. The hard limits are file permissions, the OS and the unlock refusals.
+- Malformed input (not JSON, wrong types, a missing field of a checked tool) is refused, and so is a crash.
+Standard library only; run it as `python3 -I tools/foundation/guard.py < event.json`.
+"""
+
+import fnmatch
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+PATH_FIELD = {
+    "Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+    "LSP": "filePath",
+}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+SEARCH_TOOLS = {"Glob", "Grep"}
+SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
+WRITING_TOOL_NAME = re.compile(r"write|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)  # an unrecognised tool
+
+DENIED_DIRS = {"unlocked", "private", "originals"}  # in any path, inside this project or outside it (another checkout)
+SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
+KEY_NAMES = ("identity*", "*.key", "*.pem")  # matched against the file name, in any folder
+CONFIG_PARTS = (".config", "house")  # ~/.config/house: approval store, identity files, locks
+MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
+SELF_PROTECTED = ((".claude",), ("tools", "foundation", "guard.py"))  # project-relative; never written by an agent
+
+
+SELF_WHY = "the guard and the agent settings are changed by a person"
+SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude/guard.py next to a writing word is refused, a commit message too: "
+                    "put the message in a file and run `git commit -F file`)")
+
+
+def fold(text):
+    """Case-fold where the file system is case-insensitive by default (macOS, Windows)."""
+    return text.casefold() if sys.platform in ("darwin", "win32") else text
+
+
+def config_dirs():
+    found = [os.path.join(os.path.expanduser("~"), *CONFIG_PARTS)]
+    if os.environ.get("HOUSE_CONFIG"):
+        found.append(os.path.abspath(os.path.expanduser(os.environ["HOUSE_CONFIG"])))
+    return [fold(os.path.normpath(p)) for p in found] + [fold(os.path.realpath(p)) for p in found]
+
+
+def roots_of(root):
+    return {fold(os.path.normpath(str(root))), fold(os.path.realpath(str(root)))}
+
+
+def key_name(name):
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in KEY_NAMES)
+
+
+def path_parts(form):
+    """The folder and file names of an absolute path; the `private` of a macOS system path (/private/var ...) is not a name."""
+    parts = [p for p in form.split(os.sep) if p]
+    if len(parts) > 1 and parts[0] == "private" and parts[1] in MACOS_SYSTEM and form.startswith(os.sep):
+        parts = parts[1:]
+    return parts
+
+
+def refusal(form, roots, write):
+    """Why the absolute, normalised, folded path `form` is refused, or None. The protected folder names count wherever they
+    appear, so another checkout or worktree of this project is as protected as this one."""
+    for cfg in config_dirs():
+        if form == cfg or form.startswith(cfg + os.sep):
+            return "the approval store and identity files are for a person"
+    if key_name(os.path.basename(form)):
+        return "identity and key files are for a person"
+    parts = path_parts(form)
+    if DENIED_DIRS & set(parts):
+        return "unlocked, private and original data are for a person"
+    if write and SEALED_DIR in parts:
+        return "sealed bundles change only through the seal commands, run by a person"
+    inside = [base for base in roots if form.startswith(base + os.sep)]
+    if inside:  # only the deepest checkout root counts: a worktree under <main>/.claude/worktrees is its own project
+        base = max(inside, key=len)
+        rel = tuple(form[len(base) + 1:].split(os.sep))
+        if any(key_name(p) for p in rel):
+            return "identity and key files are for a person"
+        if write and any(rel[:len(own)] == own for own in SELF_PROTECTED):
+            return SELF_WHY
+    return None
+
+
+UNSET_VARIABLE = re.compile(r"\$(?:[A-Za-z_]|\{)")  # what expandvars leaves behind; a `$` in a file name (price$5) is not one
+
+
+def check_path(raw, cwd, write, root):
+    """Refusal text for one path as the tool names it, or None. Every spelling is checked: as written, with `$VAR` and `~`
+    expanded, lexically normalised (`..` folded) and symlink-resolved (the target of a link into private data is private)."""
+    if not raw or "\0" in raw or "`" in raw:
+        return "the path is empty or malformed"
+    expanded = os.path.expandvars(raw)
+    if UNSET_VARIABLE.search(expanded):
+        return "the path holds a variable that is not set"
+    roots = roots_of(root)
+    if write:  # the guard and settings of another worktree of this project are as protected as this one's
+        roots |= {fold(p) for p in checkouts(root)}
+    for spelling in {raw, expanded}:
+        full = os.path.join(cwd, os.path.expanduser(spelling))
+        for form in (os.path.normpath(full), os.path.realpath(full)):
+            why = refusal(fold(form), roots, write)
+            if why:
+                return why
+    return None
+
+
+def specific(part):
+    """Whether a glob part aims at a name rather than at nearly anything: it starts with a literal character or holds a literal
+    run of 3 or more (`p*`, `?rivate`, `[p]rivate`, `*vate`; not `*e*`, `?*`, `[a-z]*`, which routine searches use)."""
+    plain = re.sub(r"\[[^\]]*\]", "?", part)
+    return plain[:1] not in ("*", "?", "[", "{") or any(len(run) >= 3 for run in re.split(r"[*?\[\]{}]", plain))
+
+
+def check_pattern(text):
+    """A glob or search pattern is not a path: refuse one whose parts name a denied folder, key file or the config dir."""
+    flat = fold(text).replace("\\", "/")
+    flat = re.sub(rf"^/private/(?={'|'.join(MACOS_SYSTEM)}(?:/|$))", "/", flat)  # /private/var/folders/...: macOS system folders
+    if "/".join(CONFIG_PARTS) in flat:
+        return "the approval store and identity files are for a person"
+    for part in re.split(r"[/{},]", flat):
+        if part.strip("*") and specific(part) and any(fnmatch.fnmatchcase(name, part) for name in DENIED_DIRS):
+            return "unlocked, private and original data are for a person"
+        if key_name(part):
+            return "identity and key files are for a person"
+    return None
+
+
+GLOB_CHARS = re.compile(r"[*?\[{]")
+
+
+def checkouts(root):
+    """This checkout and its other git worktrees (a missing git, or no repository, leaves just this one)."""
+    found = {os.path.normpath(str(root)), os.path.realpath(str(root))}
+    try:
+        listing = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True,
+                                 timeout=5, check=False, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        listing = ""
+    for line in listing.splitlines():
+        if line.startswith("worktree "):
+            found |= {os.path.normpath(line[9:]), os.path.realpath(line[9:])}
+    return found
+
+
+def protected_dirs(checkout):
+    """The protected folders that exist directly in a checkout: private/, originals/ and <units_dir>/*/unlocked."""
+    found = [os.path.join(checkout, name) for name in ("private", "originals")]
+    found += glob.glob(os.path.join(glob.escape(checkout), "*", "*", "unlocked"))
+    return [p for p in found if os.path.isdir(p)]
+
+
+def check_search_dir(raw, cwd, root):
+    """Refusal text for a directory a search starts in, or None. A folder inside this project is searched as usual. Any other
+    folder is refused when it holds a protected folder directly (another checkout, a clone) or is above one (the parent of a
+    worktree, the home folder over this project)."""
+    expanded = os.path.expandvars(raw)
+    if UNSET_VARIABLE.search(expanded) or "\0" in raw or "`" in raw:
+        return "the path is empty or malformed"
+    own = roots_of(root)
+    known = [fold(p) for checkout in checkouts(root) for p in protected_dirs(checkout)]
+    for spelling in {raw, expanded}:
+        full = os.path.join(cwd, os.path.expanduser(spelling))
+        for form in {os.path.normpath(full), os.path.realpath(full)}:
+            folded = fold(form)
+            if any(folded == base or folded.startswith(base + os.sep) for base in own):
+                continue
+            above = folded.rstrip(os.sep) + os.sep
+            if protected_dirs(form) or any(p.startswith(above) for p in known):
+                return "a search there would reach unlocked, private or original data, which is for a person"
+    return None
+
+
+def pattern_start(pattern):
+    """The folder a glob starts in: its leading components up to the first one with a wildcard."""
+    parts = pattern.replace("\\", "/").split("/")
+    keep = []
+    for part in parts:
+        if GLOB_CHARS.search(part):
+            break
+        keep.append(part)
+    if keep == parts and len(keep) > 1:
+        keep = keep[:-1]  # a glob that names one file: its folder
+    return "/".join(keep) or ("/" if pattern.startswith("/") else ".")
+
+
+# Bash: a coarse check on the command text. It never parses the shell, so quoting, variables, globs and interpreters
+# defeat it; it catches the plain commands an agent writes by habit.
+NAME = "|".join(sorted(DENIED_DIRS))
+TOKEN = re.compile(r"""'[^']*'|"[^"]*"|[^\s;|&<>()]+""")
+SYSTEM_PATH = re.compile(r"/(?:tmp|var|usr|opt|etc|private/(?:var|tmp|etc))(?:/|$)")  # not this project's folders
+NOT_PLAIN = re.compile(r"[{}*?\[$~`\\'\"]")  # a word with one of these may name anything, whatever it starts with
+SEGMENT_END = re.compile(r";|&&|\|\||(?<!>)\||\n|(?<![>&])&(?![>&])")  # ; && || | newline and a lone &
+CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
+KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
+CONFIG_WORD = re.compile(r"\.config/house\b|HOUSE_CONFIG", re.I)
+COMMANDS = re.compile(
+    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])(?:seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key)(?![\w=.-])"
+    r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
+    re.I,
+)
+SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
+SELF_WORD = re.compile(r"(?<![\w.-])\.claude(?![\w.-])|(?<![\w-])guard\.py(?![\w-])", re.I)  # also bare: `cp x .claude`
+SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|tools/foundation)", re.I)  # later words are relative to it
+SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
+SELF_WRITING = re.compile(
+    r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
+    r"|(?<![\w.-])git\s+(?:-\S+\s+)*(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
+    r"|(?<![\w.-])sed(?![\w.-])[^;&|\n]*\s-[A-Za-z]*i",
+    re.I,
+)
+WRITING = re.compile(
+    r"(?<![\d&])>|\b(?:tee|cp|mv|rm|rmdir|sed|dd|ln|touch|install|truncate|chmod|shred|unlink|rsync|perl|awk|python3?)\b"
+    r"|\bgit\s+(?:-\S+\s+)*(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
+    re.I,
+)
+
+
+def plain_system_path(word):
+    """Whether the word is a path under /tmp, /var, /usr, /opt, /etc or a macOS system folder that no `..`, brace, glob,
+    variable or `~` can bend elsewhere. (A symlink made earlier in /tmp can still lead back into a project: a soft spot.)"""
+    return (word.startswith("/") and not NOT_PLAIN.search(word) and ".." not in word.split("/")
+            and bool(SYSTEM_PATH.match(os.path.normpath(word))))
+
+
+def names_denied_folder(text):
+    """Whether a word of the command is a path, or a bare unquoted word, that has a denied folder as one of its parts."""
+    for token in TOKEN.findall(text):
+        word = token.strip("'\"")
+        if token[0] in "'\"" and "/" not in word:
+            continue  # a quoted word without a slash is a pattern or prose, not a path
+        if plain_system_path(word):
+            continue  # /tmp/x/private/y, /private/var/folders/...
+        if DENIED_DIRS & {part.casefold() for part in re.split(r"[/\\=,:{}\s()$`]", word)}:
+            return True
+    return False
+
+
+def writes_self(text):
+    """Whether a command writes to the guard or `.claude/`: a redirect into it, or a writing command in a segment that names it
+    (or that follows a `cd` into it). Reading it (cat, sed -n, git diff, running the guard on an event) is fine."""
+    inside = False
+    for segment in SEGMENT_END.split(text):
+        inside = inside or bool(SELF_DIR.search(segment))
+        named = inside or bool(SELF_WORD.search(segment))
+        for target in re.findall(r">+\|?\s*(\S+)", segment):
+            if SELF_WORD.search(target) or (inside and not target.startswith("&") and target != "/dev/null"):
+                return True
+        if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
+            return True
+    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|guard\.py)", text))
+
+
+def check_command(command):
+    """Refusal text for a shell command, or None."""
+    text = command
+    if COMMANDS.search(text):
+        return "sealing, unlocking and approving run in a person's terminal, not under an agent"
+    if CONFIG_WORD.search(text):
+        return "the approval store and identity files are for a person"
+    if KEY_WORD.search(text):
+        return "identity and key files are for a person"
+    if CD_WORD.search(text) or names_denied_folder(text):
+        return "the command names unlocked, private or original data, which is for a person (a commit message or PR body that names it counts: put it in a file, `git commit -F file`)"
+    if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
+        return "sealed bundles change only through the seal commands, run by a person"
+    if writes_self(text):
+        return SELF_COMMAND_WHY
+    return None
+
+
+def text_field(tool_input, key, required=True):
+    """The string at `key`, None when optional and absent; a wrong type or a missing required field raises ValueError."""
+    if key not in tool_input:
+        if required:
+            raise ValueError(f"the tool call has no {key}")
+        return None
+    if not isinstance(tool_input[key], str):
+        raise ValueError(f"the tool call's {key} is not text")
+    return tool_input[key]
+
+
+PATH_KEY = re.compile(r"path", re.I)
+PATH_LIKE_LAST_WORD = {"file", "files", "source", "sources", "destination", "destinations", "uri", "uris", "target", "targets"}
+
+
+def path_like(key):
+    """Whether a field name says it holds a path: `path` anywhere in it, or `file`, `source`, `destination`, `uri` or
+    `target` as its last word (`file`, `sourceFile`, `dest_uri`, not `file_text` or `profile`)."""
+    if PATH_KEY.search(key):
+        return "path"
+    words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", key).casefold())
+    return "like" if words and words[-1] in PATH_LIKE_LAST_WORD else None
+
+
+def check_unrecognised(tool, tool_input, cwd, root):
+    """A tool this guard does not know (MCP, a later addition): every field that looks like a path is checked as one. A
+    field with `path` in its name that is not text (or a list of text) is refused; for the other names, other types are skipped."""
+    paths = []
+    for key, value in tool_input.items():
+        kind = path_like(key)
+        if not kind:
+            continue
+        values = value if isinstance(value, list) else [value]
+        for item in values:
+            if isinstance(item, str):
+                paths.append(item)
+            elif kind == "path":
+                raise ValueError(f"the tool call's {key} is not text")
+    if not paths:
+        return None  # nothing path-like to check
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise ValueError("the event has no absolute cwd")
+    write = bool(WRITING_TOOL_NAME.search(tool))
+    for path in paths:
+        found = check_path(path, cwd, write, root)
+        if found:
+            return found
+    return None
+
+
+def decide(event, root=ROOT):
+    """Refusal text for a tool event, or None to allow. Raises ValueError for a malformed event."""
+    if not isinstance(event, dict):
+        raise ValueError("the event is not an object")
+    tool, tool_input, cwd = event.get("tool_name"), event.get("tool_input"), event.get("cwd")
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        raise ValueError("the event has no tool_name and tool_input")
+    known = tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS
+    if not known:
+        return check_unrecognised(tool, tool_input, cwd, root)
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise ValueError("the event has no absolute cwd")
+    if tool in PATH_FIELD:
+        return check_path(text_field(tool_input, PATH_FIELD[tool]), cwd, tool in WRITE_TOOLS, root)
+    if tool in SEARCH_TOOLS:
+        where = text_field(tool_input, "path", required=False)
+        pattern = text_field(tool_input, "pattern")  # Glob: a path glob; Grep: a regular expression, not checked
+        glob_filter = text_field(tool_input, "glob", required=False)  # Grep's file filter
+        found = check_path(where, cwd, False, root) if where else None
+        for text in (pattern if tool == "Glob" else None, glob_filter):
+            found = found or (check_pattern(text) if text else None)
+        if found:
+            return found
+        base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
+        found = check_search_dir(base, cwd, root)
+        return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
+    return check_command(text_field(tool_input, "command"))
+
+
+def main(stream=None, root=ROOT):
+    """0 allows, 2 blocks. Anything unexpected blocks: Claude Code lets a call through on every other failure status."""
+    try:
+        event = json.load(stream or sys.stdin)
+        why = decide(event, root)
+    except Exception as err:  # fail closed, whatever went wrong
+        print(f"blocked: the guard could not read this tool call ({type(err).__name__}: {err})", file=sys.stderr)
+        return 2
+    if why:
+        print(f"blocked: {why} (docs/guard.md)", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

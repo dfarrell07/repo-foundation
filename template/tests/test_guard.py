@@ -1,0 +1,556 @@
+"""The agent guard (tools/foundation/guard.py) and the settings that call it: docs/guard.md says what is and is not enforced."""
+
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.foundation import guard  # noqa: E402
+
+PROJECT = Path(__file__).resolve().parents[1]
+GUARD = PROJECT / "tools" / "foundation" / "guard.py"
+KEY_FIELD = {"Read": "file_path", "MultiEdit": "file_path", "Write": "file_path", "Edit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+class GuardCase(unittest.TestCase):
+    def setUp(self):
+        """A project with a unit holding sealed/ and unlocked/, private/, originals/ and notes/, and a home with a config dir."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.root, self.home, self.outside = base / "proj", base / "home", base / "outside"
+        for d in ("houses/h/sealed", "houses/h/unlocked/human", "private", "originals", "notes", "tools"):
+            (self.root / d).mkdir(parents=True)
+        (self.home / ".config" / "house").mkdir(parents=True)
+        self.outside.mkdir()
+        (self.root / "houses/h/sealed/human.age").write_text("x")
+        (self.root / "houses/h/unlocked/human/a.txt").write_text("x")
+        (self.root / "notes/a.md").write_text("x")
+        (self.home / ".config/house/approved.json").write_text("{}")
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("HOUSE_CONFIG", None)
+
+    def why(self, tool, tool_input, cwd=None):
+        return guard.decide({"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or self.root)}, self.root)
+
+    def path_why(self, tool, path, cwd=None):
+        return self.why(tool, {KEY_FIELD[tool]: str(path)}, cwd)
+
+    def assert_blocked(self, tool, tool_input, cwd=None):
+        self.assertIsNotNone(self.why(tool, tool_input, cwd), (tool, tool_input))
+
+    def assert_allowed(self, tool, tool_input, cwd=None):
+        self.assertIsNone(self.why(tool, tool_input, cwd), (tool, tool_input))
+
+
+class Files(GuardCase):
+    def test_denied_places_for_every_file_tool(self):
+        for tool in ("Read", "Write", "Edit", "NotebookEdit"):
+            for path in (
+                "houses/h/unlocked/human/a.txt",
+                "houses/h/unlocked",
+                "private/a.pdf",
+                "originals/scan.pdf",
+                "deep/er/private/x",
+                "identity-human.txt",
+                "notes/server.key",
+                "notes/cert.pem",
+                str(self.home / ".config/house/approved.json"),
+                "~/.config/house/identity-agent.txt",
+            ):
+                with self.subTest(tool=tool, path=path):
+                    self.assertIsNotNone(self.path_why(tool, path))
+
+    def test_normal_files_are_allowed(self):
+        for tool in ("Read", "Write", "Edit", "NotebookEdit"):
+            for path in ("notes/a.md", "tools/x.py", "README.md", "houses/h/sealed/human.age" if tool == "Read" else "notes/b.md",
+                         "privately.md", "originals-list.md", "not-private/x", str(self.outside / "x.txt")):
+                with self.subTest(tool=tool, path=path):
+                    self.assertIsNone(self.path_why(tool, path))
+
+    def test_agents_read_sealed_ciphertext_but_never_write_it(self):
+        self.assertIsNone(self.path_why("Read", "houses/h/sealed/human.age"))
+        for tool in ("Write", "Edit", "NotebookEdit"):
+            for path in ("houses/h/sealed/human.age", "houses/h/sealed/new.age", "houses/h/sealed/.x.sealing"):
+                with self.subTest(tool=tool, path=path):
+                    self.assertIn("sealed", self.path_why(tool, path))
+
+    def test_traversal_does_not_get_past(self):
+        for path in ("notes/../private/a.pdf", "notes/../../proj/private/a.pdf", "./houses/h/../h/unlocked/human/a.txt",
+                     "notes/./../originals/x", "houses//h//unlocked/human/a.txt"):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Read", path))
+        self.assertIsNotNone(self.path_why("Read", "../private/a.pdf", cwd=self.root / "notes"))
+        self.assertIsNotNone(self.path_why("Read", "a.pdf", cwd=self.root / "private"))
+        self.assertIsNotNone(self.path_why("Read", "../.config/house/approved.json", cwd=self.home / "x"))
+
+    def test_home_spellings_do_not_get_past(self):
+        for path in ("~/.config/house/approved.json", "$HOME/.config/house/approved.json", "${HOME}/.config/house/x",
+                     "~/.config/house/../house/approved.json", "~/.config/../.config/house"):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Read", path))
+        self.assertIsNone(self.path_why("Read", "~/notes.md"))
+
+    def test_an_unset_variable_or_a_bad_path_is_refused(self):
+        for path in ("$NOT_SET_ANYWHERE/x", "notes/`id`/x", "notes/a\0b", ""):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Read", path))
+
+    def test_house_config_variable_moves_the_store(self):
+        elsewhere = self.outside / "cfg"
+        elsewhere.mkdir()
+        with mock.patch.dict(os.environ, {"HOUSE_CONFIG": str(elsewhere)}):
+            self.assertIsNotNone(self.path_why("Read", elsewhere / "approved.json"))
+            self.assertIsNotNone(self.path_why("Read", self.home / ".config/house/approved.json"))
+
+    def test_symlinks_are_followed(self):
+        links = {
+            "notes/to-private": self.root / "private",
+            "notes/to-unlocked": self.root / "houses/h/unlocked",
+            "notes/to-store": self.home / ".config/house",
+            "notes/to-file": self.root / "private/a.pdf",
+            "notes/to-sealed": self.root / "houses/h/sealed",
+        }
+        (self.root / "private/a.pdf").write_text("x")
+        for name, target in links.items():
+            (self.root / name).symlink_to(target)
+        (self.outside / "out-private").symlink_to(self.root / "private")
+        (self.root / "notes/chain").symlink_to(self.root / "notes/to-private")
+        for path in ("notes/to-private/a.pdf", "notes/to-unlocked/human/a.txt", "notes/to-store/approved.json", "notes/to-file",
+                     "notes/chain/a.pdf", str(self.outside / "out-private/a.pdf"), "notes/to-private/new-file.txt"):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Read", path))
+        self.assertIsNotNone(self.path_why("Write", "notes/to-sealed/human.age"))
+        self.assertIsNone(self.path_why("Read", "notes/to-sealed/human.age"))
+        (self.root / "notes/loop").symlink_to(self.root / "notes/loop")
+        self.assertIsNone(self.path_why("Read", "notes/loop"))  # a loop is no reason to refuse, nor to crash
+
+    def test_case_is_folded_only_where_the_file_system_folds_it(self):
+        for system, folds in (("darwin", True), ("linux", False)):
+            with mock.patch.object(sys, "platform", system):
+                for path in ("Private/a.pdf", "HOUSES/h/Unlocked/x", "PROJ/../Private", "IDENTITY-human.txt", "a.KEY"):
+                    with self.subTest(system=system, path=path):
+                        self.assertEqual(self.path_why("Read", path) is not None, folds)
+                self.assertIsNotNone(self.path_why("Read", "private/a.pdf"))
+                for path in (self.home / ".config/House/approved.json", str(self.root).upper() + "/PRIVATE/x"):
+                    self.assertEqual(self.path_why("Read", path) is not None, folds, path)
+
+    def test_a_missing_or_retyped_field_is_malformed(self):
+        for tool, tool_input in (("Read", {}), ("Write", {"path": "notes/a.md"}), ("Edit", {"file_path": ["x"]}),
+                                 ("NotebookEdit", {"file_path": "x"}), ("Write", {"file_path": None})):
+            with self.subTest(tool=tool, tool_input=tool_input), self.assertRaises(ValueError):
+                self.why(tool, tool_input)
+
+    def test_protected_names_count_in_any_checkout(self):
+        other = self.outside / "wt"
+        for d in ("private", "originals", "houses/h/unlocked", "houses/h/sealed", "notes"):
+            (other / d).mkdir(parents=True)
+        for tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path in (other / "private/a.pdf", other / "originals/x", other / "houses/h/unlocked/human/a.txt", "/x/private/a"):
+                with self.subTest(tool=tool, path=str(path)):
+                    self.assertIsNotNone(self.path_why(tool, path))
+        self.assertIsNotNone(self.path_why("Write", other / "houses/h/sealed/x.age"))
+        self.assertIsNone(self.path_why("Read", other / "houses/h/sealed/x.age"))
+        self.assertIsNone(self.path_why("Read", other / "notes/a.md"))
+
+    def test_a_second_git_worktree_is_protected(self):
+        def git(*args, cwd):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                           cwd=cwd, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main", cwd=self.root)
+        git("add", "notes", cwd=self.root)
+        git("commit", "-qm", "t", cwd=self.root)
+        wt = self.outside / "second"
+        git("worktree", "add", "-q", str(wt), "-b", "other", cwd=self.root)
+        for d in ("private", "houses/h/unlocked/human", "houses/h/sealed"):
+            (wt / d).mkdir(parents=True)
+        for path in (wt / "private/a.pdf", wt / "houses/h/unlocked/human/a.txt"):
+            with self.subTest(path=str(path)):
+                self.assertIsNotNone(self.path_why("Read", path, cwd=self.root))
+                self.assertIsNotNone(self.path_why("Read", path, cwd=wt))
+        self.assertIsNotNone(self.path_why("Write", wt / "houses/h/sealed/x.age", cwd=wt))
+        for tool in ("Write", "Edit", "MultiEdit"):
+            for rel in ("tools/foundation/guard.py", ".claude/settings.json", ".claude/hooks/x.sh"):
+                with self.subTest(tool=tool, rel=rel):
+                    self.assertIsNotNone(self.path_why(tool, wt / rel, cwd=self.root))
+        self.assertIsNone(self.path_why("Read", wt / "tools/foundation/guard.py", cwd=self.root))
+        self.assertIsNone(self.path_why("Write", wt / "notes/a.md", cwd=self.root))
+        self.assertIsNotNone(self.why("Grep", {"pattern": "x", "path": str(wt / "private")}, cwd=self.root))
+        self.assertIsNone(self.path_why("Read", wt / "notes/a.md", cwd=wt))
+
+    def test_a_nested_worktree_edits_its_own_docs_but_not_its_guard(self):
+        def git(*args, cwd):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                           cwd=cwd, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main", cwd=self.root)
+        git("add", "notes", cwd=self.root)
+        git("commit", "-qm", "t", cwd=self.root)
+        wt = self.root / ".claude" / "worktrees" / "wt"
+        git("worktree", "add", "-q", str(wt), "-b", "nested", cwd=self.root)
+        for tool in ("Write", "Edit"):
+            for cwd in (wt, self.root):
+                for rel in ("docs/guard.md", "tests/test_x.py", "notes/a.md"):
+                    with self.subTest(tool=tool, cwd=cwd.name, rel=rel):
+                        self.assertIsNone(self.nested_why(tool, wt / rel, wt, cwd))
+                for rel in (".claude/settings.json", "tools/foundation/guard.py"):
+                    with self.subTest(tool=tool, cwd=cwd.name, rel=rel):
+                        self.assertIsNotNone(self.nested_why(tool, wt / rel, wt, cwd))
+        self.assertIsNotNone(self.nested_why("Write", self.root / ".claude/settings.json", wt, wt))
+        self.assertIsNotNone(self.nested_why("Write", self.root / "tools/foundation/guard.py", wt, wt))
+
+    def nested_why(self, tool, path, root, cwd):
+        return guard.decide({"tool_name": tool, "tool_input": {KEY_FIELD[tool]: str(path)}, "cwd": str(cwd)}, root)
+
+    def test_macos_system_paths_are_not_this_projects_private_folder(self):
+        for path in ("/private/var/folders/ab/cd/T/x", "/private/tmp/x", "/private/etc/hosts"):
+            with self.subTest(path=path):
+                self.assertIsNone(self.path_why("Read", path))
+        for path in ("/private/a", "/private/var/x/private/a", "/private/varx/a", "/private"):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Read", path))
+
+    def test_the_guard_and_the_settings_are_not_written_by_an_agent(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path in ("tools/foundation/guard.py", ".claude/settings.json", ".claude/hooks/x.sh", "./.claude/../.claude/settings.local.json",
+                         "notes/../tools/foundation/guard.py"):
+                with self.subTest(tool=tool, path=path):
+                    self.assertIsNotNone(self.path_why(tool, path))
+        for path in (".claude/settings.json", "tools/foundation/guard.py"):
+            self.assertIsNone(self.path_why("Read", path))
+        self.assertIsNone(self.path_why("Edit", "tools/foundation/seal.py"))
+        self.assertIsNone(self.path_why("Edit", "notes/.claude.md"))
+
+    def test_a_dollar_sign_is_refused_only_as_a_variable_reference(self):
+        for path in ("notes/price$5.md", "notes/a$.md", "notes/$5", "notes/a$-b", "notes/cost$"):
+            with self.subTest(path=path):
+                self.assertIsNone(self.path_why("Read", path))
+        for path in ("$NOT_SET_ANYWHERE/x", "notes/${NOT_SET_ANYWHERE}/x", "notes/a$_NOPE"):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.path_why("Read", path))
+
+    def test_unrecognised_tools_are_checked_by_their_path_fields(self):
+        for tool, tool_input in (("MultiEdit", {"file_path": "private/a", "edits": []}), ("LSP", {"filePath": "private/a"}),
+                                 ("mcp__fs__read", {"filePath": "private/a"}), ("mcp__fs__x", {"target_path": "~/.config/house/x"}),
+                                 ("Other", {"paths": ["notes/a.md", "originals/x"]}), ("Other", {"Path": "houses/h/unlocked/x"}),
+                                 ("mcp__fs__write_file", {"path": "houses/h/sealed/x.age"}), ("Other", {"path": "$NOT_SET_ANYWHERE"}),
+                                 ("mcp__fs__copy", {"source": "private/a", "destination": "/x/y"}),
+                                 ("mcp__fs__copy", {"source": "notes/a.md", "destination": "originals/y"}),
+                                 ("mcp__fs__x", {"file": "private/a"}), ("mcp__fs__x", {"sources": ["notes/a.md", "private/a"]}),
+                                 ("mcp__fs__x", {"uri": "file:///x/private/a"}), ("mcp__fs__x", {"target": "houses/h/unlocked/x"}),
+                                 ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"})):
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assert_blocked(tool, tool_input)
+        for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("Other", {"url": "https://x", "paths": []}),
+                                 ("mcp__fs__x", {"file_text": "private/a is prose"}), ("mcp__fs__x", {"profile": "private"}),
+                                 ("mcp__fs__x", {"source": {"type": "url"}, "target": 5}), ("LSP", {"filePath": "notes/a.md"}),
+                                 ("mcp__fs__read", {"path": "houses/h/sealed/x.age"})):
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assert_allowed(tool, tool_input)
+        with self.assertRaises(ValueError):
+            self.why("LSP", {})
+
+    def test_a_path_field_that_is_not_text_is_refused(self):
+        for tool_input in ({"path": 5}, {"path": None}, {"path": {"a": "private/a"}}, {"paths": ["notes/a.md", 3]},
+                           {"paths": 7}, {"filePath": True}):
+            with self.subTest(tool_input=tool_input), self.assertRaises(ValueError):
+                self.why("mcp__fs__x", tool_input)
+
+
+class Search(GuardCase):
+    def test_search_paths_and_globs(self):
+        for tool_input in ({"pattern": "*", "path": str(self.root / "private")},
+                           {"pattern": "**/unlocked/**"}, {"pattern": "houses/*/unlocked/*"},
+                           {"pattern": "private/{a,b}"}, {"pattern": "**/*.key"}, {"pattern": "**/identity*"},
+                           {"pattern": "*", "path": "~/.config/house"}, {"pattern": "**/*", "path": "originals"},
+                           {"pattern": ".config/house/*"}, {"pattern": "p*/a"}, {"pattern": "[p]rivate/a"}, {"pattern": "orig?nals/*"},
+                           {"pattern": "**/unlock*/**"}):
+            with self.subTest(glob=tool_input):
+                self.assert_blocked("Glob", tool_input)
+        for tool_input in ({"pattern": "TODO", "path": "private"}, {"pattern": "x", "glob": "**/unlocked/**"},
+                           {"pattern": "x", "path": "../private", "glob": "*.md"}, {"pattern": "x", "path": "~/.config/house"}):
+            with self.subTest(grep=tool_input):
+                self.assert_blocked("Grep", tool_input, cwd=self.root / "notes")
+        for pattern in ("p*", "?rivate", "[p]rivate", "*vate", "priv*", "orig?nals", "unlock*", "*vate/a", "**/[!x]rivate/*"):
+            with self.subTest(pattern=pattern):
+                self.assert_blocked("Glob", {"pattern": pattern})
+                self.assert_blocked("Grep", {"pattern": "x", "glob": pattern})
+        for pattern in ("*e*", "*a*", "?*", "[a-z]*", "src/**/*e*", "**/*o*", "*.py", "*test*", "*t*", "docs/*"):
+            with self.subTest(pattern=pattern):
+                self.assert_allowed("Glob", {"pattern": pattern})
+                self.assert_allowed("Grep", {"pattern": "x", "glob": pattern})
+        self.assert_allowed("Glob", {"pattern": "**/*.md"})
+        self.assert_allowed("Glob", {"pattern": "/private/var/folders/ab/*.md"})  # macOS keeps /var there
+        self.assert_blocked("Glob", {"pattern": "/private/a/*.md"})
+        self.assert_allowed("Glob", {"pattern": "*.py", "path": str(self.root / "tools")})
+        self.assert_allowed("Grep", {"pattern": "private", "glob": "*.md"})  # a regular expression is not a path
+        self.assert_allowed("Grep", {"pattern": "x", "path": "notes"})
+
+    def make_checkouts(self):
+        """A second git worktree of the project (with private/ and a unit's unlocked/), a plain clone and a clean folder."""
+        def git(*args, cwd):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                           cwd=cwd, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main", cwd=self.root)
+        git("add", "notes", cwd=self.root)
+        git("commit", "-qm", "t", cwd=self.root)
+        wt = self.outside / "second"
+        git("worktree", "add", "-q", str(wt), "-b", "other", cwd=self.root)
+        (wt / "private").mkdir()
+        (wt / "houses/h/unlocked/human").mkdir(parents=True)
+        clone = self.outside / "clone"
+        (clone / "originals").mkdir(parents=True)
+        unit = self.outside / "unit-clone"
+        (unit / "houses/h/unlocked").mkdir(parents=True)
+        clean = self.outside / "clean"
+        (clean / "notes").mkdir(parents=True)
+        return wt, clone, unit, clean
+
+    def test_a_search_of_another_checkout_or_above_a_protected_folder_is_refused(self):
+        wt, clone, unit, clean = self.make_checkouts()
+        for where in (wt, clone, unit, self.outside, self.outside.parent, self.root.parent, "/", str(wt) + "/", wt / "notes/..",
+                      self.root / "notes/../../outside/second"):
+            for tool_input in ({"pattern": "x", "path": str(where)}, {"pattern": "**/*.md", "path": str(where)}):
+                for tool in ("Grep", "Glob"):
+                    with self.subTest(tool=tool, where=str(where)):
+                        self.assert_blocked(tool, tool_input)
+        for pattern in (f"{wt}/**/*.md", f"{clone}/*", f"{unit}/*.md", f"{self.outside}/**/*.md", f"{self.root.parent}/*/notes/*",
+                        f"{wt}/*", "../outside/second/**",
+                        f"{wt}/README.md", f"{wt}/[n]otes/*", f"{wt}/{{notes,x}}/*"):
+            with self.subTest(pattern=pattern):
+                self.assert_blocked("Glob", {"pattern": pattern})
+        self.assert_blocked("Glob", {"pattern": "**/*.md", "path": "../../outside/second"}, cwd=self.root / "notes")
+        self.assert_blocked("Glob", {"pattern": "second/*", "path": str(self.outside)})
+        self.assert_blocked("Grep", {"pattern": "x", "path": "../.."}, cwd=self.root / "notes")
+
+    def test_a_search_inside_this_project_or_a_clean_folder_is_allowed(self):
+        wt, clone, unit, clean = self.make_checkouts()
+        for tool in ("Grep", "Glob"):
+            for where in (self.root, self.root / "notes", self.root / "tools", clean, clean / "notes", wt / "notes"):
+                with self.subTest(tool=tool, where=str(where)):
+                    self.assert_allowed(tool, {"pattern": "x" if tool == "Grep" else "*.md", "path": str(where)})
+        self.assert_allowed("Glob", {"pattern": f"{clean}/**/*.md"})
+        self.assert_allowed("Glob", {"pattern": f"{wt}/notes/*.md"})
+        self.assert_allowed("Glob", {"pattern": "**/*.md", "path": "notes"})
+        self.assert_allowed("Glob", {"pattern": "*.md", "path": ".."}, cwd=self.root / "notes")  # the project root itself
+
+    def test_malformed_search_input(self):
+        for tool, tool_input in (("Glob", {}), ("Glob", {"pattern": 1}), ("Grep", {}), ("Grep", {"pattern": "x", "path": 3}),
+                                 ("Grep", {"pattern": "x", "glob": ["a"]})):
+            with self.subTest(tool=tool, tool_input=tool_input), self.assertRaises(ValueError):
+                self.why(tool, tool_input)
+
+
+class Shell(GuardCase):
+    def test_the_self_write_refusal_names_the_commit_file_way(self):
+        why = guard.check_command("git commit -m 'Docs: rm .claude/guard.py note'")
+        self.assertIn("git commit -F file", why)
+        self.assertIn(".claude/guard.py", why)
+
+    BLOCKED = (
+        "cat private/a.pdf", "ls houses/h/unlocked", "cat ./houses/h/unlocked/human/a.txt", "cat ../private/a.pdf",
+        "cd private && cat a.pdf", "cd 'originals'", "grep -r x originals/", "cp notes/a.md private/a.md",
+        "cat ~/.config/house/approved.json", "cat $HOME/.config/house/approved.json", "ls ~/.config/house",
+        "HOUSE_CONFIG=/x make check", "cat notes/server.key", "cat identity-human.txt", "cat ~/.config/house/identity-agent.txt",
+        "cat Private/A.pdf", "tar c houses/h/unlocked | wc -c",
+        "make seal HOUSE=h B=human", "make unlock HOUSE=h B=agent", "make approve HOUSE=h", "make -s lock HOUSE=h B=human",
+        "make add-yubikey OWNER=a KIND=primary", "make agent-key OUT=x", "gmake recovery-key", "make HOUSE=h B=human seal",
+        ".venv/bin/python -m tools.foundation --house h seal human", "python3 tools/foundation/__main__.py approve",
+        "echo x > houses/h/sealed/human.age", "rm houses/h/sealed/human.age", "cp x houses/h/sealed/", "tee houses/h/sealed/a < x",
+        "sed -i s/a/b/ houses/h/sealed/human.recipients", "python3 -c 'open(1)' houses/h/sealed/x",
+        "grep -r ssn private", "ls private", "tar c originals | wc", "rg x unlocked", "ls originals; echo done", "cat /x/y/private/a",
+        "cat /private/var/../../Users/x/proj/private/a", "git commit -m x; cat private", 'git commit -m "$(cat private/a)"',
+        "python3 -mtools.foundation unlock", "python3 -m  tools.foundation lock", "git checkout -- houses/h/sealed/",
+        "git restore houses/h/sealed/human.age", "sed -i s/a/b/ .claude/settings.json", "echo x >> tools/foundation/guard.py",
+        "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf", "ls --ignore=private",
+        "sh -c 'make unlock'", "make check; make seal", "git commit -m 'Docs: x' && make approve",
+        # message text is not skipped: a commit message or PR body that names a protected folder is refused (use `git commit -F file`)
+        "git commit -m 'Docs: the private/ folder'", 'git commit -sm "Docs: describe the private/ folder"',
+        "git tag -a v1 -m 'private/ notes'", "gh pr create --title 'x' --body 'mention private/ folder' --base main",
+        "gh issue comment 4 --body 'the private/ folder'", "git commit -m 'a' -m 'b originals/'",
+        "git commit --allow-empty -m <(cat<private/a>/tmp/o)", "git commit -m x>private/a", "gh pr comment 1 --body x<private/a",
+        "git commit -m 'Docs: make sure reviewers approve'", "gh pr create --title 'x' --body 'run make unlock and read private/'",
+        # a quote in a system path can hide a `..`
+        'cat /tmp/"../.."/Users/x/proj/private/a', "cat /tmp/'..'/'..'/Users/x/proj/private/a", 'cat /tmp/..""/../Users/x/private/a',
+        'git status; cat -b "private/a"', 'git log; sort -m "private/a"', 'git log; rsync -am "private/" /tmp/out',
+        """echo git; echo " -m '"; cat private/a; echo "'" """, "gh pr create --title t & cat -b private/a",
+        "gh pr create --title t\ncat -b private/a", "git commit -m x || cat --message private/a", "cat -b 'unlocked/h/a'",
+        "git commit -m 'x'; cat private/a", "git commit -m 'it's; cat private/a", "gh pr view 1 --body private/a",
+        "gh pr create $(cat -b private/a)", "git commit -m x -m \"`cat private/a`\"", "git commit -m \"$(cat private/a)\"",
+        "git commit -m \"$HOME\" private/a", "gh pr create --title t --body \"$(cat private/a)\"", "git log -m private/a",
+        "git commit -b private/a", "git commit --amend -t private/a", "gh pr create --message-file private/a",
+        # system paths are skipped only when they are plain
+        "cat /var/{x,../../Users/me/proj/private/a}", "cat /tmp/{x,../Users/me/proj/private/a}", "cat /tmp/*/private/a",
+        "cat /tmp/$X/private/a", "cat /tmp/~/private/a", "cat /tmp/../Users/x/private/y", "cat /tmp/x/../private/a",
+        "cat /tmp/?x/private/a", "cat /usr/`pwd`/private/a", "cat /etc/{a,private/b}",
+        # the guard and the settings: reading is fine, writing is not
+        "cp x .claude", "cp /tmp/x .claude/settings.json", "cd tools/foundation && cp /tmp/g guard.py", "cd .claude && cp /tmp/x settings.json",
+        "cat x > .claude/settings.json", "echo {} >.claude/settings.json", "cat x >| .claude/settings.json", "echo x | tee .claude/s",
+        "echo x | tee tools/foundation/guard.py", "mv .claude .claude.old", "sed -i.bak s/a/b/ guard.py", "sed --in-place s/a/b/ .claude/x",
+        "python3 -c 'open(0)' .claude/settings.json", "python3 evil.py .claude/settings.json", "git diff --output=.claude/x",
+        "git pull && cat x > .claude/settings.json", "git checkout HEAD~5 -- tools/foundation/guard.py", "rsync -a x/ .claude/",
+        "git stash && git checkout old -- .claude/", "ln -sf /tmp/x .claude", "touch .claude", "chmod 777 guard.py", "awk '{print}' x > guard.py",
+        "sh -c 'cp x .claude'", "exec 3> .claude/x", "perl -pi -e 1 guard.py",
+        "sed -n 'p;w .claude/x' a", "git commit -m x -- private/a",
+    )
+    ALLOWED = (
+        "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
+        "ls notes", "cat notes/a.md", "git commit -s -m 'Notes: add a page'", "python3 -m unittest discover -s tests",
+        "cat houses/h/sealed/human.age", "ls houses/h/sealed", "ls -la /private/var/folders", "cat /private/tmp/x",
+        "git log --oneline 2>&1 | head", "echo private-ish", "git diff -- tools/foundation/guard.py", "make clock-check",
+        "ls houses/h/sealed 2>&1", "cat privately.md", "echo identity", "grep -n 'unlocked' notes/a.md",
+        "git commit -s -F msg.txt", "make check B=lock", "make test B=seal", "jq .key x.json",
+        "cat /tmp/x/private/y", "ls /private/var/folders", "git diff -- .claude/settings.json", "cat .claude/settings.json",
+        "python3 -m unittest tests.test_guard", "cat notes/price$5.md", "grep -rn x notes", "git log --oneline -- tools/foundation",
+        "git commit -s -m 'Docs: a plain message'", "gh pr create --title 'x' --body 'a plain body' --base main", "ls /var/log", "ls /private/var/folders", "cat /tmp/x/private/y", "cat /usr/share/x/private/y",
+        "python3 -I tools/foundation/guard.py < event.json", "python3 -I guard.py < event.json", "cat .claude/settings.json | python3 -m json.tool",
+        "sed -n 1,40p tools/foundation/guard.py", "git diff -- .claude/ > /tmp/d", "git diff .claude/settings.json", "cat tools/foundation/guard.py",
+        "ls .claude", "head -5 .claude/settings.json 2>&1", "grep -n hooks .claude/settings.json", "git log -p -- tools/foundation/guard.py | head",
+        "diff .claude/settings.json /tmp/x", "cd tools/foundation && cat guard.py", "git show HEAD:tools/foundation/guard.py > /tmp/g",
+        "cat notes/.claude.md", "git commit -m 'costs $5'", "wc -l tests/test_guard.py",
+    )
+
+    def test_blocked_commands(self):
+        for command in self.BLOCKED:
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+                self.assert_blocked("Monitor", {"command": command})
+                self.assert_blocked("PowerShell", {"command": command})
+
+    def test_allowed_commands(self):
+        for command in self.ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
+    def test_a_commit_message_that_names_a_protected_folder_is_refused_with_a_hint(self):
+        for command in ("git commit -m 'Docs: the private/ folder'", "gh pr create --title t --body 'see originals/ here'"):
+            with self.subTest(command=command):
+                self.assertIn("git commit -F", self.why("Bash", {"command": command}))
+        self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
+
+    def test_writing_commands_that_name_the_guard_or_settings_are_refused(self):
+        for command in ("curl -o .claude/settings.json http://x", "wget -O guard.py http://x", "node -e 'x' .claude/s",
+                        "tar -C .claude -xf /tmp/x.tar", "unzip x.zip -d .claude", "echo x | sponge guard.py"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_malformed_commands(self):
+        for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
+            with self.subTest(tool_input=tool_input), self.assertRaises(ValueError):
+                self.why("Bash", tool_input)
+
+    def test_the_known_soft_spots_are_documented_as_soft(self):
+        # These pass on purpose: Bash is a soft boundary (docs/guard.md). A change that starts catching them needs the docs updated.
+        for command in ("cat pri\"\"vate/a.pdf", "cat priv*/a.pdf", "d=pri; cat ${d}vate/a.pdf", "ln -s ~/proj /tmp/s; cat /tmp/s/private/a"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        text = (PROJECT / "docs" / "guard.md").read_text()
+        self.assertIn("soft boundary", text)
+
+
+class Events(GuardCase):
+    def run_main(self, text):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            rc = guard.main(io.StringIO(text), self.root)
+        return rc, err.getvalue()
+
+    def event(self, tool, tool_input):
+        return json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(self.root)})
+
+    def test_exit_codes(self):
+        self.assertEqual(self.run_main(self.event("Read", {"file_path": "notes/a.md"})), (0, ""))
+        rc, err = self.run_main(self.event("Read", {"file_path": "private/a.pdf"}))
+        self.assertEqual(rc, 2)
+        self.assertTrue(err.startswith("blocked:"), err)
+
+    def test_malformed_input_fails_closed(self):
+        for text in ("", "not json", "[]", "null", "{}", '{"tool_name": "Read"}', '{"tool_name": 1, "tool_input": {}}',
+                     '{"tool_name": "Read", "tool_input": []}',
+                     '{"tool_name": "Read", "tool_input": {"file_path": "notes/a.md"}}',  # no cwd
+                     '{"tool_name": "Read", "tool_input": {"file_path": "notes/a.md"}, "cwd": "relative"}',
+                     '{"tool_name": "Bash", "tool_input": {"command": 5}, "cwd": "/"}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.run_main(text)[0], 2)
+
+    def test_a_crash_blocks(self):
+        with mock.patch.object(guard, "decide", side_effect=RecursionError("deep")):
+            rc, err = self.run_main("{}")
+        self.assertEqual(rc, 2)
+        self.assertIn("RecursionError", err)
+
+    def test_other_tools_pass(self):
+        for tool in ("WebFetch", "Task", "mcp__x__y", "TodoWrite"):
+            self.assertEqual(self.run_main(self.event(tool, {"url": "x"}))[0], 0, tool)
+
+    def test_the_script_runs_as_the_hook_does(self):
+        def run(text):
+            return subprocess.run([sys.executable, "-I", str(GUARD)], input=text, capture_output=True, text=True, timeout=30)
+
+        ok = run(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "README.md"}, "cwd": str(PROJECT)}))
+        self.assertEqual((ok.returncode, ok.stderr), (0, ""))
+        no = run(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "private/x"}, "cwd": str(PROJECT)}))
+        self.assertEqual(no.returncode, 2)
+        self.assertEqual(run("{").returncode, 2)
+
+
+class Settings(unittest.TestCase):
+    """.claude/settings.json belongs to the project, but the guard hook and the deny rules must stay in it."""
+
+    def setUp(self):
+        self.settings = json.loads((PROJECT / ".claude" / "settings.json").read_text())
+
+    def test_the_hook_runs_the_guard_and_blocks_on_any_failure(self):
+        commands = [h["command"] for entry in self.settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
+        (command,) = [c for c in commands if "tools/foundation/guard.py" in c]
+        self.assertIn("CLAUDE_PROJECT_DIR", command)
+        self.assertTrue(command.rstrip().endswith("|| exit 2"), command)  # Claude Code lets a call through on status 1
+        entry = next(e for e in self.settings["hooks"]["PreToolUse"] if command in [h["command"] for h in e["hooks"]])
+        self.assertIn(entry.get("matcher", ""), ("", "*"))  # every tool, so an unknown or later-added tool is seen
+
+    def expected_deny(self):
+        """The deny rules a rendered project must have: every one is checked, so removing any single rule fails."""
+        units = re.search(r'^units_dir\s*=\s*"([^"]+)"', (PROJECT / "policy.toml").read_text(), re.M).group(1)
+        places = [f"/{units}/*/unlocked/**", "**/unlocked/**", "/private/**", "/originals/**", "**/identity*", "**/*.key", "**/*.pem",
+                  "~/.config/house/**"]
+        rules = [f"{tool}({place})" for tool in ("Read", "Edit") for place in places]
+        rules += [f"Edit(/{units}/*/sealed/**)", "Edit(/tools/foundation/guard.py)", "Edit(/.claude/**)"]
+        rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-yubikey", "recovery-key", "agent-key")]
+        rules += ["Bash(python3 -m tools.foundation:*)", "Bash(.venv/bin/python -m tools.foundation:*)"]
+        return rules
+
+    def test_no_default_mode_is_committed(self):
+        def keys(value):
+            if isinstance(value, dict):
+                for k, v in value.items():
+                    yield k
+                    yield from keys(v)
+            elif isinstance(value, list):
+                for v in value:
+                    yield from keys(v)
+
+        self.assertNotIn("defaultMode", set(keys(self.settings)))
+
+    def test_every_deny_rule_is_present(self):
+        """.claude/settings.json is written once and never updated by `copier update`: a project made before a rule was added
+        fails here until its owner adds the rule by hand."""
+        deny = self.settings["permissions"]["deny"]
+        for rule in self.expected_deny():
+            with self.subTest(rule=rule):
+                self.assertIn(rule, deny)
+        self.assertFalse([d for d in deny if d.startswith("Read(") and "sealed" in d])  # ciphertext stays readable
+
+
+if __name__ == "__main__":
+    unittest.main()

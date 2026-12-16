@@ -1,0 +1,33 @@
+"""`python3 -m tools.{{ package }} check`: the gate every hook, CI and `make check` runs. Project checks go in check()."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from tools.foundation import __main__ as foundation
+from tools.foundation import policy
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def check(root, git_root=None):
+    """Problems in `root` (the working tree, or the staged content the hook exports); `git_root` lists the tracked paths."""
+    pol = policy.load(root / "policy.toml")
+    problems = policy.violations(policy.tracked(git_root or root), pol["files"], root)
+    return problems + foundation.check_all(root)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="tools.{{ package }}")
+    ap.add_argument("cmd", choices=["check"])
+    ap.add_argument("--content-root", help="check this exported copy of the index (the pre-commit hook)")
+    args = ap.parse_args(argv)
+    problems = check(Path(args.content_root).resolve(), ROOT) if args.content_root else check(ROOT)
+    for p in problems:
+        print(p, file=sys.stderr)
+    print(f"check: {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

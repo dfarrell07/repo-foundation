@@ -1,0 +1,181 @@
+"""`python3 -m tools.foundation <command>`: sealed bundles for one house (--house ID). Key commands need a person at a
+terminal and refuse to run under an agent program."""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from . import policy, seal
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def owners(root=ROOT):
+    found = policy.load(Path(root) / "policy.toml").get("keys", {}).get("owners", [])
+    for owner in found:
+        if not isinstance(owner, str) or not re.fullmatch(r"[a-z]+", owner):
+            raise seal.SealError(f"policy.toml [keys] owners: {owner!r} is not an owner name (lowercase letters only)")
+    return found
+
+
+def house_dir(root, house):
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", house or ""):
+        raise seal.SealError("--house ID is required (lowercase letters, digits, dashes)")
+    d = Path(root) / seal.units_dir(root) / house
+    if not d.is_dir():
+        raise seal.SealError(f"no such house: {house}")
+    return d
+
+
+def check_all(root):
+    """Problems in every house's bundles (the gate)."""
+    problems, own = [], owners(root)
+    for d in sorted((Path(root) / seal.units_dir(root)).glob("*/")):
+        for name in seal.BUNDLES:
+            found = seal.check_bundle(d, name, own)
+            if name == "human" and not own and (d / "sealed" / "human.age").exists():
+                found.append(f"{d.name}/human: policy.toml [keys] owners is empty")
+            problems += found
+    return problems
+
+
+def need_person():
+    if not sys.stdin.isatty() or os.environ.get("CLAUDECODE") or seal.agents_running():
+        raise seal.SealError("this step is for a person at a terminal, with no agent program running")
+
+
+def identity_path(name):
+    return os.environ.get("HOUSE_IDENTITY") or str(seal.config_dir() / f"identity-{name}.txt")
+
+
+def cmd_add_yubikey(args):
+    need_person()
+    d = house_dir(ROOT, args.house)
+    if args.kind not in ("primary", "spare"):
+        raise seal.SealError("a YubiKey is a primary or a spare key")
+    if args.owner not in owners():
+        raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
+    print(f"Plug in only the key to enroll ({args.owner} {args.kind}). It will ask for a PIN, then a touch.")
+    key = seal.new_yubikey(f"{args.owner}-{args.kind}", args.serial)
+    print(f"New recipient: {key}")
+    if input(f"Type the last 8 characters ({key[-8:]}) to add it: ").strip() != key[-8:]:
+        raise seal.SealError("not confirmed; nothing added")
+    seal.add_recipient(d, ["human"], args.owner, args.kind, key)
+    print("Added to human.recipients. Next: make approve, then make unlock, make seal (re-wraps the data), make lock.")
+
+
+def cmd_recovery_key(args):
+    need_person()
+    d = house_dir(ROOT, args.house)
+    print("Run this on a computer that is offline, then switch it off or keep it offline until the paper is stored.")
+    gen = seal.run_tool(["age-keygen"], capture_output=True, text=True)
+    pub = re.search(r"public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
+    if gen.returncode or not pub:
+        raise seal.SealError("age-keygen failed")
+    secret = "\n".join(ln for ln in gen.stdout.splitlines() if ln.startswith("AGE-SECRET-KEY-")) + "\n"
+    print("Choose a passphrase for the paper copy; keep it apart from the paper.")
+    armored = seal.run_tool(["age", "-p", "-a"], input=secret.encode(), stdout=subprocess.PIPE)
+    if armored.returncode:
+        raise seal.SealError("age -p failed; nothing added")
+    print("Print this block, store it in two off-site places, then clear the screen:\n")
+    print(armored.stdout.decode())
+    seal.add_recipient(d, ["human"], "offline", "recovery", pub.group(1))
+    print("Added to human.recipients. Next: make approve, make unlock, make seal, make lock.")
+
+
+def cmd_agent_key(args):
+    need_person()
+    d = house_dir(ROOT, args.house)
+    out = Path(args.out).resolve()
+    if out.exists() or ROOT in out.parents:
+        raise seal.SealError(f"{out} exists or is inside the repository; write it elsewhere")
+    gen = seal.run_tool(["age-keygen", "-o", str(out)], capture_output=True, text=True)
+    pub = re.search(r"(age1[a-z0-9]+)", gen.stderr + gen.stdout)
+    if gen.returncode or not pub:
+        raise seal.SealError("age-keygen failed")
+    os.chmod(out, 0o600)
+    seal.add_recipient(d, ["agent"], "agent", "agent", pub.group(1))
+    print(f"Identity written to {out} (mode 600): move it into the agent tier of the vault, then delete the file.")
+
+
+def cmd_approve(args):
+    need_person()
+    d = house_dir(ROOT, args.house)
+    for name in seal.BUNDLES:
+        _, rec, _, _ = seal.paths(d, name)
+        if rec.exists():
+            changes = seal.recipient_changes(d, name)
+            print(f"--- {name}.recipients: changes since the last approval on this computer")
+            print("\n".join(changes) if changes else "none (the keys are the ones you approved before)")
+    print("Compare each fingerprint with the other owner out loud (call or in person).")
+    if input("Have you checked these keys with the other owner? Type yes: ").strip() != "yes":
+        raise seal.SealError("not approved")
+    for name in seal.BUNDLES:  # check all before recording any
+        if seal.paths(d, name)[1].exists():
+            problems = seal.check_recipients(name, seal.parse_recipients(seal.paths(d, name)[1].read_text()), owners())
+            if problems:
+                raise seal.SealError("; ".join(problems))
+    for name in seal.BUNDLES:
+        if seal.paths(d, name)[1].exists():
+            seal.approve(d, name, owners())
+    print("approved on this computer")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="tools.foundation")
+    ap.add_argument("--house")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for n in ("seal", "unlock", "lock"):
+        p = sub.add_parser(n)
+        p.add_argument("bundle", choices=seal.BUNDLES)
+        if n == "seal":
+            p.add_argument("--force", action="store_true")
+        if n == "lock":
+            p.add_argument("--discard", action="store_true")
+    sub.add_parser("check")
+    p = sub.add_parser("backup")
+    p.add_argument("dest")
+    p = sub.add_parser("verify-backup")
+    p.add_argument("dest")
+    p = sub.add_parser("add-yubikey")
+    p.add_argument("owner")
+    p.add_argument("kind")
+    p.add_argument("--serial")
+    sub.add_parser("recovery-key")
+    p = sub.add_parser("agent-key")
+    p.add_argument("--out", required=True)
+    sub.add_parser("approve")
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "check":
+            problems = check_all(ROOT)
+            if problems:
+                print("\n".join(problems))
+            return 1 if problems else 0
+        if args.cmd == "backup":
+            print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
+        elif args.cmd == "verify-backup":
+            print(f"verified {seal.verify_backup(args.dest)} files")
+        elif args.cmd in ("seal", "unlock", "lock"):
+            d = house_dir(ROOT, args.house)
+            if args.cmd == "seal":
+                print("sealed" if seal.seal(d, args.bundle, owners(), args.force) else "unchanged")
+            elif args.cmd == "unlock":
+                files = seal.unlock(d, args.bundle, identity_path(args.bundle), owners())
+                print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
+            else:
+                print("locked" if seal.lock(d, args.bundle, args.discard) else "already locked")
+        else:
+            {"add-yubikey": cmd_add_yubikey, "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key,
+             "approve": cmd_approve}[args.cmd](args)
+    except seal.SealError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

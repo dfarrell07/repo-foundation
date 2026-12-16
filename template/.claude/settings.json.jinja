@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(/{{ units_dir }}/*/unlocked/**)",
+      "Read(**/unlocked/**)",
+      "Read(/private/**)",
+      "Read(/originals/**)",
+      "Read(**/identity*)",
+      "Read(**/*.key)",
+      "Read(**/*.pem)",
+      "Read(~/.config/house/**)",
+      "Edit(/{{ units_dir }}/*/unlocked/**)",
+      "Edit(**/unlocked/**)",
+      "Edit(/private/**)",
+      "Edit(/originals/**)",
+      "Edit(**/identity*)",
+      "Edit(**/*.key)",
+      "Edit(**/*.pem)",
+      "Edit(~/.config/house/**)",
+      "Edit(/{{ units_dir }}/*/sealed/**)",
+      "Edit(/tools/foundation/guard.py)",
+      "Edit(/.claude/**)",
+      "Bash(make seal:*)",
+      "Bash(make unlock:*)",
+      "Bash(make lock:*)",
+      "Bash(make approve:*)",
+      "Bash(make add-yubikey:*)",
+      "Bash(make recovery-key:*)",
+      "Bash(make agent-key:*)",
+      "Bash(python3 -m tools.foundation:*)",
+      "Bash(.venv/bin/python -m tools.foundation:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PROJECT_DIR}/tools/foundation/guard.py\" || exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,88 @@
+# The agent guard
+
+`.claude/settings.json` gives Claude Code two layers. Both are about keeping an agent away from data and keys that are
+for a person. Neither replaces file permissions.
+
+## What is enforced
+
+1. **Permission rules** (`permissions.deny`): Claude Code itself refuses Read and Edit/Write on
+   `{{ units_dir }}/*/unlocked/**`, `private/**`, `originals/**`, `identity*`, `*.key`, `*.pem` and
+   `~/.config/house/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
+   refuses `make seal|unlock|lock|approve|add-yubikey|recovery-key|agent-key` and `python3 -m tools.foundation`.
+   Reading `*.age` files is allowed: they are ciphertext.
+2. **A PreToolUse hook** (`tools/foundation/guard.py`) runs before every tool call and exits 2 to block:
+   - Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the path is resolved before the check (`~`, `$HOME`, `..`,
+     symlinks, upper and lower case on macOS and Windows). A symlink into private data is private data. A variable that is
+     not set (`$NAME`, `${NAME}`) is refused; a `$` in a file name is not. The folder names `unlocked`, `private` and
+     `originals` (and writes under `sealed`) count wherever they appear in the path, so another checkout or worktree of
+     the project is as protected as this one. The macOS system paths `/private/var`, `/private/tmp` and `/private/etc` are
+     not this project's `private` folder. Writes to `tools/foundation/guard.py` and `.claude/` are refused (the deny rules
+     say the same), so an agent cannot switch its own guard off. `Edit(/.claude/**)` blocks every agent write under
+     `.claude/`, including project skills, agents and commands: add those by hand or from a person's session.
+   - Glob, Grep: the search path and the glob text. A search is also refused when its path (or the fixed start of the
+     glob, `/x/wt/**/*.md` starts in `/x/wt`) is another checkout's folder holding `private/`, `originals/` or
+     `{{ units_dir }}/*/unlocked` directly, or is at or above such a folder: the parent of a worktree, or the home folder
+     over this project. Folders inside this project are searched as usual (an omitted path is the project too). The
+     other checkouts are the git worktrees of this one, plus any folder the search names. A glob part is refused when
+     it can match a protected name and starts with a literal character or holds a literal run of 3 or more (`p*`,
+     `?rivate`, `[p]rivate`, `*vate`); routine parts such as `*e*`, `?*`, `[a-z]*` and `*.py` are allowed.
+   - A git worktree inside this project (`.claude/worktrees/x`) counts as its own checkout: a path is compared with the
+     deepest checkout root holding it, so the worktree's docs and tests can be edited while its `.claude/` and guard stay
+     protected.
+   - Any other tool: every field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or
+     `target` (`sourceFile`, `dest_uri`; not `file_text`), is checked like a file path. A `path` field that is not text
+     (or a list of text) is refused.
+   - Bash, Monitor, PowerShell: see below.
+   - Input that is not valid JSON, or a checked tool call with a missing or retyped field, is blocked. So is a crash of
+     the guard or a missing Python (the hook command ends in `|| exit 2`; other failure statuses would let the call through).
+
+## What is not enforced (Bash is a soft boundary)
+
+The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that
+has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),
+a key or identity file, the config folder or `HOUSE_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
+writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
+the plain commands an agent writes by habit. It does not stop a command that builds the name at run time, quotes it
+apart, uses a glob or a variable, goes through an interpreter or another program, or changes the directory first. A
+quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One more thing is skipped, narrowly:
+
+- Absolute paths under `/tmp`, `/var`, `/usr`, `/opt`, `/etc` and the macOS system paths: only a plain one, with no `..`
+  part, brace, `*`, `?`, `[`, `$`, `~`, backtick, backslash or quote character.
+
+Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
+folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file
+with the Write tool and run `git commit -F file` (or `gh ... --body-file file`), or avoid the protected words. The same
+holds for `.claude/guard.py`: a commit message that names it next to a writing word (`rm`, `cp`, `tar`, `node`, ...) is
+refused, and the refusal says to use `git commit -F file`. Read-only commands over `.claude` that use a writing
+program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose output is redirected, and the like) may be refused too: read the file with Read.
+
+Reading the guard and the settings is allowed (`cat`, `sed -n`, `git diff`, `python3 -I tools/foundation/guard.py <
+event.json`); a redirect into them, `cp`, `mv`, `tee`, `sed -i` and the like in a command that names them (`.claude`
+with or without a slash, `guard.py`) or that follows a `cd` into them are refused. Other soft spots:
+
+- A symlink made earlier in `/tmp` (`ln -s ~/proj /tmp/s`, then `cat /tmp/s/private/a`) leads past the `/tmp` skip: a
+  known soft spot, as the guard does not follow links named in a shell command.
+- No deny rule `Read(**/private/**)` or `Read(**/originals/**)` is in the settings: on macOS they could match
+  `/private/var/...`, where the system keeps `/var` and `/tmp`, so Grep and Glob of those folders rely on this guard.
+
+- Whether Glob and Grep skip git-ignored folders by default is not verified here, so do not rely on a search from the
+  project root missing `unlocked/`; the guard checks the search path and glob, not the files a search would find.
+- MCP and other tools that take no path field are not looked at.
+- Between the check and the use, a path can change (a race). Settings and the guard are plain files in the project; a
+  person reviews changes to them.
+- A bare unquoted word such as `private` in prose (`echo private`) is refused too, as is a shell command that names
+  `make lock` in a quoted `sh -c` string.
+- The hook has no timeout setting here. If Claude Code's own hook timeout expires, or the guard cannot start in time, the
+  call goes through (a timeout is a non-blocking error); only a crash or exit status 2 blocks.
+
+The hard limits are elsewhere: owner-only file permissions on the key files, the OS account boundary, and the unlock and
+key commands refusing to run without a person at a terminal or while an agent program is running (`docs/keys-runbook.md`).
+Unlocked working copies are git-ignored and never tracked (`policy.toml` denies them).
+
+## Changing it
+
+`tools/foundation/guard.py`, `tests/test_guard.py` and this file come from repo-foundation: change them there. The project
+owns `.claude/settings.json` (add allow rules or hooks as needed), and `copier update` never rewrites it (it is
+`skip_if_exists`). So when the template adds a deny rule, an existing project has to add it by hand: the test
+`test_every_deny_rule_is_present` lists every rule and fails until it is there. It also fails if the guard hook is removed,
+or if the file sets `defaultMode`: a committed mode outranks the user's own and makes every session ask.

@@ -1,0 +1,153 @@
+"""Render the template into scratch repositories and run what a generated project runs."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+COPIER = [sys.executable, "-m", "copier"]
+
+
+def sh(cmd, cwd, check=True):
+    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and done.returncode:
+        raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
+    return done
+
+
+def git_init(path):
+    sh(["git", "init", "-q", "-b", "main"], path)
+    sh(["git", "config", "user.email", "t@example.invalid"], path)
+    sh(["git", "config", "user.name", "t"], path)
+    sh(["git", "config", "commit.gpgsign", "false"], path)
+    sh(["git", "config", "core.hooksPath", "/dev/null"], path)
+
+
+def snapshot_template(dst):
+    """The working tree of the template as a committed git repository (copier reads templates from git)."""
+    shutil.copytree(ROOT, dst, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__"))
+    git_init(dst)
+    sh(["git", "add", "-A"], dst)
+    sh(["git", "commit", "-qm", "t"], dst)
+    sh(["git", "tag", "v0.0.1"], dst)
+
+
+class Render(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.tpl = self.tmp / "tpl"
+        snapshot_template(self.tpl)
+
+    def copy(self, name, **answers):
+        dest = self.tmp / name
+        dest.mkdir()
+        git_init(dest)
+        args = [a for k, v in answers.items() for a in ("-d", f"{k}={v}")]
+        sh([*COPIER, "copy", "--trust", "--defaults", *args, str(self.tpl), str(dest)], dest)
+        return dest
+
+    def test_engine_project_passes_its_own_gate(self):
+        dest = self.copy("demo", project_name="demo")
+        sh(["make", "gate", f"PY={sys.executable}"], dest)
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+    def test_unit_dir_is_a_question_and_the_project_passes_with_it(self):
+        default = self.copy("demo", project_name="demo")
+        self.assertIn('units_dir = "houses"', (default / "policy.toml").read_text())
+        self.assertIn("houses/first/unlocked/", (default / "docs" / "keys-runbook.md").read_text())
+        dest = self.copy("plotsdemo", project_name="plotsdemo", units_dir="plots")
+        self.assertIn('units_dir = "plots"', (dest / "policy.toml").read_text())
+        self.assertIn("plots/first/unlocked/", (dest / "docs" / "keys-runbook.md").read_text())
+        self.assertIn("docs/keys-runbook.md", (dest / ".foundation-managed").read_text())
+        sh(["make", "gate", f"PY={sys.executable}"], dest)
+        (dest / "plots" / "x").mkdir(parents=True)
+        done = sh([sys.executable, "-m", "tools.foundation", "--house", "x", "lock", "human"], dest, check=False)
+        self.assertNotIn("no such house", done.stderr + done.stdout)
+        gone = sh([sys.executable, "-m", "tools.foundation", "--house", "y", "lock", "human"], dest, check=False)
+        self.assertIn("no such house", gone.stderr + gone.stdout)
+
+    def test_units_dir_reserved_names_are_rejected(self):
+        for bad in ("unlocked", "tools", "docs", "sealed", ".github", "Bad"):
+            dest = self.tmp / f"bad{bad.strip('.')}"
+            dest.mkdir()
+            git_init(dest)
+            done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", f"units_dir={bad}",
+                       str(self.tpl), str(dest)], dest, check=False)
+            self.assertNotEqual(done.returncode, 0, bad)
+
+    def test_unallowed_sealed_to_gets_a_hint(self):
+        dest = self.copy("demo", project_name="demo")
+        pol = dest / "policy.toml"
+        pol.write_text(pol.read_text().replace('"*.sealed-to", ', ""))
+        (dest / "houses" / "a" / "sealed").mkdir(parents=True)
+        (dest / "houses" / "a" / "sealed" / "human.sealed-to").write_text("x\n")
+        sh(["git", "add", "-A"], dest)
+        done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
+        self.assertIn('add "*.sealed-to"', done.stderr)
+
+    def test_without_engine_make_help_works(self):
+        dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
+        done = sh(["make", "help"], dest)
+        self.assertIn("gate", done.stdout)
+        sh(["make", "gate"], dest)
+
+    def test_claude_skeleton_follows_units_dir_and_engine(self):
+        dest = self.copy("plotsdemo", project_name="plotsdemo", units_dir="plots")
+        settings = (dest / ".claude" / "settings.json").read_text()
+        self.assertIn("Read(/plots/*/unlocked/**)", settings)
+        self.assertNotIn("defaultMode", settings)
+        self.assertIn("plots/*/unlocked/**", (dest / "docs" / "guard.md").read_text())
+        for managed in ("tools/foundation/guard.py", "tests/test_guard.py", "docs/guard.md"):
+            self.assertIn(managed, (dest / ".foundation-managed").read_text())
+        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
+        self.assertFalse((lite / ".claude").exists())
+        self.assertFalse((lite / "docs" / "guard.md").exists())
+
+    def test_rendered_files_carry_no_private_names(self):
+        """Generic leftovers always; real private names only when RF_PRIVATE_NAMES (comma separated) is set."""
+        dest = self.copy("demo", project_name="demo")
+        private = [n.strip().lower() for n in os.environ.get("RF_PRIVATE_NAMES", "").split(",") if n.strip()]
+        if not private:
+            print("RF_PRIVATE_NAMES unset: skipping the private-name deny list", file=sys.stderr)
+        for tree, words in ((dest, ["dfarrell", *private]), (ROOT, private)):
+            for path in tree.rglob("*"):
+                if (path.is_file() and not {".git", ".venv", "__pycache__"} & set(path.parts)
+                        and path.name != ".copier-answers.yml" and path != Path(__file__).resolve()):
+                    text = path.read_text(errors="ignore").lower()
+                    for word in words:
+                        self.assertNotIn(word, text, f"{word} in {path}")
+
+    def test_drift_is_detected(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "foundation" / "seal.py").write_text("# edited\n")
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+
+    def test_without_engine_only_shared_hook_scripts(self):
+        dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
+        self.assertFalse((dest / "tools").exists())
+        self.assertFalse((dest / "foundation.mk").exists())
+        self.assertIn("LITE_REPO", (dest / ".githooks" / "pyfind").read_text())
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+    def test_update_keeps_project_files_and_replays_template_changes(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "policy.toml").write_text((dest / "policy.toml").read_text() + "# mine\n")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        (self.tpl / "template" / "tools" / "foundation" / "seal.py").write_text(
+            (self.tpl / "template" / "tools" / "foundation" / "seal.py").read_text() + "\n# new in template\n")
+        sh(["git", "commit", "-qam", "change"], self.tpl)
+        sh(["git", "tag", "v0.0.2"], self.tpl)
+        sh([*COPIER, "update", "--trust", "--defaults", "--vcs-ref", "v0.0.2"], dest)
+        self.assertIn("# new in template", (dest / "tools" / "foundation" / "seal.py").read_text())
+        self.assertIn("# mine", (dest / "policy.toml").read_text())
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

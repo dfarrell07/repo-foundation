@@ -1,0 +1,18 @@
+# What may be tracked. One file, used by the hook, CI and `make check`.
+
+[repo]
+name = "{{ project_name }}"
+# Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
+units_dir = "{{ units_dir }}"
+
+# Globs (case-insensitive): a pattern without "/" matches the basename, one with "/" the full path; "*" never crosses "/",
+# "**/" matches zero or more directories. A path passes when it matches allow and not deny.
+[files]
+allow = ["*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
+         ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", "foundation.mk", "requirements*.txt"]
+deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*"]
+max_mib = 5
+
+[keys]
+# Owners who each need a primary key in the human bundle.
+owners = []

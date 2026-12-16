@@ -1,0 +1,24 @@
+PY ?= .venv/bin/python
+
+.PHONY: help install {% if with_engine %}check test {% endif %}gate drift
+
+help: ## list the targets
+	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+install: ## create .venv from requirements-dev.txt and install the git hooks
+	python3 -m venv .venv
+	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
+	git config core.hooksPath .githooks
+
+{% if with_engine %}check: ## policy and project checks (what the pre-commit hook and CI run)
+	$(PY) -m tools.{{ package }} check
+
+test: ## unit tests
+	$(PY) -m unittest discover -s tests
+
+{% endif %}drift: ## shared files still match foundation.manifest
+	sh .githooks/manifest check
+
+gate: drift{% if with_engine %} check test{% endif %} ## everything a commit must pass
+
+{% if with_engine %}include foundation.mk{% endif %}

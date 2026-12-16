@@ -1,0 +1,65 @@
+_subdirectory: template
+_min_copier_version: "9.4"
+_answers_file: .copier-answers.yml
+
+_exclude:
+  - copier.yml
+  - "~*"
+  - "*.py[co]"
+  - __pycache__
+  - .git
+  - .DS_Store
+  - "{% if not with_engine %}tools{% endif %}"
+  - "{% if not with_engine %}tests{% endif %}"
+  - "{% if not with_engine %}docs/runs.md{% endif %}"
+  - "{% if not with_engine %}docs/keys-runbook.md{% endif %}"
+  - "{% if not with_engine %}docs/guard.md{% endif %}"
+  - "{% if not with_engine %}.claude{% endif %}"
+  - "{% if not with_engine %}foundation.mk{% endif %}"
+  - "{% if not with_engine %}.github{% endif %}"
+  - "{% if not with_engine %}.githooks/pre-commit{% endif %}"
+
+# Files the project owns: written once, never overwritten by `copier update`.
+_skip_if_exists:
+  - AGENTS.md
+  - CLAUDE.md
+  - README.md
+  - policy.toml
+  - Makefile
+  - .gitignore
+  - requirements-dev.txt
+  - docs/decisions.md
+  - .claude/settings.json
+  - "tools/{{ package }}"
+
+# After a copy or an update, rewrite the drift manifest of the shared files.
+_tasks:
+  - sh .githooks/manifest update
+
+project_name:
+  type: str
+  help: "Short name of the project (a repository name, lowercase), e.g. first-project"
+  validator: "{% if not project_name|regex_search('^[a-z][a-z0-9-]*$') %}lowercase letters, digits, dashes{% endif %}"
+
+package:
+  type: str
+  help: "The project's Python package under tools/ (its own checks live there)"
+  default: "{{ project_name }}"
+  validator: "{% if not package|regex_search('^[a-z][a-z0-9_]*$') %}lowercase letters, digits, underscores{% endif %}"
+
+env_prefix:
+  type: str
+  help: "Upper-case prefix of the environment variable naming the repo for hooks (ACME gives ACME_REPO)"
+  default: "{{ project_name | upper | replace('-', '_') }}"
+
+with_engine:
+  type: bool
+  help: "Install the sealed-bundle engine (tools/foundation) and the Python CI gate? (false: shared hook scripts only)"
+  default: true
+
+units_dir:
+  type: str
+  help: "Folder holding the sealed units, one sub-folder per unit (policy.toml [repo] units_dir)"
+  default: houses
+  when: "{{ with_engine }}"
+  validator: "{% if not units_dir|regex_search('^[a-z][a-z0-9_-]*$') or units_dir in ['unlocked', 'private', 'originals', 'tools', 'tests', 'docs', 'sealed'] or units_dir.startswith('.git') %}lowercase letters, digits, dashes, underscores; not unlocked, private, originals, tools, tests, docs, sealed{% endif %}"

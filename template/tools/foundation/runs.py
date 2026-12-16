@@ -1,0 +1,321 @@
+"""Unattended agent runs and alerts that reach a phone.
+
+A project supplies its own prompts, its ALLOWED tool list, its schedule and the name of each person's standing session;
+this module runs `claude -p` safely and says truthfully whether an alert reached a phone. Lessons built in:
+
+- A run is told its tool limits up front (`limits_text`), because a Bash call must match one allowed entry exactly and
+  agents wrap allowed commands in loops and pipes, which are refused. Never fix that by widening the allow list.
+- An alert counts as delivered only when the receiving session's own transcript shows PushNotification answered
+  "Mobile push requested" without an error. "The message was sent" proves nothing: a session without Remote Control
+  swallowed alerts for weeks.
+"""
+
+import contextlib
+import datetime
+import json
+import os
+import re
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+# Bounded wait for the receiving session to finish its turn and call PushNotification: 90 s covers a busy turn; an
+# idle session, or an immediate failure such as Remote Control inactive, returns as soon as the tool_result lands.
+CONFIRM_WAIT = 90
+CONFIRM_POLL = 1
+SILENT = "no PushNotification confirmation within wait"
+PUSH_CONFIRMED = "Mobile push requested"
+RC_INACTIVE = "Remote Control inactive"
+RUN_LIMIT = 4 * 3600  # seconds one claude run may take
+GRACE = 5  # seconds between TERM and KILL for a run that hit its limit
+SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.-]{0,80}")  # a session's name, safe inside the sender's prompt
+# A run uses the login, not an API key or another provider, and does not inherit another session's identity.
+DROP_ENV = re.compile(r"ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDECODE$|CLAUDE_CONFIG_DIR$")
+
+
+def clean_env(env=None):
+    return {k: v for k, v in (os.environ if env is None else env).items() if not DROP_ENV.match(k)}
+
+
+def _run(cmd, timeout, **kw):
+    """subprocess.run that, on the time limit, ends the whole process group (claude's children too): TERM, a short
+    grace, then KILL even when the leader already exited (a child may ignore TERM). Raises TimeoutExpired as run
+    does."""
+    with subprocess.Popen(cmd, start_new_session=True, **kw) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=GRACE)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def limits_text(examples):
+    """What to tell every unattended run (--append-system-prompt) so it does not ask for what dontAsk denies.
+    `examples`: two or three allowed commands, in backticks."""
+    return (
+        f"Unattended run: a Bash call must be exactly one allowed command, such as {examples}, with no for or while "
+        "loop, pipe, &&, ; or redirect: make one call per item. Read files with Read, Glob and Grep, never cat, rg or "
+        "cut. A denied call is not retried another way."
+    )
+
+
+def run_result(out):
+    """The run's JSON result (claude -p --output-format json) as a dict, or None when unreadable or not an object."""
+    try:
+        got = json.loads(Path(out).read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def failed(out):
+    """Why a run's JSON result says it did not finish ("" when it did). A run cut short (its budget, an error) exits 0
+    too, so the exit status alone is not enough."""
+    if (got := run_result(out)) is None:
+        return "no result"
+    if re.search(r"No space left on device|ENOSPC", str(got.get("result") or "")):
+        return "disk full"  # it ran, but what it wrote never reached the records
+    if not (got.get("is_error") or got.get("subtype", "success") != "success"):
+        return ""
+    return str(got.get("subtype") or "error")
+
+
+def permission_denials(out):
+    """The tool calls a run was denied, as (tool name, short command) pairs: a run that was refused something it
+    needed is a prompt or an allow list to fix, not noise. Empty when the result is unreadable."""
+    denied = (run_result(out) or {}).get("permission_denials")
+    if not isinstance(denied, list):
+        return []
+    found = []
+    for item in denied:
+        if isinstance(item, dict):
+            given = item.get("tool_input")
+            command = given.get("command", "") if isinstance(given, dict) else ""
+            found.append((str(item.get("tool_name", "")), str(command)[:120]))
+    return found
+
+
+def run_claude(claude, prompt, allowed, limits, cwd, out, budget="5", env=None, timeout=RUN_LIMIT,
+               setting_sources="project,local", mcp_config=None, config=None, strict_mcp=True):
+    """One unattended `claude -p` run in `cwd`, its JSON result written (mode 0600) to `out`. Returns the exit status,
+    124 on the time limit (the run's own, not its scheduler unit's; its child processes end too).
+    `allowed` is a fixed list only when nothing else widens it, so settings and MCP servers are chosen here, not
+    inherited: only `setting_sources` load (the project's settings carry its guard hook; the user's own do not), and
+    only the servers in `mcp_config` (a JSON file path, or None for none). Because the user's own settings do not load,
+    the project's .claude/settings.json must carry its deny rules and guard hook. `config`: the login's config dir
+    (CLAUDE_CONFIG_DIR) for a non-default profile; it is never inherited from `env`. `strict_mcp=False` loads EVERY
+    MCP source (all the account's connectors and any user or project .mcp.json server, which runs code), not only the
+    ones `allowed` names: use it only when the project accepts that. `setting_sources` containing "user" also brings
+    the user's allow rules and hooks, not just deny rules, so `allowed` is then no longer the whole story."""
+    if prompt.startswith("-"):
+        raise ValueError("a prompt must not start with '-'")
+    cmd = [claude, "-p", prompt, "--permission-mode", "dontAsk", "--allowedTools", *allowed,
+           "--setting-sources", setting_sources, *(["--strict-mcp-config"] if strict_mcp else []),
+           *(["--mcp-config", str(mcp_config)] if mcp_config else []),
+           "--append-system-prompt", limits, "--output-format", "json", "--max-budget-usd", str(budget),
+           "--no-session-persistence"]  # fmt: skip
+    env = clean_env(env)
+    if config:
+        env["CLAUDE_CONFIG_DIR"] = str(config)
+    with open(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        try:
+            return _run(cmd, timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f).returncode
+        except subprocess.TimeoutExpired:
+            return 124
+
+
+class Sent(NamedTuple):
+    """Outcome of send(): ok only when the transcript confirms PushNotification requested the mobile push."""
+
+    ok: bool
+    reached: bool = False  # the message reached the session's inbox, whatever happened after
+    why: str = ""
+
+    def __bool__(self):
+        return self.ok
+
+
+def unconfirmed_note(why):
+    hint = (
+        f"{RC_INACTIVE}: run /remote-control in that session"
+        if why == RC_INACTIVE
+        else "run /remote-control in that session if Remote Control is inactive"
+    )
+    return f"reached, but the push was not confirmed ({hint})"
+
+
+def send(config, session, text, claude, state_dir, wait=None):
+    """Send `text` to the session named `session` under `config`'s account (None: the default login) and wait for that
+    session's transcript to confirm PushNotification requested the mobile push. The text also goes in a notice file
+    under `state_dir`/notices, a record. The receiving session pushes the words after the last `Push: ` in `text`,
+    which must not be empty (an empty one would match any push)."""
+    if not SESSION_NAME.fullmatch(session):
+        raise ValueError(f"not a session name: {session!r}")
+    head, cue, push = text.rpartition(" Push: ")
+    if not cue or not push.strip():
+        return Sent(False, False, "the text needs ` Push: ` and the words for the phone")
+    notices = Path(state_dir) / "notices"
+    notices.mkdir(mode=0o700, parents=True, exist_ok=True)
+    notices.chmod(0o700)
+    slug = re.sub(r"[^A-Za-z0-9_-]", "_", session)
+    for n in range(100):  # two notices in the same microsecond: the next name
+        notice = notices / f"{datetime.datetime.now():%Y-%m-%dT%H%M%S%f}{f'-{n}' if n else ''}-{slug}.txt"
+        try:
+            fd = os.open(notice, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        break
+    else:
+        return Sent(False)
+    with open(fd, "w") as f:
+        f.write(f"{text}\n")
+    env = clean_env()
+    if config:
+        env["CLAUDE_CONFIG_DIR"] = str(config)
+    said = f"{head} Notice file: {notice}.{cue}{push}"
+    prompt = (
+        f'Call SendMessage once, to the session named exactly "{session}", with exactly this text, then stop:\n{said}'
+    )
+    since = time.time() - 1
+    try:
+        done = _run(
+            [claude, "-p", prompt, "--permission-mode", "dontAsk", "--allowedTools", "SendMessage",
+             "--setting-sources", "", "--strict-mcp-config",
+             "--output-format", "stream-json", "--verbose", "--max-budget-usd", "1", "--no-session-persistence"],
+            300, cwd=notices, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return Sent(False)
+    if not took(done.stdout.splitlines(), session):
+        return Sent(False)
+    return wait_push(Path(config) if config else Path.home() / ".claude", notice, push.strip(), since, wait)
+
+
+def wait_push(config_dir, notice, push, since, wait=None):
+    """Poll `config_dir`/projects/*/*.jsonl changed since `since` for PushNotification confirmation after `notice`."""
+    notice_str = str(notice)
+    deadline = time.monotonic() + (CONFIRM_WAIT if wait is None else wait)
+    while True:
+        candidates = []
+        for p in Path(config_dir).glob("projects/*/*.jsonl"):
+            with contextlib.suppress(OSError):
+                mtime = p.stat().st_mtime
+                if mtime >= since:
+                    candidates.append((mtime, p))
+        candidates.sort(reverse=True)
+        for _, path in candidates:
+            status, why = transcript_push(path, notice_str, push)
+            if status == "confirmed":
+                return Sent(True, True)
+            if status == "failed":
+                return Sent(False, True, why)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return Sent(False, True, SILENT)
+        time.sleep(min(CONFIRM_POLL, remaining))
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return str(content or "")
+
+
+def transcript_push(path, notice_str, push):
+    """What a session transcript says of the first PushNotification of the words `push` after `notice_str`: other
+    pushes, and any later one of these words, say nothing about this notice (a later success must not rescue an
+    earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '') or ('absent', '')."""
+    if not push:
+        return ("absent", "")  # an empty string is "in" every message: it would confirm any push
+    seen_notice = False
+    push_ids = set()
+    escaped = notice_str.replace("/", "\\/")
+    try:
+        with Path(path).open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not seen_notice:
+                    if notice_str in line or escaped in line:
+                        try:
+                            json.loads(line)
+                        except ValueError:
+                            continue
+                        seen_notice = True
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                msg = rec.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if not isinstance(content, list):
+                    continue
+                rtype = rec.get("type")
+                if rtype == "assistant":
+                    for part in content:
+                        if (
+                            isinstance(part, dict)
+                            and part.get("type") == "tool_use"
+                            and part.get("name") == "PushNotification"
+                            and isinstance(part.get("id"), str)
+                            and isinstance(part.get("input"), dict)
+                            and push in str(part["input"].get("message", ""))
+                        ):
+                            push_ids.add(part.get("id"))
+                elif rtype == "user":
+                    for part in content:
+                        if (
+                            isinstance(part, dict)
+                            and part.get("type") == "tool_result"
+                            and isinstance(part.get("tool_use_id"), str)
+                            and part["tool_use_id"] in push_ids
+                        ):
+                            text = _result_text(part.get("content"))
+                            if not part.get("is_error") and PUSH_CONFIRMED in text:
+                                return ("confirmed", "")
+                            return ("failed", RC_INACTIVE if RC_INACTIVE in text else "push not sent")
+    except OSError:
+        return ("absent", "")
+    return ("pending" if seen_notice else "absent", "")
+
+
+def took(lines, session):
+    """Whether the sender's stream-json `lines` show SendMessage called with `to` exactly `session` and that same call's
+    result saying the message reached the session's inbox. Another call's success, or one to another session, is not it,
+    and neither is a name with a ref ("Name [ab12]")."""
+    calls = set()
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        message = event.get("message") if isinstance(event, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if (event.get("type") == "assistant" and part.get("type") == "tool_use"
+                    and part.get("name") == "SendMessage"):
+                given = part.get("input")
+                if isinstance(given, dict) and given.get("to") == session and isinstance(part.get("id"), str):
+                    calls.add(part["id"])
+            elif event.get("type") == "user" and part.get("type") == "tool_result" \
+                    and isinstance(part.get("tool_use_id"), str) and part["tool_use_id"] in calls:
+                if re.search(r'\\*"success\\*"\s*:\s*true', json.dumps(part.get("content"))):
+                    return True
+    return False

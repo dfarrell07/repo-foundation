@@ -1,0 +1,312 @@
+"""Unattended runs and alert confirmation, against a fake `claude` that records how it was called."""
+
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.foundation import runs  # noqa: E402
+
+# The fake: records its argv and environment; as a run it prints a result, as a sender it prints SendMessage's success
+# and writes the receiving session's transcript the way FAKE_PUSH says ("ok", "lost" or "none").
+FAKE = r"""#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+echo "KEY=${ANTHROPIC_API_KEY-unset}" >> "$FAKE_LOG"
+echo "ENV:CLAUDECODE=${CLAUDECODE-unset} USE=${CLAUDE_CODE_USE_BEDROCK-unset} BASE=${ANTHROPIC_BASE_URL-unset}" \
+  "CFG=${CLAUDE_CONFIG_DIR-unset}" >> "$FAKE_LOG"
+case "$*" in
+*SendMessage*)
+  to=$(echo "$*" | sed -n 's/.*named exactly "\([^"]*\)".*/\1/p'); [ -z "$FAKE_TO" ] || to="$FAKE_TO"
+  echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"s1\",\"name\":\"SendMessage\",\"input\":{\"to\":\"$to\"}}]}}"
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"{\"success\":true}"}]}}'
+  notice=$(echo "$*" | sed -n 's/.*Notice file: \([^ ]*\)\.[ ]*Push.*/\1/p')
+  [ -n "$notice" ] || notice=$(echo "$*" | sed -n 's/.*Notice file: \([^ ]*\)$/\1/p')
+  dir="$CLAUDE_CONFIG_DIR/projects/p"; mkdir -p "$dir"
+  case "$FAKE_PUSH" in
+  none) ;;
+  *)
+    result='Mobile push requested.'; err=false
+    [ "$FAKE_PUSH" = lost ] && result='Mobile push not sent (Remote Control inactive).' && err=true
+    {
+      echo "{\"type\":\"user\",\"message\":{\"content\":\"Notice file: $notice Push: Urgent: look.\"}}"
+      echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p1","name":"PushNotification","input":{"message":"Urgent: look."}}]}}'
+      echo "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p1\",\"content\":\"$result\",\"is_error\":$err}]}}"
+    } >> "$dir/s.jsonl"
+  esac ;;
+*) echo "$FAKE_RESULT" ;;
+esac
+"""
+
+
+def fake_claude(root):
+    path = root / "claude"
+    path.write_text(FAKE)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.enterContext(mock.patch.dict(os.environ, {"FAKE_LOG": str(self.root / "log"), "FAKE_RESULT": "{}",
+                                                       "FAKE_PUSH": "ok", "ANTHROPIC_API_KEY": "sk-test"}))
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        self.claude = fake_claude(self.root)
+        (self.root / "log").write_text("")
+        self.config = self.root / "login"
+        self.enterContext(mock.patch.object(runs, "CONFIRM_WAIT", 0.05))
+        self.enterContext(mock.patch.object(runs, "CONFIRM_POLL", 0.01))
+
+    def log(self):
+        return (self.root / "log").read_text()
+
+
+class Runs(Base):
+    def test_a_run_is_told_its_limits_and_gets_no_api_key(self):
+        out = self.root / "out.json"
+        limits = runs.limits_text("`make todo`")
+        status = runs.run_claude(self.claude, "/go", ("Read", "Bash(make todo:*)"), limits, self.root, out)
+        self.assertEqual(status, 0)
+        said = self.log()
+        self.assertIn("--permission-mode dontAsk", said)
+        self.assertIn("--allowedTools Read Bash(make todo:*)", said)
+        self.assertIn("--append-system-prompt " + limits, said)
+        self.assertIn("KEY=unset", said)
+        self.assertIn("--setting-sources project,local --strict-mcp-config", said)
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        self.assertIn("no for or while loop, pipe", limits)
+        (self.root / "log").write_text("")
+        runs.run_claude(self.claude, "/go", (), "x", self.root, out, strict_mcp=False,
+                        setting_sources="user,project,local", mcp_config="/m.json")
+        self.assertIn("--setting-sources user,project,local --mcp-config", self.log())
+        self.assertNotIn("--strict-mcp-config", self.log())
+        self.assertIn("--mcp-config /m.json", self.log())
+
+    def test_a_run_over_its_time_limit_is_124(self):
+        slow = self.root / "slow"
+        slow.write_text("#!/bin/sh\nsleep 5\n")
+        slow.chmod(0o755)
+        self.assertEqual(runs.run_claude(str(slow), "/go", (), "x", self.root, self.root / "o", timeout=0.2), 124)
+
+    def test_a_profile_is_passed_as_config_not_inherited(self):
+        os.environ["CLAUDE_CONFIG_DIR"] = "/inherited"
+        runs.run_claude(self.claude, "/go", (), "x", self.root, self.root / "o", config=self.config)
+        self.assertIn(f"CFG={self.config}", self.log())
+        self.assertNotIn("/inherited", self.log())
+        (self.root / "log").write_text("")
+        runs.run_claude(self.claude, "/go", (), "x", self.root, self.root / "o")
+        self.assertIn("CFG=unset", self.log())
+
+    def test_a_prompt_that_looks_like_a_flag_is_refused(self):
+        with self.assertRaises(ValueError):
+            runs.run_claude(self.claude, "--help", (), "x", self.root, self.root / "o")
+
+    def test_the_time_limit_ends_the_childrens_process_group_too(self):
+        slow = self.root / "slow"
+        slow.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {self.root}/child\nwait\n")
+        slow.chmod(0o755)
+        began = time.monotonic()
+        self.assertEqual(runs.run_claude(str(slow), "/go", (), "x", self.root, self.root / "o", timeout=0.5), 124)
+        self.assertLess(time.monotonic() - began, 15)  # the child cannot stall the return
+        pid = int((self.root / "child").read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the child of the run was left running")
+
+    def test_failed_reads_the_result_not_the_exit_status(self):
+        def write(text):
+            (self.root / "r.json").write_text(text)
+            return runs.failed(self.root / "r.json")
+
+        self.assertEqual(write('{"is_error": false, "subtype": "success", "result": "done"}'), "")
+        self.assertEqual(write('{"is_error": true, "subtype": "error_max_turns"}'), "error_max_turns")
+        self.assertEqual(write('{"subtype": "error_max_budget_usd"}'), "error_max_budget_usd")
+        self.assertEqual(write('{"result": "write failed: No space left on device"}'), "disk full")
+        self.assertEqual(write("not json"), "no result")
+        self.assertEqual(write("[1]"), "no result")
+        self.assertEqual(runs.failed(self.root / "missing.json"), "no result")
+
+    def test_denials_are_listed_and_odd_shapes_are_empty(self):
+        def write(text):
+            (self.root / "r.json").write_text(text)
+            return runs.permission_denials(self.root / "r.json")
+
+        got = write(json.dumps({"permission_denials": [
+            {"tool_name": "Bash", "tool_input": {"command": "for p in a b; do sh x $p; done"}},
+            {"tool_name": "Read"}, "odd"]}))
+        self.assertEqual(got, [("Bash", "for p in a b; do sh x $p; done"), ("Read", "")])
+        self.assertEqual(write('{"permission_denials": "x"}'), [])
+        self.assertEqual(write("nope"), [])
+
+
+def row(rtype, content):
+    return json.dumps({"type": rtype, "message": {"content": content}})
+
+
+def push(i, message, result, **extra):
+    use = {"type": "tool_use", "id": i, "name": "PushNotification", "input": {"message": message}}
+    got = {"type": "tool_result", "tool_use_id": i, "content": result, **extra}
+    return [row("assistant", [use]), row("user", [got])]
+
+
+class Transcript(Base):
+    NOTICE = "/tmp/notices/n1.txt"
+    SENT, LOST = "Mobile push requested.", "Mobile push not sent (Remote Control inactive)."
+
+    def verdict(self, *rows):
+        t = self.root / "session.jsonl"
+        t.write_text("\n".join(rows) + "\n")
+        return runs.transcript_push(t, self.NOTICE, "Urgent: look.")[0]
+
+    def test_only_the_first_push_of_these_words_after_the_notice_decides(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+        # before the notice, or about something else, says nothing about it
+        self.assertEqual(self.verdict(*push("t0", "Urgent: look.", self.SENT), got,
+                                      *push("t1", "Build done.", self.SENT)), "pending")
+        self.assertEqual(self.verdict(got, *push("t2", "Urgent: look.", self.SENT)), "confirmed")
+        self.assertEqual(self.verdict(got, *push("t3", "Urgent: look.", self.SENT, is_error=True)), "failed")
+        # a later success must not rescue an earlier failure
+        self.assertEqual(self.verdict(got, *push("t4", "Urgent: look.", self.LOST),
+                                      *push("t5", "Urgent: look.", self.SENT)), "failed")
+        self.assertEqual(self.verdict("no notice here"), "absent")
+
+    def test_odd_records_never_confirm(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+        odd = {"type": "tool_use", "id": ["x"], "name": "PushNotification", "input": "Urgent: look."}
+        unhashable = {"type": "tool_result", "tool_use_id": ["x"], "content": self.SENT}
+        self.assertEqual(self.verdict(got, row("assistant", [odd]), row("user", [unhashable]), "{bad", "[1]"),
+                         "pending")
+        t = self.root / "unreadable.jsonl"
+        t.write_text(got)
+        if os.geteuid() == 0:  # root reads a mode 0 file
+            return
+        t.chmod(0)
+        try:
+            self.assertEqual(runs.transcript_push(t, self.NOTICE, "Urgent: look.")[0], "absent")
+        finally:
+            t.chmod(0o600)
+
+    def test_took_needs_the_named_session_and_the_same_calls_result(self):
+        def call(i, to):
+            use = {"type": "tool_use", "id": i, "name": "SendMessage", "input": {"to": to}}
+            return row("assistant", [use])
+
+        def result(i, text='{"success":true}'):
+            return json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": i, "content": text}]}})
+
+        self.assertTrue(runs.took([call("a", "Sam"), result("a")], "Sam"))
+        self.assertFalse(runs.took([call("a", "Other"), result("a")], "Sam"))  # another session's call
+        self.assertFalse(runs.took([call("a", "Sam"), result("b")], "Sam"))  # another call's success
+        self.assertFalse(runs.took([call("a", "Sam"), result("a", "no")], "Sam"))
+        self.assertFalse(runs.took(["not json", "[]", '{"type":"user","message":{"content":[5]}}'], "Sam"))
+        odd = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["x"]}]}})
+        self.assertFalse(runs.took([call("a", "Sam"), odd], "Sam"))
+
+    def test_an_empty_push_confirms_nothing(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push:")
+        t = self.root / "e.jsonl"
+        t.write_text("\n".join([got, *push("t1", "Anything.", self.SENT)]) + "\n")
+        self.assertEqual(runs.transcript_push(t, self.NOTICE, ""), ("absent", ""))
+
+    def test_the_first_matching_push_across_two_transcripts_decides_per_file(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+        a, b = self.root / "a.jsonl", self.root / "b.jsonl"
+        a.write_text("\n".join([got, *push("t1", "Urgent: look.", self.LOST)]) + "\n")
+        b.write_text("\n".join(["x", *push("t2", "Urgent: look.", self.SENT)]) + "\n")  # another session's push
+        self.assertEqual(runs.transcript_push(a, self.NOTICE, "Urgent: look.")[0], "failed")
+        self.assertEqual(runs.transcript_push(b, self.NOTICE, "Urgent: look.")[0], "absent")
+        # wait_push looks at every changed transcript: a failure in one is not hidden by a push in another
+        cfg = self.root / "cfg"
+        (cfg / "projects" / "p").mkdir(parents=True)
+        shutil.copy(a, cfg / "projects" / "p" / "a.jsonl")
+        shutil.copy(b, cfg / "projects" / "p" / "b.jsonl")
+        got = runs.wait_push(cfg, self.NOTICE, "Urgent: look.", since=0, wait=0)
+        self.assertEqual((bool(got), got.why), (False, runs.RC_INACTIVE))
+
+
+class Send(Base):
+    def send(self, **kw):
+        return runs.send(self.config, "Sam's Project", "ALERT head. Push: Urgent: look.", self.claude, self.root / "st",
+                         **kw)
+
+    def test_a_confirmed_push_is_delivered_and_the_notice_kept(self):
+        sent = self.send()
+        self.assertTrue(sent)
+        self.assertEqual(sent, runs.Sent(True, True))
+        self.assertEqual(len(list((self.root / "st" / "notices").glob("*-Sam_s_Project.txt"))), 1)
+        self.assertIn('to the session named exactly "Sam\'s Project"', self.log())
+        self.assertIn("KEY=unset", self.log())
+
+    def test_a_push_the_session_could_not_make_is_reached_but_not_delivered(self):
+        os.environ["FAKE_PUSH"] = "lost"
+        sent = self.send()
+        self.assertEqual((bool(sent), sent.reached, sent.why), (False, True, runs.RC_INACTIVE))
+        self.assertIn("/remote-control", runs.unconfirmed_note(sent.why))
+
+    def test_a_silent_session_is_reached_but_unconfirmed_within_the_wait(self):
+        os.environ["FAKE_PUSH"] = "none"
+        sent = self.send()
+        self.assertEqual((bool(sent), sent.reached, sent.why), (False, True, runs.SILENT))
+        self.assertEqual(self.send(wait=0).why, runs.SILENT)  # a wait of 0 still looks once
+
+    def test_a_wrong_session_name_or_an_empty_push_is_refused(self):
+        with self.assertRaises(ValueError):
+            runs.send(self.config, 'x"; rm', "t Push: y", self.claude, self.root / "st")
+        empty = runs.send(self.config, "Sam", "t Push: ", self.claude, self.root / "st")
+        self.assertEqual((bool(empty), empty.reached), (False, False))
+        self.assertIn("Push:", empty.why)
+        self.assertFalse(runs.send(self.config, "Sam", "no marker", self.claude, self.root / "st"))
+        self.assertEqual(self.log(), "")  # nothing was run
+
+    def test_a_success_for_another_session_is_not_delivery(self):
+        os.environ["FAKE_TO"] = "Someone Else"
+        self.assertEqual(self.send(), runs.Sent(False))
+        os.environ["FAKE_TO"] = "Sam's Project [ab12]"  # a name with a ref is not the session
+        self.assertEqual(self.send(), runs.Sent(False))
+
+    def test_the_notice_folder_and_file_are_private(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        (self.root / "st" / "notices").mkdir(parents=True, mode=0o755)
+        (self.root / "st" / "notices").chmod(0o755)
+        self.send()
+        folder = self.root / "st" / "notices"
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in folder.iterdir()}, {0o600})
+
+    def test_the_sender_loads_no_settings_or_mcp_and_inherits_no_identity(self):
+        os.environ.update({"CLAUDECODE": "1", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_BASE_URL": "x"})
+        self.send()
+        said = self.log()
+        self.assertIn("--setting-sources  --strict-mcp-config", said)
+        self.assertIn("KEY=unset", said)
+        self.assertEqual(runs.clean_env({"CLAUDECODE": "1", "CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_X": "1",
+                                         "HOME": "h", "CLAUDE_CONFIG_DIR": "c"}), {"HOME": "h"})
+        self.assertIn("ENV:CLAUDECODE=unset USE=unset BASE=unset", self.log())
+
+    def test_a_session_that_is_not_there_is_not_reached(self):
+        gone = self.root / "gone"
+        gone.write_text("#!/bin/sh\necho '{\"type\":\"user\",\"message\":{\"content\":[]}}'\n")
+        gone.chmod(0o755)
+        sent = runs.send(self.config, "Sam", "x Push: y", str(gone), self.root / "st")
+        self.assertEqual(sent, runs.Sent(False))
+        self.assertEqual(runs.send(self.config, "Sam", "x Push: y", str(self.root / "nope"), self.root / "st"),
+                         runs.Sent(False))
+
+
+if __name__ == "__main__":
+    unittest.main()

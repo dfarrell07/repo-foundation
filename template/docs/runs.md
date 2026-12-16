@@ -1,0 +1,39 @@
+# Unattended runs and alerts
+
+`tools/foundation/runs.py` runs an agent on a timer and says truthfully whether an alert reached a phone. The project
+supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each person's standing session.
+
+## Rules the module enforces
+
+1. A run is `claude -p` under `--permission-mode dontAsk` with a fixed `--allowedTools` list. A Bash call must match
+   one entry exactly: a loop, pipe, `&&`, `;` or redirect never matches. Do not fix a denial by widening the list
+   (loosening limits is the owner's decision). Tell the run its limits up front with `limits_text(examples)` through
+   `--append-system-prompt`, and name allowed commands as examples.
+2. `run_claude` drops `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDECODE` and `CLAUDE_CONFIG_DIR` from the environment (a
+   run uses the login; pass `config=` for a non-default profile). It loads only `--setting-sources project,local`, and
+   only the MCP servers of `mcp_config` (`--strict-mcp-config`): `ALLOWED` is fixed only when nothing else widens it.
+   A project whose `ALLOWED` names account connectors (claude.ai ones) may pass `strict_mcp=False`, but that loads
+   EVERY MCP source (all account connectors and the user's and project's `.mcp.json` servers, which run code), not just
+   the named ones. Adding `"user"` to `setting_sources` brings the user's allow rules and hooks as well as deny rules,
+   so `ALLOWED` is then no longer fixed. Each is a loosening: the owner decides, and the project records why.
+   The user's own settings do not load, so the project's `.claude/settings.json` must carry its deny rules and guard
+   hook. At its time limit the whole process group ends (TERM, then KILL); the result file is mode 0600 and the status
+   is 124. A run cut short by its budget or an error still exits 0: check `failed(out)`.
+3. After every run, record `permission_denials(out)`. A denial is a prompt or allow list to fix, not noise.
+4. An alert is delivered only when `send()` returns `ok`: the receiving session's own transcript shows
+   `PushNotification` answered "Mobile push requested" with no error. `reached` without `ok` means the message arrived
+   but no phone push was confirmed: usually Remote Control is inactive in that session (`/remote-control`). The first push
+   of the alert's words after the notice decides; a later success never rescues an earlier failure.
+5. Alert text passes through a model to a lock screen: no names, values, codes or dates; one `Push: ` marker, last.
+6. Wait once per silent session per run (`send(..., wait=0)` for the rest), so one dead session does not hold up the
+   others. A session name is checked against `SESSION_NAME`, the SendMessage call must name exactly that session, and an
+   empty `Push:` is refused. The name must match exactly: "Name [ref]" counts as not reached.
+7. Test delivery end to end after any change to sessions, accounts or this module, and tell the person to confirm the
+   phone got it.
+
+## A project provides
+
+- `ALLOWED` (tool patterns) and the text of `limits_text(...)`.
+- The prompt of each run, its budget and its schedule (render launchd or systemd units from data; never hand-edit).
+- The session name for each person (`send(config, session, ...)` takes it as given) and where each person's login lives.
+- A gate before the run (the project's checks) and a save after it.

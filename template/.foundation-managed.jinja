@@ -1,0 +1,21 @@
+# Files shared with repo-foundation, hashed in foundation.manifest (.githooks/manifest). Edit them in the template.
+.githooks/chain
+.githooks/manifest
+.githooks/pyfind
+{% if with_engine -%}
+.githooks/pre-commit
+.github/workflows/ci.yml
+foundation.mk
+docs/keys-runbook.md
+docs/guard.md
+docs/runs.md
+tests/test_guard.py
+tests/test_runs.py
+tests/test_seal.py
+tools/foundation/__init__.py
+tools/foundation/__main__.py
+tools/foundation/guard.py
+tools/foundation/policy.py
+tools/foundation/runs.py
+tools/foundation/seal.py
+{% endif -%}
