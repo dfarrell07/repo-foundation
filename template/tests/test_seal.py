@@ -894,6 +894,166 @@ class Bundles(unittest.TestCase):
             seal.unlock(self.house, "human", self.keys["beta"][0], ["alpha"])
         self.assertEqual(seal.check_bundle(self.house, "human", ["alpha"]), [])
 
+    # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
+
+    def spare_for(self, owner, bundles=("human",)):
+        path = self.tmp / f"{owner}-spare.txt"
+        key = keygen(path)
+        seal.add_recipient(self.house, list(bundles), owner, "spare", key)
+        return path, key
+
+    def recipients_text(self, name="human"):
+        return (self.house / "sealed" / f"{name}.recipients").read_text()
+
+    def test_losing_a_primary_promotes_that_owners_spare_and_the_lost_key_stops_opening_new_data(self):
+        spare, spare_key = self.spare_for("alpha")
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        removed = seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+        self.assertEqual([(r[0], r[1], r[2]) for r in removed], [("human", "alpha", "primary")])
+        self.assertIn("promoted", removed[0][4])
+        self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
+        self.assertIn(f"# alpha primary\n{spare_key}", self.recipients_text())
+        self.assertNotIn(self.keys["alpha"][1], self.recipients_text())
+        seal.approve(self.house, "human", OWNERS)
+        seal.unlock(self.house, "human", spare, OWNERS)  # the spare now opens it as the primary
+        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
+        seal.lock(self.house, "human")
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)  # the lost key no longer opens the new ciphertext
+
+    def test_a_primary_without_a_spare_cannot_be_removed_before_a_replacement_exists(self):
+        before = self.recipients_text()
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+        self.assertIn("add-yubikey", str(caught.exception))
+        self.assertEqual(self.recipients_text(), before)
+
+    def test_remove_key_covers_every_bundle_and_refuses_an_unknown_key(self):
+        _, key = self.spare_for("alpha", ("human", "agent"))
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        removed = seal.remove_key(self.house, key, OWNERS)
+        self.assertEqual(sorted(r[0] for r in removed), ["agent", "human"])
+        self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("agent"))
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_key(self.house, "age1" + "z" * 30, OWNERS)
+        self.assertIn("not a recipient", str(caught.exception))
+        with self.assertRaises(seal.SealError):  # the only agent key goes only with a replacement
+            seal.remove_key(self.house, agent_key, OWNERS)
+
+    def test_the_recovery_key_is_replaced_with_one_old_and_one_new_during_the_swap(self):
+        new = keygen(self.tmp / "offline2.txt")
+        with self.assertRaises(seal.SealError) as caught:
+            seal.remove_key(self.house, self.keys["offline"][1], OWNERS)  # the only recovery key goes only with a replacement
+        self.assertIn("recovery", str(caught.exception))
+        seal.add_recipient(self.house, ["human"], "offline", "recovery", new)
+        self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])  # old + new: allowed
+        third = keygen(self.tmp / "offline3.txt")
+        seal.add_recipient(self.house, ["human"], "offline", "recovery", third)
+        self.assertTrue(any("recovery" in p for p in seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS)))
+        seal.remove_key(self.house, third, OWNERS)
+        removed = seal.remove_key(self.house, self.keys["offline"][1], OWNERS)
+        self.assertEqual([r[2] for r in removed], ["recovery"])
+        self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
+        self.assertIn(new, self.recipients_text())
+
+    def test_remove_key_writes_nothing_when_a_later_bundle_refuses(self):
+        spare, key = self.spare_for("alpha", ("human", "agent"))
+        agent_key = keygen(self.tmp / "agent.txt")
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        human, agent = self.recipients_text("human"), self.recipients_text("agent")
+        real = seal.check_recipients  # the agent bundle would end with a problem: the human file must not have been rewritten already
+
+        def refuse_agent(name, entries, owners):
+            return ["agent: boom"] if name == "agent" and len(entries) == 1 else real(name, entries, owners)
+
+        with mock.patch.object(seal, "check_recipients", side_effect=refuse_agent):
+            with self.assertRaises(seal.SealError):
+                seal.remove_key(self.house, key, OWNERS)
+        self.assertEqual((self.recipients_text("human"), self.recipients_text("agent")), (human, agent))
+
+    def run_cmd_remove_key(self, answer, key):
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house), \
+                mock.patch.object(cli, "owners", return_value=OWNERS), mock.patch("builtins.input", return_value=answer), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_remove_key(mock.Mock(unit="x", key=key))
+        return out.getvalue()
+
+    def test_the_remove_key_command_asks_for_the_last_eight_characters(self):
+        _, key = self.spare_for("alpha")
+        with self.assertRaises(seal.SealError):
+            self.run_cmd_remove_key("nope", key)
+        self.assertIn(key, self.recipients_text())
+        shown = self.run_cmd_remove_key(key[-8:], key)
+        self.assertIn("REMOVED human: alpha spare", shown)
+        self.assertIn("make approve", shown)
+        self.assertNotIn(key, self.recipients_text())
+
+    def paper(self, secret_line="AGE-SECRET-KEY-1" + "Q" * 40):
+        """Mocked age tools for recovery-key: age-keygen prints the secret, age -p armors it, age -d reads the paper back."""
+        pub = "age1" + "r" * 30
+        calls = []
+
+        def fake(cmd, **kwargs):
+            calls.append(cmd)
+            done = subprocess.CompletedProcess(cmd, 0, b"", b"")
+            if cmd[0] == "age-keygen" and cmd[1:] == ["-y"]:
+                done.stdout = (pub + "\n").encode()
+            elif cmd[0] == "age-keygen":
+                text = f"# created: now\n# public key: {pub}\n" + (secret_line + "\n" if secret_line else "")
+                done = subprocess.CompletedProcess(cmd, 0, text, "")
+            elif cmd[:2] == ["age", "-p"]:
+                done.stdout = b"-----BEGIN AGE ENCRYPTED FILE-----\nabc\n-----END AGE ENCRYPTED FILE-----\n"
+            elif cmd[:2] == ["age", "-d"]:
+                done.stdout = (self.read_back + "\n").encode()
+            return done
+
+        return pub, fake, calls
+
+    def run_cmd_recovery_key(self, fake):
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house), \
+                mock.patch.object(seal, "run_tool", side_effect=fake), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_recovery_key(mock.Mock(unit="x"))
+        return out.getvalue()
+
+    def test_recovery_key_refuses_an_empty_secret_and_adds_nothing(self):
+        _, fake, calls = self.paper(secret_line=None)
+        before = self.recipients_text()
+        with self.assertRaises(seal.SealError) as caught:
+            self.run_cmd_recovery_key(fake)
+        self.assertIn("secret", str(caught.exception))
+        self.assertEqual(self.recipients_text(), before)
+        self.assertFalse(any(c[:2] == ["age", "-p"] for c in calls), "an empty secret must never be armored onto paper")
+
+    def test_recovery_key_adds_the_recipient_only_after_the_paper_reads_back(self):
+        secret = "AGE-SECRET-KEY-1" + "Q" * 40
+        pub, fake, _ = self.paper(secret)
+        self.read_back = "AGE-SECRET-KEY-1" + "X" * 40  # the passphrase was mistyped or the paper is wrong
+        before = self.recipients_text()
+        with self.assertRaises(seal.SealError) as caught:
+            self.run_cmd_recovery_key(fake)
+        self.assertIn("nothing added", str(caught.exception))
+        self.assertEqual(self.recipients_text(), before)
+        self.read_back = secret
+        self.run_cmd_recovery_key(fake)
+        self.assertIn(f"# offline recovery\n{pub}", self.recipients_text())
+
+    def test_recovery_key_refuses_a_public_key_that_does_not_match_the_secret(self):
+        secret = "AGE-SECRET-KEY-1" + "Q" * 40
+        _, fake, _ = self.paper(secret)
+        self.read_back = secret
+
+        def wrong(cmd, **kwargs):
+            done = fake(cmd, **kwargs)
+            if cmd[:2] == ["age-keygen", "-y"]:
+                done.stdout = b"age1" + b"w" * 30 + b"\n"
+            return done
+
+        with self.assertRaises(seal.SealError):
+            self.run_cmd_recovery_key(wrong)
+
     def test_a_new_key_must_open_a_test_message_before_it_is_added(self):
         seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["alpha"][0])])
         with self.assertRaises(seal.SealError) as caught:

@@ -130,8 +130,8 @@ def check_recipients(name, entries, owners):
         for owner in owners:
             if not any(o == owner and kind == "primary" for o, kind, _ in entries):
                 problems.append(f"human: no primary key for {owner}")
-        if kinds.count("recovery") != 1:
-            problems.append("human: exactly one recovery key is required")
+        if kinds.count("recovery") not in (1, 2):  # two only while the recovery paper is being replaced (old + new)
+            problems.append("human: one recovery key is required (two only while replacing the paper)")
         problems += [f"human: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
         problems += ["human: an agent key must not read it" for kind in kinds if kind == "agent"]
     elif name == "agent":
@@ -850,6 +850,105 @@ def remove_recipients(unit, names, owner=None, key=None):
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
     return removed
+
+
+def remove_key(unit, key, owners):
+    """Take one key out of every bundle that lists it, so losing one key never locks its owner out. Returns [(bundle, owner, kind,
+    key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
+    without a spare, the recovery key or the only agent key, the removal is refused until a replacement is in the file (enroll
+    or make it first, remove the old one after). Nothing is written unless every bundle ends with no new problem."""
+    if not RECIPIENT.fullmatch(key):
+        raise SealError("not an age public key")
+    plans, removed = [], []
+    for name in BUNDLES:
+        _, rec, _, _ = paths(unit, name)
+        if not rec.exists():
+            continue
+        text = rec.read_bytes().decode()
+        entries = parse_recipients(text)
+        hit = [e for e in entries if e[2] == key]
+        if not hit:
+            continue
+        who, kind, _ = hit[0]
+        rest = [e for e in entries if e[2] != key]
+        lines, note = text.splitlines(), "removed"
+        if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
+            raise SealError("that is the only recovery key: make the new one first (make recovery-key), then remove the old one")
+        if kind == "agent" and not any(k == "agent" for _, k, _ in rest):
+            raise SealError("that is the only agent key: make the new one first (make agent-key), then remove the old one")
+        if kind == "primary" and name == "human" and not any(o == who and k == "primary" for o, k, _ in rest):
+            spare = next((e for e in rest if e[0] == who and e[1] == "spare"), None)
+            if not spare:
+                raise SealError(f"{who} has no spare key to take over: enroll a replacement first "
+                                f"(make add-yubikey OWNER={who} KIND=primary), then remove the lost key")
+            lines = _relabel(lines, spare[2], f"# {who} primary")
+            rest = [(o, "primary" if k == "spare" and o == who and key_ == spare[2] else k, key_) for o, k, key_ in rest]
+            note = f"promoted {who}'s spare to primary (enroll a new spare when you can)"
+        lines = _drop_key(lines, key)
+        if set(check_recipients(name, rest, owners)) - set(check_recipients(name, entries, owners)):
+            raise SealError(f"{name}: removing it would leave: " + "; ".join(check_recipients(name, rest, owners)))
+        plans.append((rec, "\n".join(lines) + "\n"))
+        removed.append((name, who, kind, key, note))
+    if not removed:
+        raise SealError("that key is not a recipient of any bundle")
+    staged = []
+    try:
+        for rec, data in plans:
+            staged.append((_stage(rec, data.encode()), rec))
+        while staged:
+            tmp, rec = staged.pop(0)
+            os.replace(tmp, rec)
+    finally:
+        for tmp, _ in staged:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    return removed
+
+
+def _key_line(lines, key):
+    found = [i for i, line in enumerate(lines) if line.strip() == key]
+    if len(found) != 1:
+        raise SealError("the recipients file lists that key more than once")
+    return found[0]
+
+
+def _label_line(lines, at):
+    i = at - 1
+    while i >= 0 and not lines[i].strip().startswith("#"):
+        i -= 1
+    return i
+
+
+def _relabel(lines, key, label):
+    out = list(lines)
+    out[_label_line(out, _key_line(out, key))] = label
+    return out
+
+
+def _drop_key(lines, key):
+    at = _key_line(lines, key)
+    label = _label_line(lines, at)
+    return [line for i, line in enumerate(lines) if i not in (at, label)]
+
+
+def recovery_secret(keygen_output, public_key):
+    """The one secret line of age-keygen's output, checked: an empty or doubled secret, or one whose public key is not
+    `public_key` (age-keygen -y), is refused before anything is printed on paper or added to a file."""
+    found = [ln.strip() for ln in keygen_output.splitlines() if ln.startswith("AGE-SECRET-KEY-")]
+    if len(found) != 1 or not re.fullmatch(r"AGE-SECRET-KEY-1[A-Z0-9]{20,}", found[0]):
+        raise SealError("age-keygen printed no usable secret key; nothing was printed or added")
+    derived = run_tool(["age-keygen", "-y"], input=(found[0] + "\n").encode(), capture_output=True)
+    if derived.returncode or derived.stdout.decode(errors="replace").strip() != public_key:
+        raise SealError("the secret key does not match the public key age-keygen printed; nothing was printed or added")
+    return found[0]
+
+
+def verify_paper(armored, secret):
+    """Decrypt the armored paper block again (age asks for the passphrase at the terminal) and compare it with the secret key:
+    a mistyped passphrase or a damaged block is found now, not when the recovery is needed."""
+    done = run_tool(["age", "-d"], input=armored.encode(), stdout=subprocess.PIPE)
+    if done.returncode or done.stdout.decode(errors="replace").strip() != secret:
+        raise SealError("the paper copy does not decrypt back to the recovery key (wrong passphrase?); nothing added")
 
 
 def rewrite_owners(root, drop):

@@ -160,6 +160,19 @@ def cmd_remove_owner(args):
     print("in old clones and backups: rotate what the data holds (see docs/keys-runbook.md, section 'An owner leaves').")
 
 
+def cmd_remove_key(args):
+    """One key is lost or retired: take it out of every bundle and say what to do next."""
+    need_person()
+    d = unit_dir(ROOT, args.unit)
+    key = args.key
+    if input(f"Remove {key[:14]}...{key[-8:]} from every bundle of {args.unit}? Type its last 8 characters: ").strip() != key[-8:]:
+        raise seal.SealError("not confirmed; nothing removed")
+    for bundle, who, kind, found, note in seal.remove_key(d, key, owners()):
+        print(f"REMOVED {bundle}: {who} {kind} {found}  fingerprint {seal.fingerprint(found)}  ({note})")
+    print("Next: make approve, make unlock (with a key that is still listed), make seal (re-wraps the data), make lock, commit the")
+    print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
+
+
 def cmd_recovery_key(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
@@ -168,15 +181,19 @@ def cmd_recovery_key(args):
     pub = re.search(r"public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
     if gen.returncode or not pub:
         raise seal.SealError("age-keygen failed")
-    secret = "\n".join(ln for ln in gen.stdout.splitlines() if ln.startswith("AGE-SECRET-KEY-")) + "\n"
+    secret = seal.recovery_secret(gen.stdout, pub.group(1))
     print("Choose a passphrase for the paper copy; keep it apart from the paper.")
-    armored = seal.run_tool(["age", "-p", "-a"], input=secret.encode(), stdout=subprocess.PIPE)
-    if armored.returncode:
+    armored = seal.run_tool(["age", "-p", "-a"], input=(secret + "\n").encode(), stdout=subprocess.PIPE)
+    if armored.returncode or b"BEGIN AGE ENCRYPTED FILE" not in armored.stdout:
         raise seal.SealError("age -p failed; nothing added")
+    block = armored.stdout.decode()
     print("Print this block, store it in two off-site places, then clear the screen:\n")
-    print(armored.stdout.decode())
+    print(block)
+    print("Now prove the paper: type the same passphrase once more; the block is decrypted again and compared.")
+    seal.verify_paper(block, secret)
     seal.add_recipient(d, ["human"], "offline", "recovery", pub.group(1))
-    print("Added to human.recipients. Next: make approve, make unlock, make seal, make lock.")
+    print("Added to human.recipients (the paper decrypts back to the key). Next: make approve, make unlock, make seal, make lock.")
+    print("Replacing an old paper: the old and the new key may both be listed until make seal; then make remove-key KEY=<the old one>.")
 
 
 def cmd_agent_key(args):
@@ -244,6 +261,8 @@ def main(argv=None):
     p.add_argument("--serial")
     p = sub.add_parser("remove-owner")
     p.add_argument("name")
+    p = sub.add_parser("remove-key")
+    p.add_argument("key")
     sub.add_parser("recovery-key")
     p = sub.add_parser("agent-key")
     p.add_argument("--out", required=True)
@@ -273,8 +292,8 @@ def main(argv=None):
             else:
                 print("locked" if seal.lock(d, args.bundle, args.discard) else "already locked")
         else:
-            {"add-yubikey": cmd_add_yubikey, "remove-owner": cmd_remove_owner, "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key,
-             "approve": cmd_approve}[args.cmd](args)
+            {"add-yubikey": cmd_add_yubikey, "remove-owner": cmd_remove_owner, "remove-key": cmd_remove_key,
+             "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key, "approve": cmd_approve}[args.cmd](args)
     except seal.SealError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

@@ -1,4 +1,4 @@
-.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender seal unlock lock backup approve add-yubikey remove-owner recovery-key agent-key verify-backup
+.PHONY: gate drift lint lint-extra install-git scan-range drift-rerender seal unlock lock backup approve add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
 
 # Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
 # not change. In lint-extra a missing tool is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool
@@ -65,6 +65,9 @@ add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey as a human-bun
 
 remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
 	$(F) remove-owner "$(NAME)"
+
+remove-key: ## UNIT= KEY=age1...  a key is lost or retired: take it out of every bundle (a lost primary is replaced by its owner's spare)
+	$(F) remove-key "$(KEY)"
 
 recovery-key: ## UNIT=  make the offline recovery recipient and print its passphrase-protected paper copy
 	$(F) recovery-key
