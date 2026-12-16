@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -363,6 +364,14 @@ class Render(unittest.TestCase):
         hook.chmod(0o644)
         self.assertEqual(self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)}).returncode, 0)
 
+    def test_global_hooks_path_pointing_at_this_repository_does_not_loop(self):
+        dest = self.hook_project()
+        config = self.tmp / "gitconfig"
+        config.write_text(f"[core]\n\thooksPath = {dest / '.githooks'}\n")
+        done = subprocess.run(["git", "commit", "--allow-empty", "-q", "-m", "Docs: a clean message"], cwd=dest, capture_output=True,
+                              text=True, timeout=60, env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_drift_is_detected(self):
         dest = self.copy("demo", project_name="demo")
         (dest / "tools" / "foundation" / "seal.py").write_text("# edited\n")
@@ -598,6 +607,14 @@ class HouseScanCompat(unittest.TestCase):
 
     def test_fixed_clean_text_has_no_findings(self):
         self.assertEqual(self.scan.scan_text("name: front door\ncount: 3\n"), [])
+
+    def test_aggregate_job_fails_unless_every_needed_job_succeeded(self):
+        workflow = (ROOT / "template" / ".github" / "workflows" / "ci.yml").read_text()
+        script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.S).group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())
+        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):
+            done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True)
+            self.assertEqual(done.returncode, code, results)
 
     def test_message_scan_judges_paths_by_the_repository(self):
         repo = Path(tempfile.mkdtemp())
