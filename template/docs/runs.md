@@ -9,12 +9,13 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
    one entry exactly: a loop, pipe, `&&`, `;` or redirect never matches. Do not fix a denial by widening the list
    (loosening limits is the owner's decision). Tell the run its limits up front with `limits_text(examples)` through
    `--append-system-prompt`, and name allowed commands as examples.
-2. `run_claude` drops `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDECODE` and `CLAUDE_CONFIG_DIR` from the environment (a
+2. `run_claude` drops `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDECODE`, `CLAUDE_CONFIG_DIR` and `ENABLE_CLAUDEAI_MCP_SERVERS` from the environment (a
    run uses the login; pass `config=` for a non-default profile). It loads only `--setting-sources project,local`, and
    only the MCP servers of `mcp_config` (`--strict-mcp-config`): `ALLOWED` is fixed only when nothing else widens it.
    A project whose `ALLOWED` names account connectors (claude.ai ones) may pass `strict_mcp=False`, but that loads
    EVERY MCP source (all account connectors and the user's and project's `.mcp.json` servers, which run code), not just
-   the named ones. Adding `"user"` to `setting_sources` brings the user's allow rules and hooks as well as deny rules,
+   the named ones. Connectors load only when `strict_mcp=False`, the account has them connected and
+   `ENABLE_CLAUDEAI_MCP_SERVERS` is not inherited as false (it is dropped, so the account default applies). Adding `"user"` to `setting_sources` brings the user's allow rules and hooks as well as deny rules,
    so `ALLOWED` is then no longer fixed. Each is a loosening: the owner decides, and the project records why.
    The user's own settings do not load, so the project's `.claude/settings.json` must carry its deny rules and guard
    hook. At its time limit the whole process group ends (TERM, then KILL); the result file is mode 0600 and the status

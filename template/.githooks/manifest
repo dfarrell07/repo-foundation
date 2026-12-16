@@ -11,8 +11,21 @@ sum() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 paths=$(grep -v '^#' "$list" | grep -v '^$')
-# shellcheck disable=SC2086  # paths hold no spaces, by the rule above
-now=$(sum $paths) || { echo "manifest: a path in $list is missing" >&2; exit 1; }
+# Optional .foundation-paths: lines "template-path project-path" for a shared file this project keeps elsewhere; the
+# manifest still names the template path, the hash is of the project path.
+map=.foundation-paths
+now=
+for path in $paths; do
+    real=$path
+    if [ -f "$map" ]; then
+        to=$(grep -v '^#' "$map" | awk -v p="$path" '$1 == p { print $2; exit }')
+        [ -z "$to" ] || real=$to
+    fi
+    [ -f "$real" ] || { echo "manifest: $real (for $path) is missing" >&2; exit 1; }
+    hash=$(sum "$real" | cut -d' ' -f1)
+    now="${now:+$now
+}$hash  $path"
+done
 case $1 in
 update)
     printf '%s\n' "$now" > "$manifest"

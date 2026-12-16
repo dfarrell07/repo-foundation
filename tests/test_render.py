@@ -189,6 +189,23 @@ class Render(unittest.TestCase):
         (dest / "tools" / "foundation" / "seal.py").write_text("# edited\n")
         self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
 
+    def test_a_path_map_tracks_a_vendored_copy_elsewhere(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "check").mkdir(parents=True)
+        moved = dest / "tools" / "check" / "runs.py"
+        (dest / "tools" / "foundation" / "runs.py").rename(moved)
+        (dest / ".foundation-paths").write_text("# vendored elsewhere\ntools/foundation/runs.py tools/check/runs.py\n")
+        sh(["sh", ".githooks/manifest", "update"], dest)
+        self.assertIn("tools/foundation/runs.py", (dest / "foundation.manifest").read_text())
+        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+        moved.write_text(moved.read_text() + "# edited\n")
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+
+    def test_a_path_map_to_a_missing_file_fails(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/nowhere/runs.py\n")
+        self.assertNotEqual(sh(["sh", ".githooks/manifest", "update"], dest, check=False).returncode, 0)
+
     def test_without_engine_only_shared_hook_scripts(self):
         dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
         self.assertFalse((dest / "tools").exists())

@@ -5,6 +5,9 @@ Copier template for private, agent-first project repositories (projects built fr
 - Generate: `copier copy --trust gh:dfarrell07/repo-foundation <dir>` (only this repository: its tasks run code).
 - Update: `copier update --trust` on a clean tree, review the diff, run `make gate`.
 - Shared files are listed in `.foundation-managed` and hashed in `foundation.manifest`; change them here, not in the copy.
+- A project that keeps a shared file elsewhere (say `tools/check/runs.py` for `tools/foundation/runs.py`) adds a `.foundation-paths`
+  file, one `template-path project-path` per line (no spaces; `#` comments); the manifest still names the template path but
+  hashes the project path. `copier update` still writes the template path, so the project deletes or skips that copy.
 - `with_engine=false` gives only the shared hook scripts and the drift manifest.
 
 ## Updating
