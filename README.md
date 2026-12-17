@@ -43,4 +43,8 @@ top-level line that is not a plain `key: value` (quoted or explicit key, space b
 and copier cannot read different sources. `foundation-update` refuses an older release than the pinned one, and the agent guard refuses
 `make foundation-update`, `remove-key` and `remove-owner`: a person runs them. The minimum copier version is 9.6.
 
+Each release's changes to adopters are in [CHANGELOG.md](CHANGELOG.md): shared files that `copier update` rewrites and project-owned files
+to hand-merge ("none" when nothing changed for them). A project that does not use the engine can check an update without a diff:
+`make release-notes FROM=vA TO=vB HASHES=1` lists the SHA-256 of every shared template file, to compare with `git show vB:template/<path>`.
+
 Test: `make test` renders the template and runs the generated project's gate.
