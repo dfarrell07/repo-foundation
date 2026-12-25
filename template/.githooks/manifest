@@ -47,6 +47,10 @@ for path in $paths; do
     if [ -n "$mapdata" ]; then
         to=$(printf '%s\n' "$mapdata" | awk -v p="$path" '$1 == p { print $2; exit }')
         if [ -n "$to" ]; then
+            # copier's task: copier has just written the new release's copy at the template path; move it to where the project keeps it
+            if [ "$1" = update ] && [ -n "${COPIER_OPERATION:-}" ] && [ -f "$path" ] && [ ! -L "$path" ]; then
+                { mkdir -p "$(dirname "$to")" && mv -f "$path" "$to"; } || { echo "manifest: cannot move $path to $to" >&2; exit 1; }
+            fi
             [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "manifest: $path and its mapped copy $to both exist" >&2; exit 1; }
             real=$to
         fi
