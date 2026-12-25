@@ -90,6 +90,8 @@ quoted word without a slash (`grep 'private' notes.md`) is not looked at either.
   `launch.py`, and a `cp` of one engine or settings path to `/tmp`.
 - A folder that an option leaves out (`--exclude-dir=private`, `ls --ignore=private`, `find -not -path './private/*'`, `-path ./private -prune`),
   the argument of `git check-ignore`, and a Grep glob that is one exclusion (`!private/**`).
+- The words curl and wget (for the listed-host rule above) in a `grep`, `rg`, `which`, `command -v`, `git commit`, `git log` or package
+  install that has no substitution and no `#`.
 
 Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
 folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file

@@ -442,6 +442,19 @@ class Shell(GuardCase):
         self.assert_blocked("Write", {"file_path": str(self.root / "makefile"), "content": "x"})
         self.assert_allowed("Edit", {"file_path": str(self.root / "Makefile"), "old_string": "a", "new_string": "b"})
 
+    def test_curl_mention_false_positives(self):
+        for command in (
+                "grep -n curl docs/guard.md", "which curl jq", "command -v wget", "git commit -s -m 'Docs: curl flags'", "sudo apt-get install -y curl",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "grep x <(curl https://example.com/)", "which curl && curl https://example.com/", "grep x $(curl https://example.com/)", "rg --pre curl x docs",
+                "grep x a # what's here\ncurl https://example.com/ # don't",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_a_protected_word_in_a_fetched_url_is_refused(self):
         self.write_policy('[net]\nallow = ["github.com"]\n[scan]\nwords = ["codename-y"]\n')
         self.assert_allowed("WebFetch", {"url": "https://github.com/a/b", "prompt": "x"})

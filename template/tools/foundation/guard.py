@@ -551,6 +551,9 @@ def web_command_ok(segment, policy):
 
 
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
+MENTION = re.compile(  # a segment that searches for, looks up or installs curl; no substitution, comment or option that runs a program
+    r"\s*(?:git\s+(?:commit|log|grep)|[ef]?grep|rg|which|type|command\s+-v|(?:sudo\s+)?(?:apt|apt-get|dnf|brew)\s+(?:-y\s+)?install)\s"
+    r"(?!(?:.*\s)?(?:#|--pre|-O|--open))(?:[^$`<>]|>(?!\())*\Z", re.S)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 PUBLISHING = re.compile(
     rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
@@ -601,8 +604,8 @@ def check_outbound(tool, tool_input, command, root):
         return None
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
-    if OUTBOUND.search(command):
-        segments = [seg for seg in quoted_segments(command) if OUTBOUND.search(seg)]
+    segments = [seg for seg in quoted_segments(command) if OUTBOUND.search(seg) and not MENTION.match(seg)]
+    if segments:
         if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
             return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
                     "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
