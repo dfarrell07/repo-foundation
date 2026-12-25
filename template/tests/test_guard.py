@@ -384,6 +384,19 @@ class Shell(GuardCase):
     def write_policy(self, text):
         (self.root / "policy.toml").write_text(text)
 
+    def test_worktree_false_positives(self):
+        for command in (
+                "cd .claude/worktrees/x && python3 -m unittest", "cd /p/.claude/worktrees/x && git checkout -b y", "cp a /p/.claude/worktrees/x/docs/a.md",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "cp x .claude/worktrees/x/.claude/settings.json", "cd .claude/worktrees/x && cp y tools/foundation/seal.py", "cp y .claude/worktrees/../settings.json",
+                "cd .claude/worktrees/x && cp y ../../settings.json", "cd .claude/worktrees/x && cd ../.. && cp y settings.json", "echo x > ~/.claude/settings.json",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_age_decrypt_hook_bypass_and_hooks_path_are_refused(self):
         for command in ("age -d -i key.txt x.age", "age --decrypt -i k x.age | tar -x", "age -di k x.age", "rage -d -i k x.age",
                         "git commit --no-verify -m x", "git push --no-verify", "git commit -nm x", "git -c core.hooksPath=/dev/null commit -m x",

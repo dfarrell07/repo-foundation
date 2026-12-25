@@ -79,10 +79,12 @@ a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes 
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
 the plain commands an agent writes by habit. It does not stop a command that builds the name at run time, quotes it
 apart, uses a glob or a variable, goes through an interpreter or another program, or changes the directory first. A
-quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One more thing is skipped, narrowly:
+quoted word without a slash (`grep 'private' notes.md`) is not looked at either. A few more things are skipped, narrowly:
 
 - Absolute paths under `/tmp`, `/var`, `/usr`, `/opt`, `/etc` and the macOS system paths: only a plain one, with no `..`
   part, brace, `*`, `?`, `[`, `$`, `~`, backtick, backslash or quote character.
+- A worktree under `.claude/worktrees/` and the notes under `~/.claude/projects/` do not count as `.claude/` (the worktree's own `.claude/`
+  and engine do), unless the command holds a `..`.
 
 Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
 folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file

@@ -338,10 +338,16 @@ def glob_names_engine(segment):
     return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in WHOLE_TREE for w in words)
 
 
+# A worktree Claude Code made for an agent, and its own notes under ~/.claude/projects: neither is this project's settings folder
+NESTED = re.compile(r"\.claude/(?:worktrees|projects)/(?!\.)[\w.-]+(?=[/\s'\");&|]|$)")
+UPWARD = re.compile(r"(?<![\w.])\.\.(?![\w.])")  # a `..` can lead from a worktree back to the settings around it: then nothing is skipped
+
+
 def writes_self(text):
     """Whether a command writes to the guard or `.claude/`: a redirect into it, or a writing command in a segment that names it
     (or that follows a `cd` into it). Reading it (cat, sed -n, git diff, running the guard on an event) is fine."""
     inside = False
+    text = text if UPWARD.search(text) else NESTED.sub("nested", text)
     for segment in SEGMENT_END.split(text):
         inside = inside or bool(SELF_DIR.search(segment))
         named = inside or bool(SELF_WORD.search(segment))
