@@ -3,6 +3,42 @@
 What a project adopting a release has to look at. Drafted by `make release-notes FROM=vA TO=vB` (add `HASHES=1` for the SHA-256 list);
 newest first. A release that changed no shared file says so, and needs no diff review.
 
+## v0.5.7 (from v0.5.6)
+
+Shared files changed (`copier update` rewrites them): 15
+- .copier-answers.yml (changed)
+- .githooks/chain (changed)
+- .githooks/manifest (changed)
+- .githooks/pre-commit (changed)
+- .github/workflows/monthly.yml (changed)
+- docs/security.md (changed)
+- foundation.mk (changed)
+- requirements-drift.txt (changed)
+- tests/test_guard.py (changed)
+- tests/test_hooks_e2e.py (changed)
+- tests/test_runs.py (changed)
+- tests/test_seal.py (changed)
+- tools/foundation/__main__.py (changed)
+- tools/foundation/runs.py (changed)
+- tools/foundation/seal.py (changed)
+
+Project-owned files changed (hand-merge what you want): 6
+- .github/dependabot.yml (changed)
+- Makefile (changed)
+- policy.toml (changed)
+- requirements-audit.txt (changed)
+- requirements-dev.txt (changed)
+- requirements-lint.txt (changed)
+
+Hand-merge after `copier update`, from any older release:
+- `requirements-audit.txt`: take the template's file. The old one does not install on Python 3.12, so the monthly audit job fails.
+- `.github/dependabot.yml`: add `exclude-paths: [requirements-drift.txt]`. A Dependabot bump of that shared file cannot pass the drift check.
+- `policy.toml`, only with a `.foundation-paths` map: add `".foundation-paths"` to `[files] allow`.
+- `requirements-dev.txt` and `requirements-lint.txt`: newer pins, optional. `Makefile`: changed only for `with_engine=false`.
+- Coming from v0.5.4 or older: also add `"Bash(make add-inventory:*)"` to the deny list in `.claude/settings.json`.
+
+A `unit_word` that is already a make or environment variable (user, home ...) is refused now, and `copier update --defaults` resets it to `unit`.
+
 ## v0.5.6 (from v0.5.5)
 
 Shared files changed (`copier update` rewrites them): none
@@ -52,6 +88,13 @@ Project-owned files changed (hand-merge what you want): 1
 - AGENTS.md (changed)
 
 ## v0.5.2 (from v0.5.1)
+
+Shared files changed (`copier update` rewrites them): 1
+- tests/test_hooks_e2e.py (changed)
+
+Project-owned files changed (hand-merge what you want): none
+
+## v0.5.1 (from v0.5.0)
 
 Shared files changed (`copier update` rewrites them): 1
 - tests/test_hooks_e2e.py (changed)
