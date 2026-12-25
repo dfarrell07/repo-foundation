@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: pip
     directory: /
+    # A shared file: its bump comes with a repo-foundation release, and an edit here fails the drift check.
+    exclude-paths: [requirements-drift.txt]
     schedule:
       interval: weekly
     commit-message:
