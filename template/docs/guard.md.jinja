@@ -31,7 +31,7 @@ for a person. Neither replaces file permissions.
      protected.
    - Any other tool: every field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or
      `target` (`sourceFile`, `dest_uri`; not `file_text`), is checked like a file path. A `path` field that is not text
-     (or a list of text) is refused.
+     (or a list of text) is refused. An empty or null one counts as left out, and an `http(s)` address outside a `path` field is not a file.
    - Bash, Monitor, PowerShell: see below.
    - Input that is not valid JSON, or a checked tool call with a missing or retyped field, is blocked. So is a crash of
      the guard or a missing Python (the hook command ends in `|| exit 2`; other failure statuses would let the call through).
