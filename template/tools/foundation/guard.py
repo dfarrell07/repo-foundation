@@ -255,7 +255,10 @@ SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
 SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
-SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
+SELF_RUN = re.compile(  # these read the engine: the guard on an event, checkers, the project's own command (`make check`), a copy to /tmp
+    r"^\s*(?:\S*/)?python3?\s+(?:-[IP]\s+)*(?:\S*guard\.py(?![\w-])|-m\s+(?:ruff\s+check(?![^;&|\n]*\s--(?:fix|unsafe|output|add))|mypy|compileall)\s"
+    r"|tools/foundation/launch\.py\s+tools\.(?!foundation)\w+\s)"
+    r"|^\s*cp\s+(?:-[aprRfnv]+\s+)?[^\s$`-]\S*\s+/tmp/(?!\S*\.\.)[\w./-]+\s*$", re.I)
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
     rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"

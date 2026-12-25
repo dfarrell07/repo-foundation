@@ -408,6 +408,20 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_engine_reads_false_positives(self):
+        for command in (
+                ".venv/bin/python -m ruff check tools tests", "python3 -m compileall -q tools", "cp policy.toml /tmp/p.bak", "cp -r tools /tmp/t",
+                ".venv/bin/python -I -P tools/foundation/launch.py tools.demo check",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "python3 -m ruff check --fix tools", "cp /tmp/x policy.toml", "cp x /tmp/../p/policy.toml", "cp x y tools/foundation",
+                "cp -t tools/foundation /tmp/guard.py", "cp -l policy.toml /tmp/p",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_engine_files_cannot_be_written_by_the_agent(self):
         for name in ("tools/foundation/seal.py", "foundation.mk", "GNUmakefile"):
             with self.subTest(name=name):
