@@ -28,6 +28,12 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+      - name: Every pinned file of the template installs on the oldest supported Python
+        run: |
+          for file in template/requirements-*.txt; do
+            echo "$file"
+            python -m pip install --quiet --dry-run --only-binary=:all: --require-hashes -r "$file"
+          done
       - name: Install age for the sealed-bundle tests
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age
       - name: Install and run the gate

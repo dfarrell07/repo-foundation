@@ -9,6 +9,7 @@ _exclude:
   - __pycache__
   - .git
   - .DS_Store
+  - requirements-drift.in  # only this repository compiles requirements-drift.txt
   - "{% if not with_engine %}tools{% endif %}"
   - "{% if not with_engine %}tests{% endif %}"
   - "{% if not with_engine %}docs/runs.md{% endif %}"
