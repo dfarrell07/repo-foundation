@@ -250,7 +250,8 @@ COPIER = re.compile(r"(?<![\w-])copier(?![\w-])[^;&|\n]*?(?<=\s)(?:update|copy|r
 GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a value: -C dir, -c k=v), then the command
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
-    r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
+    r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:(?<=foundation/)|(?<!\w/))(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
+    r"|\$\w+/(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"  # a folder in a variable may be the engine; tools/demo/scan.py is not
     r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools

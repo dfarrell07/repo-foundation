@@ -436,6 +436,18 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_script_names_false_positives(self):
+        for command in (
+                "python3 tools/demo/scan.py", "python3 scripts/history.py", "rm tools/demo/scan.py",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "D=tools/foundation; cp x $D/guard.py", 'cp x "${D}/seal.py"', "cp x ../guard.py", "rm tools/*/scan.py", "cd tools && cp x foundation/scan.py",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_a_lowercase_makefile_that_would_shadow_the_project_one_is_refused_where_the_names_differ(self):
         """make reads GNUmakefile, then makefile, then Makefile: on a case-sensitive system a new `makefile` would replace the rules."""
         if guard.fold("A") != "A":
