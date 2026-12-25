@@ -272,6 +272,9 @@ WRITING = re.compile(
 )
 
 
+ELSEWHERE = re.compile(r"\d?>&\d|\d?>>?\s*/(?:dev/null|tmp/(?!\S*\.\.)[\w./-]+)(?=[\s;&|)]|$)")  # a redirect that cannot reach sealed/
+
+
 def plain_system_path(word):
     """Whether the word is a path under /tmp, /var, /usr, /opt, /etc or a macOS system folder that no `..`, brace, glob,
     variable or `~` can bend elsewhere. (A symlink made earlier in /tmp can still lead back into a project: a soft spot.)"""
@@ -427,7 +430,7 @@ def check_command(command):
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
                 f"(a commit message or PR body that names it counts: put it in a file, `git commit -F file`; {READ_HINT})")
-    if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
+    if SEALED_WORD.search(text) and WRITING.search(ELSEWHERE.sub("", text)):
         return "sealed bundles change only through the seal commands, run by a person"
     if writes_self(text):
         return SELF_COMMAND_WHY

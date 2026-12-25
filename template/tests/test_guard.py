@@ -560,6 +560,18 @@ class Shell(GuardCase):
         with self.assertRaises(ValueError):
             self.why("WebFetch", {"prompt": "x"})
 
+    def test_sealed_redirect_false_positives(self):
+        for command in (
+                "sha256sum houses/h/sealed/*.age > /tmp/sums", "git log -- houses/h/sealed/ > /tmp/hist",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "cat /tmp/x > houses/h/sealed/a.age", "cat x >/tmp/../p/houses/h/sealed/a.age",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_word_hit_boundaries(self):
         for text in ("the alarm", "two alarms", "alarmPanel", "myAlarm", "alarm_panel", "the-alarm", "ALARM", "x/alarm/y", "alarm"):
             with self.subTest(text=text):
