@@ -8,7 +8,8 @@ for a person. Neither replaces file permissions.
 1. **Permission rules** (`permissions.deny`): Claude Code itself refuses Read and Edit/Write on
    `{{ units_dir }}/*/unlocked/**`, `private/**`, `originals/**`, `identity*`, `*.key`, `*.pem` and
    `~/.config/{{ project_name }}/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
-   refuses `make seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update` and `python3 -m tools.foundation` (also through `launch.py`).
+   refuses `make seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update` and
+   `python3 -m tools.foundation` (the hook refuses these too, also through `launch.py` or with options before the target).
    Reading `*.age` files is allowed: they are ciphertext.
 2. **A PreToolUse hook** (`tools/foundation/guard.py`) runs before every tool call and exits 2 to block:
    - Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the path is resolved before the check (`~`, `$HOME`, `..`,
