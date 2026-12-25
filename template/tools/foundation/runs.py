@@ -41,19 +41,21 @@ def clean_env(env=None):
 
 
 def _run(cmd, timeout, **kw):
-    """subprocess.run that, on the time limit, ends the whole process group (claude's children too): TERM, a short
+    """subprocess.run that, on the time limit (or Ctrl-C), ends the whole process group (claude's children too): TERM, a short
     grace, then KILL even when the leader already exited (a child may ignore TERM). Raises TimeoutExpired as run
     does."""
     with subprocess.Popen(cmd, start_new_session=True, **kw) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException:  # the run has its own session: nothing else would stop it
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGTERM)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.communicate(timeout=GRACE)
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.communicate(timeout=GRACE)
+            finally:  # a second Ctrl-C does not skip it
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)

@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import stat
 import sys
 import tempfile
@@ -109,9 +110,15 @@ class Runs(Base):
         with self.assertRaises(ValueError):
             runs.run_claude(self.claude, "--help", (), "x", self.root, self.root / "o")
 
+    def test_ctrl_c_ends_the_run(self):
+        with mock.patch.object(runs.subprocess.Popen, "communicate", side_effect=[KeyboardInterrupt, (b"", b""), (b"", b"")]), \
+                mock.patch.object(runs.os, "killpg", wraps=os.killpg) as killed, self.assertRaises(KeyboardInterrupt):
+            runs._run(["sleep", "30"], 60)
+        self.assertEqual(killed.call_args_list[0].args[1], signal.SIGTERM)
+
     def test_the_time_limit_ends_the_childrens_process_group_too(self):
         slow = self.root / "slow"
-        slow.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {self.root}/child\nwait\n")
+        slow.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{self.root}/child'\nwait\n")
         slow.chmod(0o755)
         began = time.monotonic()
         self.assertEqual(runs.run_claude(str(slow), "/go", (), "x", self.root, self.root / "o", timeout=0.5), 124)
