@@ -28,7 +28,7 @@ lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job);
 install-git: ## set core.fsync committed, core.hooksPath .githooks and make every hook executable (safe to repeat; `make install` runs it)
 	git config core.fsync committed
 	git config core.hooksPath .githooks
-	chmod +x .githooks/*
+	chmod +x .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-commit .githooks/pre-push .githooks/chain  # not the sourced files: a mode change is a dirty tree
 	@# .githooks/chain runs the global hook of the same name (commit-msg, prepare-commit-msg, pre-commit, pre-push), which this
 	@# repository's core.hooksPath shadows.
 	@for h in commit-msg prepare-commit-msg pre-commit pre-push chain; do [ -x ".githooks/$$h" ] || { echo "install-git: .githooks/$$h is missing" >&2; exit 1; }; done

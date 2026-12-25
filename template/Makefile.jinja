@@ -14,7 +14,8 @@ install: ## create .venv from the pinned requirements and install the git hooks
 {% if with_engine %}	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
 	$(MAKE) install-git
-{% else %}	git config core.hooksPath .githooks
+{% else %}	@# without a hook of its own the folder would only shadow the global hooks
+	@for h in pre-commit commit-msg prepare-commit-msg pre-push; do if [ -e ".githooks/$$h" ]; then git config core.hooksPath .githooks; fi; done
 {% endif %}
 {% if with_engine %}check: ## policy and project checks (what the pre-commit hook and CI run)
 	$(PY) -I -P tools/foundation/launch.py tools.{{ package }} check

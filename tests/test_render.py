@@ -440,6 +440,35 @@ class Render(unittest.TestCase):
         return subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/heads/work"], cwd=dest, capture_output=True, text=True,
                               timeout=120, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, **(env or {})}, check=False)
 
+    def test_install_git_leaves_a_fresh_clone_clean(self):
+        dest = self.hook_project()
+        clone = self.tmp / "clone"
+        sh(["git", "clone", "-q", str(dest), str(clone)], self.tmp)
+        sh(["make", "install-git"], clone)
+        self.assertEqual(sh(["git", "status", "--porcelain"], clone).stdout, "")  # seal, unlock and foundation-update need this
+
+    def test_lite_install_sets_the_hooks_path_only_when_the_project_has_a_hook(self):
+        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
+        recipe = (lite / "Makefile").read_text().split("\ninstall:", 1)[1].split("\n\n", 1)[0]
+        loop = next(line for line in recipe.splitlines() if "for h in" in line).strip().lstrip("@").replace("$$", "$")
+        sh(["git", "config", "--unset", "core.hooksPath"], lite)
+        sh(["sh", "-c", loop], lite)
+        self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], lite, check=False).stdout, "")  # the global hooks keep running
+        (lite / ".githooks" / "pre-commit").write_text("#!/bin/sh\n")
+        sh(["sh", "-c", loop], lite)
+        self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], lite).stdout.strip(), ".githooks")
+
+    def test_pre_commit_drift_check_reads_what_is_staged(self):
+        dest = self.hook_project()
+        shared = dest / "docs" / "runs.md"
+        text = shared.read_text()
+        shared.write_text(text + "edited\n")
+        sh(["git", "add", "docs/runs.md"], dest)
+        shared.write_text(text)  # reverted on disk only: the commit would still carry the edit
+        done = self.commit(dest, "Docs: a clean message")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("shared files differ", done.stderr)
+
     def test_install_git_makes_hooks_executable_and_chains_every_global_hook(self):
         dest = self.hook_project()
         for hook in (dest / ".githooks").iterdir():
