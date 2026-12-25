@@ -2,8 +2,8 @@
 # Drift check for the files this repository takes from repo-foundation (listed in .foundation-managed, one path per line,
 # no spaces). `update` rewrites foundation.manifest (copier runs it after a copy or update); `check` fails when a shared file
 # differs from the manifest. Change the template, not the copy: a local edit shows up here.
-top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)  # copier runs its task in a scratch copy with no .git
-cd "$top" || exit 1
+top=$(dirname "$0")/..  # not git's top level: copier's scratch copy and the hook's export have no .git, or sit inside another repository
+CDPATH='' cd "$top" || exit 1
 toppath=$(pwd -P)
 list=.foundation-managed
 manifest=foundation.manifest
