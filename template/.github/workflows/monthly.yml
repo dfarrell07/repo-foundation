@@ -33,7 +33,12 @@ jobs:
           python -m venv .audit-venv
           .audit-venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-audit.txt
       - name: Audit the pinned requirements
-        run: .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt -r requirements-lint.txt -r requirements-drift.txt
+        run: |  # one file at a time: pip-audit refuses two files that pin different versions of one package
+          status=0
+          .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt || status=1
+          .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-lint.txt || status=1
+          .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-drift.txt || status=1
+          exit "$status"
 
   gate-macos:
     name: Gate on macOS
