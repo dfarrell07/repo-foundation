@@ -593,6 +593,18 @@ class Shell(GuardCase):
             with self.subTest(text=text):
                 self.assertFalse(guard.word_hit(text, ["alarm", "city"]))
 
+    def test_jq_key_false_positives(self):
+        for command in (
+                "jq '.items[] | {k: .a.key}' x.json", "jq -r 'to_entries[] | .value.key' x.json",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "jq '.a' notes/server.key", "jq -f 'server.key' x.json",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_protected_words_are_refused_in_queries_commit_messages_and_branch_names(self):
         self.write_policy('[net]\nallow = ["websearch", "docs.python.org"]\n[scan]\nwords = ["alarm", "router_admin"]\n'
                           '[identifiers]\nwords = ["Elm Street", "acme-corp"]\n')

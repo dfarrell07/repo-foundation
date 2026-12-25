@@ -426,7 +426,7 @@ def check_command(command):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):
         return f"the approval store and identity files are for a person ({READ_HINT})"
-    if KEY_WORD.search(text):
+    if KEY_WORD.search(re.sub(r"(?<![\w./-])jq\s+(?:-[a-eg-zA-Z]+\s+)*'[^'/]*'", "jq", text)):  # `jq '.a.key'` names a field
         return f"identity and key files are for a person ({READ_HINT})"
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
