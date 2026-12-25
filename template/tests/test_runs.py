@@ -27,8 +27,8 @@ case "$*" in
   to=$(echo "$*" | sed -n 's/.*named exactly "\([^"]*\)".*/\1/p'); [ -z "$FAKE_TO" ] || to="$FAKE_TO"
   echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"s1\",\"name\":\"SendMessage\",\"input\":{\"to\":\"$to\"}}]}}"
   echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"{\"success\":true}"}]}}'
-  notice=$(echo "$*" | sed -n 's/.*Notice file: \([^ ]*\)\.[ ]*Push.*/\1/p')
-  [ -n "$notice" ] || notice=$(echo "$*" | sed -n 's/.*Notice file: \([^ ]*\)$/\1/p')
+  notice=$(echo "$*" | sed -n 's/.*Notice file: \(.*\)\.[ ]*Push.*/\1/p')
+  [ -n "$notice" ] || notice=$(echo "$*" | sed -n 's/.*Notice file: \(.*\)$/\1/p')
   dir="$CLAUDE_CONFIG_DIR/projects/p"; mkdir -p "$dir"
   case "$FAKE_PUSH" in
   none) ;;
