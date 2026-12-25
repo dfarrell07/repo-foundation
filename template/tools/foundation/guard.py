@@ -240,7 +240,7 @@ CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
 CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
-    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])"
+    r"(?<![\w-])g?make(?![\w-])(?:(?!(?<![\w-])g?make(?![\w-]))[^;&|\n])*?(?<=[\s'\"])"  # up to the next `make`: linear on a long line
     r"(?:seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)"
     r"(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
@@ -357,13 +357,14 @@ def writes_self(text):
                               r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
 
 
-AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
+AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
     rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )
-GIT_ALIAS = re.compile(r"(?<![\w.-])git(?![\w-]).*(?<![\w-])alias\.[\w-]", re.I | re.S)  # an alias can hide `commit -n`
+GIT_ALIAS = re.compile(  # an alias can hide `commit -n`
+    r"(?<![\w.-])git(?![\w-])(?:(?!(?<![\w.-])git(?![\w-])).)*(?<![\w-])alias\.[\w-]", re.I | re.S)
 GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"}
 
 
