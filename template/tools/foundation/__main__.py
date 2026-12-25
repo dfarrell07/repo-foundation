@@ -47,6 +47,11 @@ def check_all(root):
             found = seal.check_bundle(d, name, own)
             if name in seal.OWNER_ONLY and not own and (d / "sealed" / f"{name}.age").exists():
                 found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
+            age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
+            # ROOT: the hook checks an export of the index, which has no .git
+            if seal.reseal_pending(d, name) and not seal.ciphertext_from_main(ROOT, rel, age):
+                found.append(f"{d.name}/{name}: {age.name} changed but is not sealed to the current recipients (make approve, "
+                             "make unlock, make seal)")
             problems += found
     for warning in warn_all(root):  # here, not in the command: `make check` and the hook call this function
         print(f"warning: {warning}", file=sys.stderr)

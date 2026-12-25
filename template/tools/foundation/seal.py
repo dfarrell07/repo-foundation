@@ -133,17 +133,37 @@ def check_recipients(name, entries, owners):
     return problems
 
 
+def reseal_pending(unit, name):
+    """True when only the recipients changed since the last seal: the ciphertext is still the one its sidecar records. A key change
+    is committed (and an owner change merged) before a holder of a listed key can re-seal, so the gate warns and does not fail."""
+    age_path, rec, _, _ = paths(unit, name)
+    side = sidecar(unit, name)
+    recorded = side.read_text().split() if side.exists() and rec.exists() else []
+    return len(recorded) == 2 and recorded[1] == file_sha(age_path) and recorded[0] != recipients_hash(rec)
+
+
+def ciphertext_from_main(repo, rel, path):
+    """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main. That of a key change waiting for
+    its seal is; one written or merged since came from a branch that did not know the new keys, so the gate does not only warn."""
+    base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD").stdout.strip()
+    old = _git(repo, "rev-parse", "--verify", "--quiet", f"{base}:{rel}").stdout.strip() if base else ""
+    return bool(old) and old == _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip()
+
+
 def bundle_warnings(unit, name):
-    """Things that are allowed but should not last: two recovery keys in an owner-only bundle (the old paper still opens it)."""
+    """Things that are allowed but should not last: a key change that is not sealed yet, and two recovery keys in an owner-only
+    bundle (the old paper still opens it)."""
     rec = paths(unit, name)[1]
+    pending = [f"{Path(unit).name}/{name}: the recipients changed but {name}.age is still sealed to the old keys, so a removed key "
+               "still opens it: make approve, make unlock, make seal"] if reseal_pending(unit, name) else []
     try:
         entries = parse_recipients(rec.read_text()) if rec.exists() else []
     except (OSError, SealError):
-        return []
+        return pending
     if name in OWNER_ONLY and [kind for _, kind, _ in entries].count("recovery") > 1:
-        return [f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
+        return [*pending, f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
                 "(make remove-key, then seal again; docs/keys-runbook.md)"]
-    return []
+    return pending
 
 
 def stanza_count(ciphertext):
@@ -211,6 +231,8 @@ def check_bundle(unit, name, owners):
                 problems.append(f"{where}: a seal marker is left over but {why}, so make seal would refuse: if the changes "
                                 "in unlocked/ are your own edits, make seal FORCE=1; if a pull brought a new ciphertext, merge by "
                                 "hand (keep your edits aside, make lock DISCARD=1, make unlock, re-apply them, then seal)")
+        elif reseal_pending(unit, name):
+            pass  # a warning: bundle_warnings
         elif not sidecar_current(unit, name):
             problems.append(f"{where}: {age.name} is not the file sealed to the current recipients (re-seal: make seal)")
         elif stanza_count(data) != len(entries):
