@@ -279,8 +279,15 @@ def plain_system_path(word):
             and bool(SYSTEM_PATH.match(os.path.normpath(word))))
 
 
+LEAVES_OUT = re.compile(  # an option that keeps a command out of a folder, and `git check-ignore`
+    r"""(?<!\S)(?:--(?:exclude|exclude-dir|ignore)[= ]|(?:-not|!|\\!) +-(?:path|name) +|"""
+    r"""git +check-ignore +(?:-\w+ +)*)['"]?[\w./*-]+['"]?(?=\s|$)"""
+    r"""|(?<!\S)-(?:path|name) +['"]?[\w./*-]+['"]? +-prune(?=\s|$)""")
+
+
 def names_denied_folder(text):
     """Whether a word of the command is a path, or a bare unquoted word, that has a denied folder as one of its parts."""
+    text = LEAVES_OUT.sub(" ", text)
     for token in TOKEN.findall(text):
         word = token.strip("'\"")
         if token[0] in "'\"" and "/" not in word:
@@ -677,7 +684,8 @@ def decide(event, root=ROOT):
         glob_filter = text_field(tool_input, "glob", required=False)  # Grep's file filter
         found = check_path(where, cwd, False, root) if where else None
         for text in (pattern if tool == "Glob" else None, glob_filter):
-            found = found or (check_pattern(text) if text else None)
+            leaves_out = tool == "Grep" and text and re.fullmatch(r"![^\s,!]+", text)  # one glob: a list may also hold one to search
+            found = found or (check_pattern(text) if text and not leaves_out else None)
         if found:
             return found
         base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd

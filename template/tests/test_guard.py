@@ -514,6 +514,21 @@ class Shell(GuardCase):
         self.assertIn("Read tool", guard.check_command("cat notes/server.key"))
         self.assertIn("git commit -F file", guard.check_command("git commit -m 'the private/ folder'"))
 
+    def test_exclusions_false_positives(self):
+        for command in (
+                "ls --ignore=private", "grep -rn --exclude-dir=private TODO .", "find . -name '*.md' -not -path './private/*'", "find . -path ./private -prune -o -print",
+                "git check-ignore -v private",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "find . -path './private/*'", "grep -r --exclude-dir=x y private", "tar c --exclude=x private", "git check-ignore -v\nprivate/a",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        self.assert_allowed("Grep", {"pattern": "x", "glob": "!private/**"})
+        self.assert_blocked("Grep", {"pattern": "x", "glob": "!notes/**,private/**"})
+
     def test_web_access_needs_a_listed_host(self):
         self.assert_blocked("WebFetch", {"url": "https://example.com/a", "prompt": "x"})
         self.assert_blocked("WebSearch", {"query": "python docs"})
@@ -578,7 +593,7 @@ class Shell(GuardCase):
         "cat /private/var/../../Users/x/proj/private/a", "git commit -m x; cat private", 'git commit -m "$(cat private/a)"',
         "python3 -mtools.foundation unlock", "python3 -m  tools.foundation lock", "git checkout -- houses/h/sealed/",
         "git restore houses/h/sealed/human.age", "sed -i s/a/b/ .claude/settings.json", "echo x >> tools/foundation/guard.py",
-        "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf", "ls --ignore=private",
+        "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf",
         "sh -c 'make unlock'", "make check; make seal", "git commit -m 'Docs: x' && make approve",
         # message text is not skipped: a commit message or PR body that names a protected folder is refused (use `git commit -F file`)
         "git commit -m 'Docs: the private/ folder'", 'git commit -sm "Docs: describe the private/ folder"',

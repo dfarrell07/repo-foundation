@@ -88,6 +88,8 @@ quoted word without a slash (`grep 'private' notes.md`) is not looked at either.
 - The pattern of a `grep`, `rg` or `git grep` (`grep -rn 'make seal' docs/`). The paths it searches are checked.
 - Commands that only read the engine: `python3 -m ruff check` (without `--fix`), `mypy`, `compileall`, the project's own modules through
   `launch.py`, and a `cp` of one engine or settings path to `/tmp`.
+- A folder that an option leaves out (`--exclude-dir=private`, `ls --ignore=private`, `find -not -path './private/*'`, `-path ./private -prune`),
+  the argument of `git check-ignore`, and a Grep glob that is one exclusion (`!private/**`).
 
 Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
 folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file
