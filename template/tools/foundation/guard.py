@@ -652,6 +652,8 @@ def check_unrecognised(tool, tool_input, cwd, root):
             continue
         values = value if isinstance(value, list) else [value]
         for item in values:
+            if item is None or item == "" or (kind == "like" and re.match(r"https?://", str(item), re.I)):
+                continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
                 paths.append(item)
             elif kind == "path":
