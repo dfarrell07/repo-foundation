@@ -278,7 +278,8 @@ class Files(GuardCase):
                                  ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_blocked(tool, tool_input)
-        for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("Other", {"url": "https://x", "paths": []}),
+        for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("mcp__gh__get", {"path": ""}), ("mcp__gh__list", {"path": None}),
+                                 ("mcp__docs__get", {"uri": "https://x.example/private/a"}), ("Other", {"url": "https://x", "paths": []}),
                                  ("mcp__fs__x", {"file_text": "private/a is prose"}), ("mcp__fs__x", {"profile": "private"}),
                                  ("mcp__fs__x", {"source": {"type": "url"}, "target": 5}), ("LSP", {"filePath": "notes/a.md"}),
                                  ("mcp__fs__read", {"path": "houses/h/sealed/x.age"})):
@@ -288,7 +289,7 @@ class Files(GuardCase):
             self.why("LSP", {})
 
     def test_a_path_field_that_is_not_text_is_refused(self):
-        for tool_input in ({"path": 5}, {"path": None}, {"path": {"a": "private/a"}}, {"paths": ["notes/a.md", 3]},
+        for tool_input in ({"path": 5}, {"path": {"a": "private/a"}}, {"paths": ["notes/a.md", 3]},
                            {"paths": 7}, {"filePath": True}):
             with self.subTest(tool_input=tool_input), self.assertRaises(ValueError):
                 self.why("mcp__fs__x", tool_input)
