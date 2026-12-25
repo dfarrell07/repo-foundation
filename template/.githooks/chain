@@ -5,6 +5,7 @@
 global=$(git config --global --path --get core.hooksPath)
 name="${CHAIN_HOOK:-$(basename "$0")}"
 hook="$global/$name"
+# shellcheck disable=SC3013  # -ef: every sh used here has it, older shellcheck releases warn
 # Not the hook that chained here (a global hooksPath that is this directory would loop), nor this script.
 [ -n "$global" ] && [ -x "$hook" ] && [ ! "$hook" -ef "$0" ] && [ ! "$hook" -ef "$(dirname "$0")/$name" ] || exit 0
 exec "$hook" "$@"
