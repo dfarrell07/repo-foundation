@@ -88,8 +88,12 @@ def cmd_scan_push(args):
     """The pre-push hook: stdin lines are `<local ref> <local sha> <remote ref> <remote sha>`; scan every commit each adds."""
     status = 0
     for line in sys.stdin.read().splitlines():
-        fields = line.split()
+        if not line.strip():
+            continue
+        fields = line.rsplit(" ", 3)  # the local ref may hold spaces: git passes `HEAD@{1 day ago}` as it was typed
         if len(fields) != 4:
+            print("refused: cannot read the line git gave the pre-push hook", file=sys.stderr)
+            status = 1
             continue
         _, local, ref, remote = fields
         if history.ZERO.fullmatch(local):

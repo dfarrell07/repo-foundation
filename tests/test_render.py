@@ -628,6 +628,9 @@ class Render(unittest.TestCase):
         new_branch = self.scan_push(dest, f"refs/heads/n {bad} refs/heads/n {zero}")
         self.assertNotEqual(new_branch.returncode, 0)
         self.assertIn("message", new_branch.stderr)
+        spaced = self.scan_push(dest, f"n@{{1 day ago}} {bad} refs/heads/n {zero}")  # git passes the source as it was typed
+        self.assertIn("message", spaced.stderr)
+        self.assertNotEqual(self.scan_push(dest, f"{bad} refs/heads/n").returncode, 0)  # an unreadable line is no pass
         forced = self.scan_push(dest, f"refs/heads/main {bad} refs/heads/main {unknown}")  # the remote's old tip was never fetched
         self.assertNotEqual(forced.returncode, 0)
         self.assertIn("message", forced.stderr)
