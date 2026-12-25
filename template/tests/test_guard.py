@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -650,6 +651,12 @@ class Shell(GuardCase):
                         "tar -C .claude -xf /tmp/x.tar", "unzip x.zip -d .claude", "echo x | sponge guard.py"):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
+
+    def test_a_long_command_is_read_in_a_moment(self):
+        for body in ("Run git status, then git push. make it so.\n" * 2500, "make a git w/ report age x " * 4000):
+            start = time.monotonic()
+            self.assert_allowed("Bash", {"command": f"cat > docs/x.md <<'EOF'\n{body}\nEOF"})
+            self.assertLess(time.monotonic() - start, 3)
 
     def test_malformed_commands(self):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
