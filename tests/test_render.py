@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 COPIER = [sys.executable, "-m", "copier"]
 
@@ -910,6 +912,12 @@ class Render(unittest.TestCase):
         self.assertIn("package-ecosystem: pip", text)
         self.assertNotIn("github-actions", text)
         self.assertIn("Dependabot does not bump", (dest / "docs" / "security.md").read_text())
+        # a pinned requirements file is either the project's own or kept out of Dependabot: a bump of a shared one fails the drift check
+        managed = (dest / ".foundation-managed").read_text().split()
+        shared = {p.name for p in dest.glob("requirements*") if p.name in managed}
+        self.assertEqual(shared, {"requirements-drift.txt"})
+        excluded = yaml.safe_load(text)["updates"][0]["exclude-paths"]
+        self.assertEqual(set(excluded), shared)
 
     def test_compiled_pins_come_from_the_oldest_supported_python(self):
         """Dependabot recompiles with the Python in the header, and only where the header names the file: otherwise it bumps every

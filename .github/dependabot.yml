@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # The template's own pins and the copies it ships: projects get them with the next release (docs/security.md there).
+  - package-ecosystem: pip
+    directories: [/, /template]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Chore:"
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directories: [/, /template/.github/workflows]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Chore:"
+    groups:
+      actions:
+        patterns: ["*"]
