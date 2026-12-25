@@ -84,6 +84,24 @@ class Render(unittest.TestCase):
         gone = sh([sys.executable, "-m", "tools.foundation", "--unit", "y", "lock", "human"], dest, check=False)
         self.assertIn("no such unit", gone.stderr + gone.stdout)
 
+    def test_a_dashed_project_name_needs_no_package_answer(self):
+        dest = self.copy("first-project", project_name="first-project")
+        self.assertTrue((dest / "tools" / "first_project" / "__main__.py").is_file())
+
+    def test_names_that_break_the_project_are_rejected(self):
+        for question, bad in (("package", "foundation"), ("unit_word", "home"), ("unit_word", "key")):
+            dest = self.tmp / f"bad-{bad}"
+            dest.mkdir()
+            git_init(dest)
+            done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", f"{question}={bad}",
+                       str(self.tpl), str(dest)], dest, check=False)
+            self.assertNotEqual(done.returncode, 0, bad)
+
+    def test_a_long_answer_stays_on_its_line(self):
+        names = ", ".join(c * 20 for c in "abcdef")
+        dest = self.copy("demo", project_name="demo", owners=names)
+        self.assertIn(f"owners: {names}\n", (dest / ".copier-answers.yml").read_text())  # the drift check refuses a wrapped value
+
     def test_units_dir_reserved_names_are_rejected(self):
         for bad in ("unlocked", "tools", "docs", "sealed", ".github", "Bad"):
             dest = self.tmp / f"bad{bad.strip('.')}"
@@ -981,6 +999,27 @@ class Render(unittest.TestCase):
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         moved.write_text(moved.read_text() + "# edited\n")
         self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
+
+    def test_an_update_writes_a_mapped_file_to_where_the_project_keeps_it(self):
+        dest = self.copy("demo", project_name="demo")
+        moved = dest / "tools" / "check" / "runs.py"
+        moved.parent.mkdir(parents=True)
+        (dest / "tools" / "foundation" / "runs.py").rename(moved)
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
+        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "t"], dest)
+        for name in ("runs.py", "seal.py"):  # seal.py: the manifest line next to the map's own
+            source = self.tpl / "template" / "tools" / "foundation" / name
+            source.write_text(source.read_text() + "# next release\n")
+        sh(["git", "commit", "-qam", "next"], self.tpl)
+        sh(["git", "tag", "v0.0.2"], self.tpl)
+        sh([*COPIER, "update", "--trust", "--defaults"], dest)
+        self.assertTrue(moved.read_text().endswith("# next release\n"))
+        self.assertFalse((dest / "tools" / "foundation" / "runs.py").exists())
+        sh(["sh", ".githooks/manifest", "check"], dest)
+        sh(["git", "add", "-A"], dest)
+        self.assertEqual(sh([sys.executable, "-m", "tools.demo", "check"], dest).returncode, 0)
 
     def test_a_path_map_to_a_missing_file_fails(self):
         dest = self.copy("demo", project_name="demo")

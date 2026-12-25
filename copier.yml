@@ -33,6 +33,7 @@ _exclude:
 
 # Files the project owns: written once, never overwritten by `copier update`.
 _skip_if_exists:
+  - foundation.manifest  # the task below writes it; merging the old lines back in conflicts
   - AGENTS.md
   - CLAUDE.md
   - README.md
@@ -63,8 +64,8 @@ project_name:
 package:
   type: str
   help: "The project's Python package under tools/ (its own checks live there)"
-  default: "{{ project_name }}"
-  validator: "{% if not package|regex_search('^[a-z][a-z0-9_]*$') %}lowercase letters, digits, underscores{% endif %}"
+  default: "{{ project_name | replace('-', '_') }}"
+  validator: "{% if not package|regex_search('^[a-z][a-z0-9_]*$') or package == 'foundation' %}lowercase letters, digits, underscores; not foundation (the engine's own){% endif %}"
 
 env_prefix:
   type: str
@@ -87,7 +88,8 @@ unit_word:
   help: "What one sealed unit is called (a house, a patient, a case): used in make variables (CASE=<id>) and messages"
   default: unit
   when: "{{ with_engine }}"
-  validator: "{% if not unit_word|regex_search('^[a-z][a-z]*$') %}lowercase letters{% endif %}"
+  # its upper-case form is a make variable: not one that the environment or the make targets already use
+  validator: "{% if not unit_word|regex_search('^[a-z][a-z]*$') or unit_word in ['home', 'user', 'path', 'shell', 'host', 'lang', 'mail', 'term', 'make', 'run', 'key', 'name', 'owner', 'kind', 'dest', 'out', 'base', 'head', 'force', 'discard', 'python', 'py', 'b', 'f', 'v', 'ci', 'pwd', 'lint', 'rm', 'cc', 'tmpdir', 'shlvl', 'makeflags'] %}lowercase letters; not a name that make or the environment uses (home, user, key ...){% endif %}"
 
 units_dir:
   type: str
