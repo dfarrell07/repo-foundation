@@ -146,6 +146,26 @@ class Bundles(unittest.TestCase):
         self.assertTrue(seal.lock(self.house, "human"))
         self.assertFalse((self.house / "unlocked").joinpath(".human.sha256").exists())
 
+    def test_seal_refuses_the_rest_of_a_working_copy_whose_lock_was_cut_short(self):
+        self.make()
+        (self.human() / "second.yml").write_text("secret two")
+        seal.seal(self.house, "human", OWNERS)
+        before = (self.house / "sealed" / "human.age").read_bytes()
+
+        def killed(folder):
+            (Path(folder) / "second.yml").unlink()
+            raise KeyboardInterrupt
+
+        with mock.patch.object(seal.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
+            seal.lock(self.house, "human")
+        with self.assertRaises(seal.SealError):
+            seal.seal(self.house, "human", OWNERS)
+        self.assertEqual((self.house / "sealed" / "human.age").read_bytes(), before)
+        with self.assertRaises(seal.SealError) as caught:
+            seal.lock(self.house, "human")
+        self.assertIn("Do not seal it", str(caught.exception))
+        self.assertTrue(seal.lock(self.house, "human", discard=True))
+
     def test_unapproved_recipient_change_blocks_unlock(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -325,6 +345,21 @@ class Bundles(unittest.TestCase):
         self.assertEqual(n, 3)
         with self.assertRaises(seal.SealError):
             seal.backup(self.tmp, self.tmp / "inside")
+
+    def test_a_failed_backup_keeps_the_copy_already_there(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest)
+        seal.backup(self.tmp, dest)
+        kept = {p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+        (self.human() / "codes.yml").write_text("changed")
+        seal.seal(self.house, "human", OWNERS)
+        with mock.patch.object(seal.os, "fsync", side_effect=OSError(28, "No space left on device")):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.backup(self.tmp, dest)
+        self.assertIn("backup is not complete", str(caught.exception))
+        self.assertEqual({p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}, kept)
 
     def test_backup_and_verify_accept_a_unit_folder_with_an_underscore(self):
         (self.tmp / "policy.toml").write_text('[repo]\nunits_dir = "my_units"\n')
@@ -1419,6 +1454,10 @@ class Bundles(unittest.TestCase):
         warned = seal.bundle_warnings(self.house, "human")  # allowed, but the old paper still opens the bundle: the gate says so
         self.assertEqual(len(warned), 1)
         self.assertIn("two recovery keys", warned[0])
+        shown = io.StringIO()
+        with contextlib.redirect_stderr(shown):
+            cli.check_all(self.tmp)  # what `make check` calls
+        self.assertIn("two recovery keys", shown.getvalue())
         self.assertIn("remove-key", warned[0])
         third = keygen(self.tmp / "offline3.txt")
         seal.add_recipient(self.house, ["human"], "offline", "recovery", third)

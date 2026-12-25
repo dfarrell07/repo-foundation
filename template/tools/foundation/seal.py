@@ -733,6 +733,7 @@ def unlock(unit, name, identity, owners):
     private_dir(plain.parent)
     os.chmod(plain.parent, 0o700)
     exclude_from_backup(plain.parent)  # before any plaintext is written
+    stamp.unlink(missing_ok=True)  # one left by a folder deleted by hand would vouch for a half-written working copy
     write_tree(plain, files)
     write_stamp(stamp, files, age_path, hashlib.sha256(cipher).hexdigest())
     sealing_marker(unit, name).unlink(missing_ok=True)
@@ -749,15 +750,34 @@ def lock(unit, name, discard=False):
         return False
     if not discard:
         refuse_unmerged(unit, name)  # DISCARD=1 is the way out of a conflict, so only the plain lock refuses
+    if not discard and not stamp.exists() and age_path.exists() and not sealing_marker(unit, name).exists():
+        raise SealError(f"{plain.name}: files may be missing here (an earlier lock or unlock was cut short?). Do not seal it: copy out any "
+                        "edits, make lock DISCARD=1, then make unlock")
     if not discard and not in_step(stamp, read_tree(plain), age_path):
         raise SealError(f"{plain.name} has changes that are not sealed (make seal), or discard them: make lock DISCARD=1")
+    stamp.unlink(missing_ok=True)  # first: a lock cut short leaves half a working copy, which seal must not take for the whole
     shutil.rmtree(plain)
-    stamp.unlink(missing_ok=True)
     sealing_marker(unit, name).unlink(missing_ok=True)
     return True
 
 
 BACKUP_SUFFIXES = (".age", ".recipients", ".sealed-to")
+
+
+def _replace(target, data):
+    """Write one backup file whole or not at all: a full or unplugged disk must not cut short the copy already there."""
+    try:
+        tmp = _stage(target, data)
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o644)  # a USB stick's file system may have no modes
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    except OSError as e:
+        raise SealError(f"could not write {target}: {e}; the earlier copy of this file is unchanged, but the backup is not complete") from e
 
 
 def backup(root, dest):
@@ -773,11 +793,11 @@ def backup(root, dest):
         rel = src.relative_to(root).as_posix()
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, target)
+        _replace(target, src.read_bytes())
         sums.append(f"{file_sha(target)}  {rel}")
     if not sums:
         raise SealError("nothing to back up: no sealed files yet")
-    (dest / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    _replace(dest / "SHA256SUMS", ("\n".join(sums) + "\n").encode())
     return verify_backup(dest, root)
 
 
