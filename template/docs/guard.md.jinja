@@ -85,6 +85,7 @@ quoted word without a slash (`grep 'private' notes.md`) is not looked at either.
   part, brace, `*`, `?`, `[`, `$`, `~`, backtick, backslash or quote character.
 - A worktree under `.claude/worktrees/` and the notes under `~/.claude/projects/` do not count as `.claude/` (the worktree's own `.claude/`
   and engine do), unless the command holds a `..`.
+- The pattern of a `grep`, `rg` or `git grep` (`grep -rn 'make seal' docs/`). The paths it searches are checked.
 
 Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
 folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file

@@ -402,7 +402,7 @@ MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|
 
 def check_command(command):
     """Refusal text for a shell command, or None."""
-    text = command
+    text = without_pattern(command)
     bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
@@ -422,6 +422,20 @@ def check_command(command):
     if writes_self(text):
         return SELF_COMMAND_WHY
     return None
+
+
+SEARCH = re.compile(  # grep, rg or git grep up to its pattern; -f, -g, -ex, --regexp=x and long options without `=` end it
+    r"""(\s*(?:git\s+grep|[ef]?grep|rg)(?:\s+(?:-[ABCm]\s*\d+|-t\s*\w+|-(?=\w)[AB-EHILPRSUVabchilnoqrsuvwxz]*e?|--(?!reg|fil)[\w-]+=[\w.*'"-]+|--))*\s+)"""
+    r"""(?:'[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>()-][^\s'"$`\\;&|<>()]*)(?=\s|$)""")
+
+
+def without_pattern(command):
+    """The command without the pattern of each search in it: `grep -rn 'make seal' docs` runs nothing (the searched paths stay)."""
+    for segment in quoted_segments(command):
+        found = SEARCH.match(segment)
+        if found:
+            command = command.replace(segment, found[1] + "PATTERN" + segment[found.end():], 1)
+    return command
 
 
 def load_policy(root):

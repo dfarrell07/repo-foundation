@@ -434,6 +434,19 @@ class Shell(GuardCase):
         self.assert_blocked("WebFetch", {"url": "https://github.com/a/codename-y", "prompt": "x"})
         self.assert_blocked("WebFetch", {"url": "https://github.com/a/b", "prompt": "about Codename Y"})
 
+    def test_search_false_positives(self):
+        for command in (
+                "grep -rn 'make seal' docs/", "rg -n 'private/' docs", "git grep -n unlocked", "grep -n -- '--no-verify' docs/guard.md",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "grep -rn 'x' private/", "grep -f private/a notes", "rg x -g 'private/**'", "rg --files private", "grep x notes; cat private/a", "grep \"$(cat private/a)\" x",
+                "grep -ex private/a", "grep --regexp=x private/a", "rg --file=pats private/",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
     def test_a_url_is_read_the_way_curl_reads_it(self):
         self.write_policy('[net]\nallow = ["github.com", "docs.python.org"]\n')
         for url in ("https://evil.example?@github.com/", "https://evil.example#@github.com/", "https://github.com@evil.example/",
