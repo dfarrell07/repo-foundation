@@ -414,6 +414,42 @@ READ_HINT = "to look at a file use the Read tool, to search use Grep: both check
 MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
 
 
+# Text a command only carries: a quoted message of git and gh, and a quoted heredoc written to a text file (.md, .txt, .rst; one written
+# to a script may run in the same command). Double quotes count only when the shell expands nothing in them.
+PLAIN = r"[^\s;&|<>()'\"`$\\#]+"
+GAP = r"[ \t]+"  # never a newline: the next line is another command
+PROSE = r"""(?:'[^']*'|"[^"$`\\]*"|"\$\(cat <<'(?P<tag>\w+)'\n(?:(?!(?P=tag)\n).*\n)*(?P=tag)\n\s*\)")"""
+GH_TEXT = r"gh +(?:pr|issue|release) +(?:create|comment|edit|review|close|merge)"
+CARRIER = re.compile(
+    rf"\s*(?:git +(?:-C +{PLAIN} +)?(?:commit|tag|log)|{GH_TEXT})(?:{GAP}(?=\S)(?:{PLAIN})?(?:{PROSE})?)*(?=[\s;&|]|$)")
+GIT_TEXT = re.compile(rf"(?<=\s)(-[aesqv]*m|--message|--grep)(?:=|{GAP}){PROSE}")
+GH_VALUE = re.compile(rf"(?<=\s)(-[bt]|--body|--title|--notes)(?:=|{GAP}){PROSE}")
+HEREDOC = re.compile(
+    rf"(?P<head>\s*(?:cat *>{{1,2}} *{PLAIN}\.(?:md|txt|rst) *<< *'(?P<a>\w+)'|cat *<< *'(?P<b>\w+)' *>{{1,2}} *{PLAIN}\.(?:md|txt|rst)"
+    rf"|(?:git +commit|{GH_TEXT})(?:{GAP}{PLAIN})*{GAP}(?:-F|--file|--body-file) +- *<< *'(?P<c>\w+)'))[ ]*\n"
+    r"(?s:.*?)(?<=\n)(?:(?P=a)|(?P=b)|(?P=c))(?=\n|$)")
+SHELL_CHUNK = re.compile(r"""'[^']*'|"(?:\\.|[^"\\$`])*"|\\.|&&|\|\||[;&|\n]|(?:(?!\$['"])[^'"\\;&|\n<#])+|<(?!<)|(?<=[^\s;&|()])#""")
+
+
+def without_prose(command):
+    """The command with those texts left out. It stops at the first thing it is not sure of (a comment, another heredoc, an open
+    quote, a substitution) and keeps the rest as written, so the checks see it."""
+    out, at, start = [], 0, True
+    while at < len(command):
+        found = (HEREDOC.match(command, at) or CARRIER.match(command, at)) if start else None
+        if found:
+            part = found.groupdict().get("head") or (GH_VALUE if found[0].split()[0] == "gh" else GIT_TEXT).sub(r"\1 TEXT", found[0])
+        else:
+            found = SHELL_CHUNK.match(command, at)
+            if not found:
+                break
+            part = found[0]
+        start = part in (";", "&", "|", "&&", "||", "\n")
+        out.append(part)
+        at = found.end()
+    return "".join(out) + command[at:]
+
+
 def check_command(command):
     """Refusal text for a shell command, or None."""
     text = without_pattern(command)
@@ -613,7 +649,7 @@ def check_outbound(tool, tool_input, command, root):
         if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
             return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
                     "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
-    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(command, words):
+    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(tool_input["command"], words):  # messages too
         return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
                 "web request or PR text: leave it out")
     return None
@@ -701,7 +737,8 @@ def decide(event, root=ROOT):
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command")
-    return check_command(command) or check_outbound(tool, tool_input, command, root)
+    said = without_prose(command)
+    return check_command(said) or check_outbound(tool, tool_input, said, root)
 
 
 def main(stream=None, root=ROOT):

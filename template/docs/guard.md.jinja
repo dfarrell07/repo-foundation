@@ -96,11 +96,10 @@ quoted word without a slash (`grep 'private' notes.md`) is not looked at either.
 - For the rule on writing `sealed/`: a redirect to `/dev/null` or a plain `/tmp` path (`sha256sum .../sealed/*.age > /tmp/sums`).
 - For the rule on key files: the single-quoted filter of `jq` (`jq '.a.key' x.json` names a field).
 
-Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
-folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file
-with the Write tool and run `git commit -F file` (or `gh ... --body-file file`), or avoid the protected words. The same
-holds for `.claude/guard.py`: a commit message that names it next to a writing word (`rm`, `cp`, `tar`, `node`, ...) is
-refused, and the refusal says to use `git commit -F file`. Read-only commands over `.claude` that use a writing
+The message of `git commit`, `git tag`, `git log --grep` and `gh pr|issue|release`, and a heredoc with a quoted delimiter that `cat`
+writes to a `.md`, `.txt` or `.rst` file, are text and are not checked (only for `[scan]` and `[identifiers]` words), as long as the shell expands nothing in
+them. Anything else around them is checked as before; a message the guard is not sure about is refused, and the refusal says to use
+`git commit -F file` (or `gh ... --body-file file`). Read-only commands over `.claude` that use a writing
 program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose output is redirected, and the like) may be refused too: read the file with Read.
 
 Reading the guard and the settings is allowed (`cat`, `sed -n`, `git diff`, `python3 -I tools/foundation/guard.py <

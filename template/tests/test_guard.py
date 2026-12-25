@@ -645,12 +645,7 @@ class Shell(GuardCase):
         "git restore houses/h/sealed/human.age", "sed -i s/a/b/ .claude/settings.json", "echo x >> tools/foundation/guard.py",
         "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf",
         "sh -c 'make unlock'", "make check; make seal", "git commit -m 'Docs: x' && make approve",
-        # message text is not skipped: a commit message or PR body that names a protected folder is refused (use `git commit -F file`)
-        "git commit -m 'Docs: the private/ folder'", 'git commit -sm "Docs: describe the private/ folder"',
-        "git tag -a v1 -m 'private/ notes'", "gh pr create --title 'x' --body 'mention private/ folder' --base main",
-        "gh issue comment 4 --body 'the private/ folder'", "git commit -m 'a' -m 'b originals/'",
         "git commit --allow-empty -m <(cat<private/a>/tmp/o)", "git commit -m x>private/a", "gh pr comment 1 --body x<private/a",
-        "git commit -m 'Docs: make sure reviewers approve'", "gh pr create --title 'x' --body 'run make unlock and read private/'",
         # a quote in a system path can hide a `..`
         'cat /tmp/"../.."/Users/x/proj/private/a', "cat /tmp/'..'/'..'/Users/x/proj/private/a", 'cat /tmp/..""/../Users/x/private/a',
         'git status; cat -b "private/a"', 'git log; sort -m "private/a"', 'git log; rsync -am "private/" /tmp/out',
@@ -732,8 +727,8 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
-    def test_a_commit_message_that_names_a_protected_folder_is_refused_with_a_hint(self):
-        for command in ("git commit -m 'Docs: the private/ folder'", "gh pr create --title t --body 'see originals/ here'"):
+    def test_a_message_the_shell_may_expand_is_refused_with_a_hint(self):
+        for command in ('git commit -m "Docs: $X private/ folder"', "gh pr create --title t --body \"$X originals/ here\""):
             with self.subTest(command=command):
                 self.assertIn("git commit -F", self.why("Bash", {"command": command}))
         self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
@@ -749,6 +744,24 @@ class Shell(GuardCase):
             start = time.monotonic()
             self.assert_allowed("Bash", {"command": f"cat > docs/x.md <<'EOF'\n{body}\nEOF"})
             self.assertLess(time.monotonic() - start, 3)
+
+    def test_prose_false_positives(self):
+        for command in (
+                "git commit -m 'Docs: the private/ folder'", 'git commit -sm "Docs: describe the private/ folder"', "git commit -m 'a' -m 'b originals/'",
+                "git tag -a v1 -m 'private/ notes'", "gh pr create --title 'x' --body 'run make unlock and read private/' --base main",
+                "git commit -m 'Docs: make sure reviewers approve'", "git commit -m 'Docs: head -n 5'", "git commit -m 'CI: install tools'",
+                "git commit -s -m \"$(cat <<'EOF'\nCI: x\n\nInstall \"tools\"; don't make seal.\nEOF\n)\"", "cat > docs/a.md <<'EOF'\nRun make unlock; it's private.\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+        for command in (
+                "git commit -m 'x'\nsort -m 'private/a'", "git commit -m \"$(cat <<'EOF'\nx\nEOF\ncat private/a\ncat <<'EOF'\ny\nEOF\n)\"",
+                "cat > run.sh <<'EOF'\ncat private/a\nEOF\nbash run.sh", "ls;# 'x\n' ; git commit -m '; cat private/a; echo '",
+                "git commit -m 'x' # '\ngit commit -m '; cat private/a; '", "cat <<EOF > /tmp/x\n$(cat private/a)\nEOF", "git commit -t 'private/a'",
+                "cat > notes/x <<'EOF'\nx\nEOF\ncat private/a", "cat > .claude/x <<'EOF'\nx\nEOF", "git commit -m 'x' -n", "echo '; git commit -m '; cat private/a; echo ''",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
 
     def test_malformed_commands(self):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
