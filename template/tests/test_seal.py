@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
 OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"):
+    os.environ.pop(_name, None)  # set by a hook or `git rebase --exec` in a worktree: the tests' git would write to the real repository
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # the developer's git config never leaks in
 
 

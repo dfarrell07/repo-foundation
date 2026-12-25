@@ -39,7 +39,7 @@ class Repo:
     def __init__(self, path, home):
         self.path = Path(path)
         self.env = {
-            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("CLAUDECODE", "PYTHONPATH")},
+            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_") and not k.endswith("_REPO") and k not in ("CLAUDECODE", "PYTHONPATH")},
             "HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
