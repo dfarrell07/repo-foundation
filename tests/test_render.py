@@ -464,7 +464,13 @@ class Render(unittest.TestCase):
         dest = self.hook_project()
         clone = self.tmp / "clone"
         sh(["git", "clone", "-q", str(dest), str(clone)], self.tmp)
+        sh(["git", "config", "core.excludesFile", str(self.tmp / "ignore")], clone)
+        (self.tmp / "ignore").write_text("post-commit\n")
+        own = clone / ".githooks" / "post-commit"
+        own.write_text("#!/bin/sh\n")
+        own.chmod(0o644)
         sh(["make", "install-git"], clone)
+        self.assertTrue(os.access(own, os.X_OK))  # a hook the project added
         self.assertEqual(sh(["git", "status", "--porcelain"], clone).stdout, "")  # seal, unlock and foundation-update need this
 
     def test_lite_install_sets_the_hooks_path_only_when_the_project_has_a_hook(self):
