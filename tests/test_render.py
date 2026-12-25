@@ -489,6 +489,17 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("shared files differ", done.stderr)
 
+    def test_pre_commit_refuses_while_the_checker_on_disk_is_edited(self):
+        dest = self.hook_project()
+        policy = dest / "tools" / "foundation" / "policy.py"
+        policy.write_text(policy.read_text() + "\n\ndef violations(*a, **k):\n    return []\n")  # not staged
+        (dest / "docs" / "private").mkdir()
+        (dest / "docs" / "private" / "a.md").write_text("x\n")
+        sh(["git", "add", "-f", "docs/private/a.md"], dest)
+        done = self.commit(dest, "Docs: a clean message")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("shared files differ", done.stderr)
+
     def test_install_git_makes_hooks_executable_and_chains_every_global_hook(self):
         dest = self.hook_project()
         for hook in (dest / ".githooks").iterdir():

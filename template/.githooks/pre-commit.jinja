@@ -7,6 +7,7 @@ cd "$top" || exit 1
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/{{ project_name }}-hook.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 git checkout-index -a --prefix="$tmp/" || exit 1
+sh .githooks/manifest check || exit 1  # the check below runs the engine on disk: an edit of a shared file there must not switch it off
 sh "$tmp/.githooks/manifest" check || { echo "pre-commit: checked what is staged (git add -A after an update)" >&2; exit 1; }
 "$venvpy" -I -P tools/foundation/launch.py tools.{{ package }} check --content-root "$tmp" || exit 1
 # a global pre-commit hook still runs (this repository's core.hooksPath shadows it); chain is not exec'd: the trap must run after it
