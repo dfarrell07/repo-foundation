@@ -178,7 +178,7 @@ class Bundles(unittest.TestCase):
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertIn("never approved", str(caught.exception))
         # the stale ciphertext no longer matches the recipients: the gate says so
-        self.assertTrue(any("sealed to the current recipients" in p for p in seal.check_bundle(self.house, "human", OWNERS)))
+        self.assertTrue(any("still sealed to the old keys" in p for p in seal.bundle_warnings(self.house, "human")))
 
     def test_unapproved_recipient_change_blocks_seal(self):
         self.make()
@@ -194,7 +194,7 @@ class Bundles(unittest.TestCase):
         seal.lock(self.house, "human")
         spare = self.tmp / "spare.txt"
         seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(spare))
-        self.assertTrue(any("sealed to the current recipients" in p for p in seal.check_bundle(self.house, "human", OWNERS)))
+        self.assertTrue(any("still sealed to the old keys" in p for p in seal.bundle_warnings(self.house, "human")))
         seal.approve(self.house, "human", OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)  # unlock comes before seal in the runbook
         self.assertTrue(seal.seal(self.house, "human", OWNERS))  # no force: the recipients changed
@@ -209,7 +209,7 @@ class Bundles(unittest.TestCase):
         rec = self.house / "sealed" / "human.recipients"
         newer = self.tmp / "ew2.txt"
         rec.write_text(rec.read_text().replace(self.keys["beta"][1], keygen(newer)))
-        self.assertTrue(any("sealed to the current recipients" in p for p in seal.check_bundle(self.house, "human", OWNERS)))
+        self.assertTrue(any("still sealed to the old keys" in p for p in seal.bundle_warnings(self.house, "human")))
         seal.approve(self.house, "human", OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
@@ -1008,6 +1008,35 @@ class Bundles(unittest.TestCase):
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
         return git
+
+    def test_a_key_change_waiting_for_its_seal_warns_and_a_stale_bundle_merged_over_it_fails(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        git = self.git_checkout()
+        git("add", "-A")
+        git("commit", "-q", "-m", "sealed")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+
+        def gate():
+            shown = io.StringIO()
+            with contextlib.redirect_stderr(shown), mock.patch.object(cli, "ROOT", self.tmp), \
+                    mock.patch.object(cli, "owners", return_value=OWNERS):
+                return [p for p in cli.check_all(self.tmp) if "human" in p], shown.getvalue()
+
+        rec = self.house / "sealed" / "human.recipients"
+        old = rec.read_text()
+        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        new = rec.read_text()
+        problems, shown = gate()
+        self.assertEqual(problems, [])
+        self.assertIn("still sealed to the old keys", shown)
+        # a branch that did not know the key change seals new content to the old keys, and its files are merged over the change
+        rec.write_text(old)
+        (self.human() / "codes.yml").write_text("newer content")
+        seal.seal(self.house, "human", OWNERS)
+        rec.write_text(new)
+        self.assertTrue(any("not sealed to the current recipients" in p for p in gate()[0]))
 
     def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
         git = self.git_checkout()
