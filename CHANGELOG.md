@@ -3,7 +3,23 @@
 What a project adopting a release has to look at. Drafted by `make release-notes FROM=vA TO=vB` (add `HASHES=1` for the SHA-256 list);
 newest first. A release that changed no shared file says so, and needs no diff review.
 
+## v0.5.8 (from v0.5.7)
+
+Shared files changed (`copier update` rewrites them): 2
+- .githooks/pre-commit (changed)
+- foundation.mk (changed)
+
+Project-owned files changed (hand-merge what you want): none
+
+The commit hook refuses again while a shared file on disk differs from the manifest. As before, it does not cover the project's own
+`tools/<package>/`. It also checks the staged files (since v0.5.7), so run `git add -A` before committing an update.
+`make install-git` makes a project's own hooks executable again, which v0.5.7 had stopped.
+Coming from v0.5.6 or older, also do the hand-merges listed under v0.5.7.
+
 ## v0.5.7 (from v0.5.6)
+
+Skip this release and take v0.5.8. In v0.5.7 the commit hook looks only at the staged files, so an unstaged edit under `tools/foundation/` can switch
+its policy check off unnoticed.
 
 Shared files changed (`copier update` rewrites them): 15
 - .copier-answers.yml (changed)
@@ -36,6 +52,8 @@ Hand-merge after `copier update`, from any older release:
 - `policy.toml`, only with a `.foundation-paths` map: add `".foundation-paths"` to `[files] allow`.
 - `requirements-dev.txt` and `requirements-lint.txt`: newer pins, optional. `Makefile`: changed only for `with_engine=false`.
 - Coming from v0.5.4 or older: also add `"Bash(make add-inventory:*)"` to the deny list in `.claude/settings.json`.
+
+With a `.foundation-paths` map, `copier update` moves the new shared file to its mapped path and overwrites an edit made there.
 
 A `unit_word` that is already a make or environment variable (user, home ...) is refused now, and `copier update --defaults` resets it to `unit`.
 
