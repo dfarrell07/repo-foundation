@@ -18,6 +18,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "template/"
+NOT_SHIPPED = {PREFIX + "requirements-drift.in"}  # copier.yml excludes it: only this repository compiles requirements-drift.txt
 
 
 def git(*args):
@@ -56,7 +57,7 @@ def is_owned(path, entries):
 
 def template_files(ref):
     names = git("ls-tree", "-r", "--name-only", "-z", ref, "--", PREFIX.rstrip("/")).decode().split("\0")
-    return sorted(n for n in names if n.startswith(PREFIX) and "__pycache__" not in n and not n.endswith(".pyc"))
+    return sorted(n for n in names if n.startswith(PREFIX) and "__pycache__" not in n and not n.endswith(".pyc") and n not in NOT_SHIPPED)
 
 
 def changes(old, new):
@@ -64,7 +65,7 @@ def changes(old, new):
     out = {}
     raw = git("diff", "--name-status", "--no-renames", "-z", old, new, "--", PREFIX.rstrip("/")).decode().split("\0")
     for status, name in zip(raw[0::2], raw[1::2]):
-        if not name.startswith(PREFIX) or "__pycache__" in name or name.endswith(".pyc"):
+        if not name.startswith(PREFIX) or "__pycache__" in name or name.endswith(".pyc") or name in NOT_SHIPPED:
             continue
         out[rendered(name[len(PREFIX):])] = {"A": "added", "D": "removed"}.get(status, "changed")
     return out
