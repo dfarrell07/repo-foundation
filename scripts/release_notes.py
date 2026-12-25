@@ -67,7 +67,8 @@ def changes(old, new):
     for status, name in zip(raw[0::2], raw[1::2]):
         if not name.startswith(PREFIX) or "__pycache__" in name or name.endswith(".pyc") or name in NOT_SHIPPED:
             continue
-        out[rendered(name[len(PREFIX):])] = {"A": "added", "D": "removed"}.get(status, "changed")
+        path = rendered(name[len(PREFIX):])  # x and x.jinja are one rendered file: gaining or losing the suffix changes it
+        out[path] = "changed" if path in out else {"A": "added", "D": "removed"}.get(status, "changed")
     return out
 
 

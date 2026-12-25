@@ -21,7 +21,7 @@ class Notes(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
-        self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.email", "t@example.invalid")
         self.git("config", "user.name", "t")
@@ -83,6 +83,13 @@ class Notes(unittest.TestCase):
         self.assertNotIn("policy.toml", out.split("SHA-256")[1])
         self.assertNotIn("tools/{{ package }}", out.split("SHA-256")[1])
         self.assertNotIn("pyc", out)
+
+    def test_a_file_that_gains_or_loses_the_jinja_suffix_is_changed_not_removed(self):
+        self.write("template/docs/x.md", "x\n")
+        self.release("v2")
+        (self.repo / "template" / "docs" / "x.md").rename(self.repo / "template" / "docs" / "x.md.jinja")
+        self.release("v3")
+        self.assertIn("- docs/x.md (changed)", rn.notes("v2", "v3"))
 
     def test_bad_refs_fail_and_options_never_reach_git(self):
         for old, new in (("v1", "v9"), ("v9", "v1"), ("--output=" + str(self.repo / "pwn.txt"), "v1"), ("v1", "-x")):
