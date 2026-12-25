@@ -48,6 +48,8 @@ def check_all(root):
             if name in seal.OWNER_ONLY and not own and (d / "sealed" / f"{name}.age").exists():
                 found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
             problems += found
+    for warning in warn_all(root):  # here, not in the command: `make check` and the hook call this function
+        print(f"warning: {warning}", file=sys.stderr)
     return problems
 
 
@@ -339,8 +341,6 @@ def main(argv=None):
     try:
         if args.cmd == "check":
             problems = check_all(ROOT)
-            for warning in warn_all(ROOT):
-                print(f"warning: {warning}", file=sys.stderr)
             if problems:
                 print("\n".join(problems))
             return 1 if problems else 0
