@@ -487,16 +487,27 @@ def file_sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).exists() else ""
 
 
-def atomic_write(path, data, mode=0o600):
-    """Write a file so a crash leaves the old one or the new one, never half: a temporary file in the same folder, fsync,
-    rename over the target, fsync of the folder."""
-    path = Path(path)
+def _stage(path, data):
+    """Write data to a temporary file next to path and return its name; the caller renames it into place."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return tmp
+
+
+def atomic_write(path, data, mode=0o600):
+    """Write a file so a crash leaves the old one or the new one, never half: a temporary file in the same folder, fsync,
+    rename over the target, fsync of the folder."""
+    path = Path(path)
+    tmp = _stage(path, data)
+    try:
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
@@ -508,6 +519,21 @@ def atomic_write(path, data, mode=0o600):
         os.fsync(dfd)
     finally:
         os.close(dfd)
+
+
+def _replace_all(files):
+    """Replace several files ([(path, bytes)]). All are staged before the first rename, so a failure there leaves every one as it was."""
+    staged = []
+    try:
+        for path, data in files:
+            staged.append((_stage(path, data), path))
+        while staged:
+            os.replace(*staged[0])
+            staged.pop(0)
+    finally:
+        for tmp, _ in staged:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
 
 
 def write_stamp(stamp, files, age_path, cipher_sha=None):
@@ -852,23 +878,16 @@ def add_recipient(unit, names, owner, kind, key):
         raise SealError("owner is lowercase letters; kind is " + "|".join(KINDS))
     if not RECIPIENT.fullmatch(key):
         raise SealError("not an age public key")
-    staged = []
-    try:
-        for name in names:  # stage every file first: a failure on a later one leaves the earlier ones untouched
-            _, rec, _, _ = paths(unit, name)
-            rec.parent.mkdir(parents=True, exist_ok=True)
-            text = rec.read_text() if rec.exists() else ""
-            if key in text.split():
-                raise SealError(f"{key[:14]}... is already a recipient of {name}")
-            new = text + ("" if text.endswith("\n") or not text else "\n") + f"# {owner} {kind}\n{key}\n"
-            staged.append((_stage(rec, new.encode()), rec))
-        while staged:
-            tmp, rec = staged.pop(0)
-            os.replace(tmp, rec)
-    finally:
-        for tmp, _ in staged:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
+    files = []
+    for name in names:
+        _, rec, _, _ = paths(unit, name)
+        rec.parent.mkdir(parents=True, exist_ok=True)
+        text = rec.read_text() if rec.exists() else ""
+        if key in text.split():
+            raise SealError(f"{key[:14]}... is already a recipient of {name}")
+        new = text + ("" if text.endswith("\n") or not text else "\n") + f"# {owner} {kind}\n{key}\n"
+        files.append((rec, new.encode()))
+    _replace_all(files)
 
 
 def remove_recipients(unit, names, owner=None, key=None):
@@ -877,39 +896,32 @@ def remove_recipients(unit, names, owner=None, key=None):
     bundle must then be approved, unlocked, re-sealed and locked, so the ciphertext stops being readable with the old keys."""
     if (owner is None) == (key is None):
         raise SealError("name an owner or a key to remove, not both")
-    removed, staged = [], []
-    try:
-        for name in names:
-            _, rec, _, _ = paths(unit, name)
-            if not rec.exists():
+    removed, files = [], []
+    for name in names:
+        _, rec, _, _ = paths(unit, name)
+        if not rec.exists():
+            continue
+        kept, notes = [], []  # notes: the comment lines above the next key; the last one is its label
+        for line in rec.read_text().splitlines():
+            text = line.strip()
+            if text.startswith("#") or not text:  # a blank line between a label and its key does not hide the label
+                notes.append(line)
                 continue
-            kept, notes = [], []  # notes: the comment lines above the next key; the last one is its label
-            for line in rec.read_text().splitlines():
-                text = line.strip()
-                if text.startswith("#") or not text:  # a blank line between a label and its key does not hide the label
-                    notes.append(line)
+            labels = [i for i, n in enumerate(notes) if n.strip().startswith("#")]
+            label = notes[labels[-1]].strip()[1:].split() if labels else []
+            if len(label) == 2:
+                who, kind = label[0].lower(), label[1]
+                if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
+                    removed.append((name, who, kind, text))
+                    kept += notes[:labels[-1]]  # the key's own label (and the blank lines after it) go with it; a free comment stays
+                    notes = []
                     continue
-                labels = [i for i, n in enumerate(notes) if n.strip().startswith("#")]
-                label = notes[labels[-1]].strip()[1:].split() if labels else []
-                if len(label) == 2:
-                    who, kind = label[0].lower(), label[1]
-                    if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
-                        removed.append((name, who, kind, text))
-                        kept += notes[:labels[-1]]  # the key's own label (and the blank lines after it) go with it; a free comment stays
-                        notes = []
-                        continue
-                kept += notes
-                notes = []
-                kept.append(line)
             kept += notes
-            staged.append((_stage(rec, ("\n".join(kept) + "\n").encode()), rec))
-        while staged:
-            tmp, rec = staged.pop(0)
-            os.replace(tmp, rec)
-    finally:
-        for tmp, _ in staged:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
+            notes = []
+            kept.append(line)
+        kept += notes
+        files.append((rec, ("\n".join(kept) + "\n").encode()))
+    _replace_all(files)
     return removed
 
 
@@ -920,7 +932,7 @@ def remove_key(unit, key, owners):
     or make it first, remove the old one after). Nothing is written unless every bundle ends with no new problem."""
     if not RECIPIENT.fullmatch(key):
         raise SealError("not an age public key")
-    plans, removed = [], []
+    files, removed = [], []
     for name in BUNDLES:
         _, rec, _, _ = paths(unit, name)
         if not rec.exists():
@@ -948,21 +960,11 @@ def remove_key(unit, key, owners):
         lines = _drop_key(lines, key)
         if set(check_recipients(name, rest, owners)) - set(check_recipients(name, entries, owners)):
             raise SealError(f"{name}: removing it would leave: " + "; ".join(check_recipients(name, rest, owners)))
-        plans.append((rec, "\n".join(lines) + "\n"))
+        files.append((rec, ("\n".join(lines) + "\n").encode()))
         removed.append((name, who, kind, key, note))
     if not removed:
         raise SealError("that key is not a recipient of any bundle")
-    staged = []
-    try:
-        for rec, data in plans:
-            staged.append((_stage(rec, data.encode()), rec))
-        while staged:
-            tmp, rec = staged.pop(0)
-            os.replace(tmp, rec)
-    finally:
-        for tmp, _ in staged:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
+    _replace_all(files)
     return removed
 
 
@@ -1053,18 +1055,3 @@ def prove_key(recipient, identity_args):
         raise SealError(f"the new key could not decrypt a test message ({e}); nothing was added") from e
     if opened != challenge:
         raise SealError("the new key returned something else than the test message; nothing was added")
-
-
-def _stage(path, data):
-    """Write data to a temporary file next to path and return its name; the caller renames it into place."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-    return tmp
