@@ -120,6 +120,10 @@ class Files(GuardCase):
         (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\n')
         self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME_APP"))
         self.assertEqual(guard.project_names(self.root / "none")[0], "none")
+        for odd in ('repo = 3\n', '[repo]\nname = 5\nenv_prefix = ["A"]\n',
+                    f"[repo]\nname = {'[' * 500}{']' * 500}\n"):  # an error here would switch the guard off
+            (self.root / "policy.toml").write_text(odd)
+            self.assertEqual(guard.project_names(self.root)[0], self.root.resolve().name.lower())
 
     def test_house_config_variable_moves_the_store(self):
         elsewhere = self.outside / "cfg"
@@ -595,6 +599,7 @@ class Shell(GuardCase):
         "git checkout HEAD~3 -- .", "git restore --source=HEAD~3 .", "git restore -s HEAD~3 .", "git checkout v0.1.0 -- :/", "git checkout HEAD~3 -- ./",
         "git restore --source=X -- ':(top)'", "git checkout HEAD~3 -- 't*/foundation'", "git checkout HEAD~3 -- 'tools/f*'", "git restore --source=X 't*'",
         "rm -r 't*/foundation'", "rm -rf ./tools", "git rm -r ./tools/",
+        "git checkout HEAD~3 -- ':!docs'", "git restore --source=HEAD~3 ':(top,exclude)docs'", "sudo -u git git rm -r .", "sudo -u git git checkout HEAD~3 -- .",
         "python3 -m copier update", "python3 -m copier copy gh:a/b out",
         "python3 -m copier --vcs-ref v0.3.0 update", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
     )
@@ -654,7 +659,7 @@ class Shell(GuardCase):
     def test_a_write_after_a_change_into_a_protected_folder_is_refused_and_a_read_is_not(self):
         for command in ("cd .claude && echo x > settings.json", "cd tools/foundation; echo x >> notes"):
             self.assert_blocked("Bash", {"command": command})
-        for command in ("cd .claude && ls 2>/dev/null", "cd .githooks && ls 2>&1", "cat t*/foundation", "ls tools/*", "git add ':!tools'",
+        for command in ("cd .claude && ls 2>/dev/null", "cd .githooks && ls 2>&1", "cat t*/foundation", "ls tools/*",
                         "git checkout main", "git checkout main -- docs", "git restore docs/a.md", "git clean -n docs"):
             self.assert_allowed("Bash", {"command": command})
 
