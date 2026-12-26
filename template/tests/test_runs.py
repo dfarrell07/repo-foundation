@@ -219,6 +219,8 @@ class Transcript(Base):
         self.assertFalse(runs.took([call("a", "Other"), result("a")], "Sam"))  # another session's call
         self.assertFalse(runs.took([call("a", "Sam"), result("b")], "Sam"))  # another call's success
         self.assertFalse(runs.took([call("a", "Sam"), result("a", "no")], "Sam"))
+        for swapped in ([call("a", "Sam").replace("assistant", "user"), result("a")], [call("a", "Sam"), result("a").replace("user", "assistant")]):
+            self.assertFalse(runs.took(swapped, "Sam"))  # a call is the assistant's, its result is not
         self.assertFalse(runs.took(["not json", "[]", '{"type":"user","message":{"content":[5]}}'], "Sam"))
         odd = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": ["x"]}]}})
         self.assertFalse(runs.took([call("a", "Sam"), odd], "Sam"))

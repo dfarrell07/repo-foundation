@@ -337,6 +337,12 @@ class Bundles(unittest.TestCase):
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "sealed to 3 keys but recipients lists 4")
         seal.paths(self.house, "human")[0].unlink()
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "recipients without human.age")
+
+    def test_a_ciphertext_without_its_recipients_file_is_a_problem(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        self.rec_path("human").unlink()
+        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: human.age without human.recipients"])
         seal.paths(self.house, "human")[1].write_text("not a key\n")
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "line 1 is not an age public key")
 
@@ -1172,25 +1178,46 @@ class Bundles(unittest.TestCase):
                 self.assertIn(self.keys["alpha"][1] if "human" in rec.name else agent_key, rec.read_text())
         self.assertEqual(cli.owners(self.tmp), ["alpha"])
 
-    def test_remove_owner_changes_nothing_when_a_later_file_cannot_be_read(self):
+    def test_remove_owner_changes_nothing_when_a_later_file_cannot_be_read_or_written(self):
         other = self.second_house()
         rec = other / "sealed" / "human.recipients"
-        rec.write_text(rec.read_text().replace("# beta primary\n", ""))  # a key of nobody: whether it is the leaving owner's is unknown
+        whole = rec.read_text()
         self.policy_with_owners()
         files = [self.tmp / "policy.toml", rec, self.house / "sealed" / "human.recipients"]
-        before = [p.read_bytes() for p in files]
-        with self.assertRaises(seal.SealError):
-            seal.remove_owner(self.tmp, "beta")
+        for text in (whole.replace("# beta primary\n", ""),  # a key of nobody: whether it is the leaving owner's is unknown
+                     whole + f"# beta spare\n{self.keys['beta'][1]}\n"):  # the same key twice
+            rec.write_text(text)
+            before = [p.read_bytes() for p in files]
+            with self.subTest(text=text), self.assertRaisesRegex(seal.SealError, "^y/human: .*; nothing was removed"):
+                seal.remove_owner(self.tmp, "beta")
+            self.assertEqual([p.read_bytes() for p in files], before)
+        rec.write_text(whole)
+        before, real = [p.read_bytes() for p in files], seal._stage
+        with mock.patch.object(seal, "_stage", side_effect=lambda path, data: real(path, data) if path.name != "policy.toml" else 1 / 0):
+            with self.assertRaises(ZeroDivisionError):  # the last file cannot be written
+                seal.remove_owner(self.tmp, "beta")
         self.assertEqual([p.read_bytes() for p in files], before)
+        self.assertEqual([p for p in self.tmp.rglob("*.tmp")], [])
+
+    def test_remove_owner_reads_either_kind_of_quotes_and_leaves_other_files_alone(self):
+        other = self.second_house()
+        agent = other / "sealed" / "agent.recipients"
+        agent.write_bytes(f"# agent agent\r\n{keygen(self.tmp / 'agent.txt')}".encode())
+        before = agent.read_bytes()
+        self.policy_with_owners("owners = ['alpha', \"beta\"]")
+        seal.remove_owner(self.tmp, "beta")
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
+        self.assertEqual(agent.read_bytes(), before)
 
     def test_remove_owner_changes_nothing_when_the_owners_line_cannot_be_edited(self):
         other = self.second_house()
-        self.policy_with_owners('owners = [\n  "alpha",\n  "beta",\n]')
-        before = {p: p.read_bytes() for p in self.tmp.glob(f"{UNITS}/*/sealed/*.recipients")}
-        with self.assertRaises(seal.SealError) as caught:
-            seal.remove_owner(self.tmp, "beta")
-        self.assertIn("owners", str(caught.exception))
-        self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
+        before = {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")}
+        for line in ('owners = [\n  "alpha",\n  "beta",\n]', 'owners = ["alpha", "beta"]  # both\n[billing]\nowners = ["beta"]',
+                     'owners = ["alpha", "beta" #]\n]'):
+            self.policy_with_owners(line)
+            with self.subTest(line=line), self.assertRaisesRegex(seal.SealError, "single-line `owners"):
+                seal.remove_owner(self.tmp, "beta")
+            self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
 
     def test_an_agent_bundle_naming_an_unknown_owner_is_a_problem(self):
         entries = [("gamma", "primary", keygen(self.tmp / "g.txt")), ("agent", "agent", keygen(self.tmp / "a.txt"))]
@@ -2138,11 +2165,13 @@ class Drift(unittest.TestCase):
                      " {\n_src_path: gh:o/r\n ,\n_commit: v1\n , _src_path: gh:evil/tpl\n }\n", "_src_path: \"'gh:o/r'\"\n",
                      "_src_path: gh:o/r\n  more\n", "_src_path: &a gh:o/r\n", "_src_path: gh:o/r # x\n", "foo:\n  bar: [a,\n_commit: v9]\n", "_commit:\n- v0\n", "k: \"abc\\\"\n_src_path: gh:evil/r\nz: y\"\n", "k: 'abc''\n_src_path: gh:evil/r\nz: y'\n",
                      "foo:\n  \"abc\n_src_path: gh:evil/r\nz: y\"\n", "_src_path: \"gh:o/r\n", "list:\n  - a\n", "list:\n- b\n",
-                     "_src_path: gh:o/r\n \u00a0\n", "k: it's\n", "k: - x\n"):
+                     "_src_path: gh:o/r\n \u00a0\n", "k: it's\n", "k: - x\n",
+                     "_src_path:  >\n", "k:  &x y\n", "k:  !!int 3\n", "k:   [a,\nb: c]\n"):  # more than one space hides nothing
             with self.subTest(text=text), self.assertRaises(seal.SealError):
                 drift.parse_answers(text)
-        self.assertEqual(drift.parse_answers("# c\n\n_src_path: 'gh:o/r'\n_commit: v1 \nowners: alpha, beta\nempty: ''\nnone:\nyes: true\n"),
-                         {"_src_path": "gh:o/r", "_commit": "v1", "owners": "alpha, beta", "empty": "", "none": "", "yes": "true"})
+        self.assertEqual(drift.parse_answers("# c\n\n_src_path: 'gh:o/r'\n_commit: v1 \nowners: alpha, beta\nempty: ''\nnone:\nyes: true\nwide:   x \nblank:  \n"),
+                         {"_src_path": "gh:o/r", "_commit": "v1", "owners": "alpha, beta", "empty": "", "none": "", "yes": "true",
+                          "wide": "x", "blank": ""})
 
     def test_such_a_file_on_the_working_tree_and_on_main_is_refused(self):
         self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n_src_path : gh:evil/tpl\n"})

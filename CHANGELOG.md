@@ -5,12 +5,16 @@ newest first. A release that changed no shared file says so, and needs no diff r
 
 ## Next release
 
-The engine is shorter and refuses everything it refused before. What a project can notice:
-- `make remove-owner` changes every file or none, and stops at a recipients file with a key that has no label.
+The engine is shorter. What a project can notice:
+- `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
+  a label, or the owner's key listed twice). If a write fails midway, run it again.
+- A bundle whose `.recipients` file is gone is a problem that `make check` names, not a crash.
+- The guard still runs when `[repo]` in `policy.toml` holds something that is not text; before, it stopped and let every call through.
 - `make seal` and `make unlock` also refuse when a branch deleted an engine file that `main` still has.
 - An update target must descend from the pinned release, whatever its number says.
 - `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
 - The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
+- `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
 - `tests/test_guard.py` expects the `Bash(make add-inventory:*)` deny rule in `.claude/settings.json` (a hand-merge since v0.5.5).
 
 ## v0.5.8 (from v0.5.7)
