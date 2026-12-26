@@ -193,10 +193,6 @@ def check_source_unchanged(root, src, commit=None):
 
 def rerender(root, python=None):
     """Problems after rendering the template again at the commit named in .copier-answers.yml; raises SealError when the render fails."""
-    answers = read_answers(root)
-    src, commit = answers.get("_src_path"), answers.get("_commit")
-    if not src or not commit:
-        raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
     with tempfile.TemporaryDirectory() as tmp:
         # tasks are skipped: the render runs no code of the template; --trust is only what copier asks for a template that has tasks
         return compare(root, fresh_render(root, tmp, python))
@@ -241,52 +237,31 @@ def kept_file_diffs(root, fresh):
     return out
 
 
-def version(ref):
-    """(major, minor, patch, commits since the tag) of `v1.2.3` or `git describe` output `v1.2.3-4-gabc1234`; None for anything else."""
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?", ref or "")
-    return tuple(int(n or 0) for n in match.groups()) if match else None
-
-
-def commit_of(repo, ref):
-    cmd = ["git", "--git-dir", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    return done.stdout.strip() if done.returncode == 0 else None
-
-
-def is_older(root, old_ref, new_ref, src):
-    """Whether `new_ref` is not a descendant of `old_ref` in the template repository (a clone of `src`); True also when that cannot be
-    shown (no network, an unknown ref): an update that cannot be compared with the pin is refused."""
+def descends(src, old, new):
+    """Whether `new` is `old` or a descendant of it in the template repository (a clone of `src`). False also when that cannot be shown
+    (no network, an unknown ref)."""
     url = f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", "--", url, tmp], capture_output=True,
-                                   text=True, check=False, timeout=300)
-        except (OSError, subprocess.SubprocessError):  # no git, no network, a timeout: refused with the message of the caller
-            return True
-        old, new = (commit_of(tmp, r) for r in (old_ref, new_ref)) if clone.returncode == 0 else (None, None)
-        if not old or not new:
-            return True
-        cmd = ["git", "--git-dir", tmp, "merge-base", "--is-ancestor", old, new]
-        return subprocess.run(cmd, capture_output=True, check=False).returncode != 0
+            for cmd in (["clone", "--quiet", "--bare", "--filter=blob:none", "--", url, tmp],
+                        ["--git-dir", tmp, "merge-base", "--is-ancestor", old, new]):
+                subprocess.run(["git", *cmd], capture_output=True, check=True, timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
 
 
 def refuse_downgrade(root, ref):
-    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes). Two
-    releases (or describe forms) are compared by number; any other ref (a commit id, a branch) by ancestry in the template repository."""
+    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes), so the
+    new ref (a release, a commit, a branch) must descend from the pinned one in the template repository."""
     answers = read_answers(root)
-    pinned = answers.get("_commit")
+    pinned, src = answers.get("_commit"), answers.get("_src_path") or ""
     if not ref or not pinned:
         return
-    old, new = version(pinned), version(ref)
-    if old and new:
-        if new < old:
-            raise SealError(f"foundation-update: {ref} is older than the pinned release; refusing a downgrade of the guard and the engine")
-        return
-    src = answers.get("_src_path") or ""
     check_source(src, ref)
-    if is_older(root, pinned, ref, src):
-        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} (a commit or branch is compared in "
-                        "the template repository, which must be reachable); refusing a possible downgrade of the guard and the engine")
+    if not descends(src, pinned, ref):
+        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
+                        "must be reachable); refusing a possible downgrade of the guard and the engine")
 
 
 def update(root, ref=None, python=None):
@@ -297,10 +272,10 @@ def update(root, ref=None, python=None):
     if ref:
         check_source(answers["_src_path"], ref)
     check_source_unchanged(root, answers["_src_path"], ref or answers["_commit"])
-    refuse_downgrade(root, ref)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")
+    refuse_downgrade(root, ref)
     cmd = [python or sys.executable, "-m", "copier", "update", "--trust", "--defaults", "--conflict", "inline"]
     if ref:
         cmd += ["--vcs-ref", ref]

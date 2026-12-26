@@ -1842,14 +1842,6 @@ class Drift(unittest.TestCase):
             with self.subTest(ref=ref), self.assertRaises(seal.SealError):
                 drift.check_source("gh:a/b", ref)
 
-    def test_an_update_to_an_older_release_is_refused(self):
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1\n")
-        for older in ("v0.5.0", "v0.4.9", "v0.3.0", "0.5.0"):
-            with self.subTest(older=older), self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, older)
-        for fine in ("v0.5.1", "v0.5.2", "v0.6.0", "v1.0.0", "v0.5.1-3-gabc1234", None):
-            drift.refuse_downgrade(self.root, fine)
-
     def template_repo(self):
         """A local template repository with v0.4.0, v0.5.0 and a later commit on main; returns the three commit ids."""
         repo = self.tmp / "tpl"
@@ -1870,14 +1862,14 @@ class Drift(unittest.TestCase):
             ids.append(git("rev-parse", "HEAD"))
         return repo, ids
 
-    def test_a_describe_form_or_commit_target_is_compared_by_ancestry_in_the_template_repository(self):
+    def test_an_update_target_must_descend_from_the_pin_in_the_template_repository(self):
         repo, (old, mid, new) = self.template_repo()
         (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0-1-g{new[:7]}\n")
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
             for older in (old, old[:12], mid, "v0.4.0", "v0.5.0"):
                 with self.subTest(older=older), self.assertRaises(seal.SealError):
                     drift.refuse_downgrade(self.root, older)
-            for fine in (new, "main"):
+            for fine in (new, "main", None):  # None: the newest release, which copier picks
                 drift.refuse_downgrade(self.root, fine)
             for unknown in ("no-such-ref", "0" * 40):
                 with self.subTest(unknown=unknown), self.assertRaises(seal.SealError):
@@ -1887,6 +1879,11 @@ class Drift(unittest.TestCase):
             with self.assertRaises(seal.SealError):
                 drift.refuse_downgrade(self.root, old)
             drift.refuse_downgrade(self.root, new)
+            (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0\n")  # a release, to itself and a later one
+            for fine in ("v0.5.0", f"v0.5.0-1-g{new[:7]}"):
+                drift.refuse_downgrade(self.root, fine)
+            with self.assertRaises(seal.SealError):
+                drift.refuse_downgrade(self.root, "v0.4.0")
 
     def test_update_checks_the_source_before_copier_runs_it_with_trust(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
@@ -1943,8 +1940,11 @@ class Drift(unittest.TestCase):
                 ran, raised = self.run_update(bad)
                 self.assertEqual(ran, [])
                 self.assertIn("not a plain commit", raised)
-        ran, raised = self.run_update("v0.5.2")
-        self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "v0.5.2"]], raised)
+        repo, (_, _, new) = self.template_repo()
+        self.committed_answers(repo, f"v0.5.0-1-g{new[:7]}")
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
+            ran, raised = self.run_update("main")
+        self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "main"]], raised)
 
     def test_dot_segments_are_not_a_github_source(self):
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": ""}):
@@ -1953,14 +1953,6 @@ class Drift(unittest.TestCase):
                     drift.check_source(bad, "v0.5.0")
             for fine in ("gh:o/.github", "gh:o/a..b", "https://github.com/o/repo-foundation"):
                 drift.check_source(fine, "v0.5.0")
-
-    def test_a_describe_form_that_is_older_is_refused_without_the_repository(self):
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1-4-gabc1234\n")
-        for older in ("v0.5.1-3-gdef5678", "v0.5.0", "v0.5.1"):
-            with self.subTest(older=older), self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, older)
-        drift.refuse_downgrade(self.root, "v0.5.1-4-gabc1234")
-        drift.refuse_downgrade(self.root, "v0.5.1-9-gdef5678")
 
     def test_origin_main_without_an_answers_file_is_skipped_in_ci_and_an_unreachable_template_is_refused_clearly(self):
         def git(*a):
