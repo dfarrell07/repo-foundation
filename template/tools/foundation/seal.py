@@ -179,11 +179,11 @@ def check_sealed_folder(unit):
 def check_bundle(unit, name, owners):
     """Problems for one bundle of one unit (empty when the bundle is not set up yet)."""
     age, rec, _, _ = paths(unit, name)
-    if not age.exists() and not rec.exists():
-        return []
     where = f"{Path(unit).name}/{name}"
+    if not rec.exists():
+        return [f"{where}: {age.name} without {rec.name}"] if age.exists() else []
     try:
-        entries = parse_recipients(rec.read_text()) if rec.exists() else []
+        entries = parse_recipients(rec.read_text())
     except SealError as e:
         return [f"{where}: {e}"]
     problems = [f"{where}: {p}" for p in check_recipients(name, entries, owners)]
@@ -203,8 +203,9 @@ def check_bundle(unit, name, owners):
             else:
                 why = "the ciphertext or the working copy is not the one it recorded"
                 try:
-                    with contextlib.suppress(SealError):
-                        read_tree(paths(unit, name)[2])
+                    read_tree(paths(unit, name)[2])
+                except SealError:
+                    pass  # it was read, and make seal will say what is wrong with it
                 except OSError:
                     why = "the working copy could not be read, so it cannot be compared with it"
                 problems.append(f"{where}: a seal marker is left over but {why}, so make seal would refuse: if the changes "
@@ -477,36 +478,28 @@ def _stage(path, data):
 
 
 def atomic_write(path, data, mode=0o600):
-    """Write a file so a crash leaves the old one or the new one, never half: a temporary file in the same folder, fsync,
-    rename over the target, fsync of the folder."""
-    path = Path(path)
-    tmp = _stage(path, data)
-    try:
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-    dfd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(dfd)
-    finally:
-        os.close(dfd)
+    """Write a file so a crash leaves the old one or the new one, never half."""
+    _replace_all([(Path(path), data)], mode)
 
 
-def _replace_all(files):
-    """Replace several tracked files ([(path, bytes)]). All are staged before the first rename, so a failure there changes none."""
+def _replace_all(files, mode=0o644):
+    """Replace files ([(path, bytes)]), each whole: a temporary file in the same folder, fsync, rename over the target, fsync of the
+    folder. All are staged before the first rename, so a failure while writing changes none."""
     staged = []
     try:
         for path, data in files:
-            staged.append((_stage(path, data), path))
-            os.chmod(staged[-1][0], 0o644)
-        while staged:
-            os.replace(*staged[0])
-            staged.pop(0)
+            tmp = _stage(path, data)
+            staged.append((tmp, path))
+            os.chmod(tmp, mode)
+        for tmp, path in staged:
+            os.replace(tmp, path)
+            folder = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
     finally:
-        for tmp, _ in staged:
+        for tmp, _ in staged:  # after its rename there is nothing left to remove
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
 
@@ -941,25 +934,29 @@ def remove_owner(root, owner):
                 continue
             text = rec.read_text()
             lines = text.splitlines()
-            for who, kind, key in parse_recipients(text):
-                if who == owner and kind != "recovery":
+            try:
+                gone = [e for e in parse_recipients(text) if e[0] == owner and e[1] != "recovery"]
+                for _, _, key in gone:
                     lines = _drop_key(lines, key)
-                    removed.append((unit.name, name, who, kind, key))
-            files.append((rec, ("\n".join(lines) + "\n").encode()))
+            except SealError as e:
+                raise SealError(f"{unit.name}/{name}: {e}; nothing was removed") from e
+            if gone:
+                files.append((rec, ("\n".join(lines) + "\n").encode()))
+                removed += [(unit.name, name, *entry) for entry in gone]
     _replace_all([*files, (Path(root) / "policy.toml", policy)])  # last: while the owner is listed there, the command can be run again
     return removed
 
 
 def policy_without_owner(root, owner):
-    """The bytes of policy.toml with `owner` taken out of the one `owners = [...]` line under [keys]; refuses any other shape."""
+    """The bytes of policy.toml with `owner` taken out of the one-line `owners = [...]` under [keys]; refuses any other shape."""
     text = (Path(root) / "policy.toml").read_text()
-    section = re.search(r"^\[keys\]\s*$", text, re.M)
-    line = re.compile(r"^owners\s*=\s*\[([^\]\n]*)\][ \t]*$", re.M)
-    found = line.search(text, section.end()) if section else None
-    if not found:
-        raise SealError("policy.toml has no single-line `owners = [...]` under [keys]; edit it by hand")
-    names = ", ".join(f'"{n}"' for n in re.findall(r'"([a-z]+)"', found.group(1)) if n != owner)
-    return f"{text[:found.start()]}owners = [{names}]{text[found.end():]}".encode()
+    want = [n for n in tomllib.loads(text).get("keys", {}).get("owners", []) if n != owner]
+    line = "owners = [" + ", ".join(f'"{n}"' for n in want) + "]"
+    new = re.sub(r"(?ms)(^\[keys\][ \t]*$.*?)^owners\s*=\s*\[[^\]\n]*\][ \t]*$", lambda m: m[1] + line, text, count=1)
+    with contextlib.suppress(tomllib.TOMLDecodeError):
+        if new != text and tomllib.loads(new)["keys"]["owners"] == want:  # else the line that matched was not the one TOML reads
+            return new.encode()
+    raise SealError("policy.toml has no single-line `owners = [...]` with that name under [keys]; edit it by hand")
 
 
 def prove_key(recipient, identity_args):
