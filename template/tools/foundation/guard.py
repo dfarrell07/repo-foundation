@@ -44,15 +44,22 @@ SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
 KEY_NAMES = ("identity*", "*.key", "*.pem")  # matched against the file name, in any folder
 
 
-def project_names(root):
-    """(project name, env prefix) from policy.toml [repo]; the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
+def load_policy(root):
     try:
         with open(Path(root) / "policy.toml", "rb") as f:
-            repo = tomllib.load(f).get("repo", {})
-    except (OSError, ValueError):
-        repo = {}
-    name = repo.get("name") or Path(root).resolve().name.lower()
-    return name, repo.get("env_prefix") or re.sub(r"[^A-Z0-9]", "_", name.upper())
+            return tomllib.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def project_names(root):
+    """(project name, env prefix) from policy.toml [repo]; the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
+    repo = load_policy(root).get("repo")
+    # only text counts: this runs before main(), and an error here would end with a status that lets the call through
+    name, prefix = (value if isinstance(value, str) else "" for value in
+                    ((repo.get("name"), repo.get("env_prefix")) if isinstance(repo, dict) else ("", "")))
+    name = name or Path(root).resolve().name.lower()
+    return name, prefix or re.sub(r"[^A-Z0-9]", "_", name.upper())
 
 
 PROJECT, ENV_PREFIX = project_names(ROOT)
@@ -309,9 +316,9 @@ WHOLE_TREE = {".", "./", ":/", "*", "./*"}
 
 def reaches_engine(word):
     """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`)."""
+    if re.match(r":(?:[!^]|\([^)]*exclude)", word):
+        return True  # alone, `:!docs` means everything but docs
     word = re.sub(r"^:(?:\((?:top|glob|literal)[^)]*\)|/)", "", word) or "."
-    if word.startswith((":!", ":^", ":(exclude")):
-        return False
     word = word[2:] if word.startswith("./") and len(word) > 2 else word
     if word in WHOLE_TREE:
         return True
@@ -320,27 +327,34 @@ def reaches_engine(word):
     return any(fnmatch.fnmatchcase(name, word.rstrip("/")) for name in ENGINE_NAMES)
 
 
-def restores_engine(segment):
-    """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
-    (`git checkout <rev> -- .`, `git restore --source=<rev> .`): either brings back an older guard."""
+def git_calls(segment):
+    """(command, its arguments) of every `git` in a segment, read with shell quoting: `git -C 'my dir' commit -n`. A segment that does not
+    parse is left to the text patterns."""
     try:
         words = shlex.split(segment)
     except ValueError:
-        return False
-    git = next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] == "git"), None)
-    if git is not None:
-        i = git + 1
-        while i < len(words) and words[i].startswith("-"):
-            i += 2 if words[i] in GIT_OPTION_VALUE else 1
-        sub, rest = (words[i], words[i + 1:]) if i < len(words) else ("", [])
-        if sub in ("checkout", "restore", "reset", "rm", "mv", "clean", "apply", "switch"):
-            before, _, after = (rest[:rest.index("--")], "--", rest[rest.index("--") + 1:]) if "--" in rest else (rest, "", [])
-            specs = after or ([w for w in rest if not w.startswith("-")] if sub in ("restore", "rm", "mv", "clean") else [])
-            fromrev = any(w == "-s" or w.startswith(("--source", "-s")) for w in rest if w.startswith("-")) if sub == "restore" else (
-                sub == "checkout" and bool([w for w in before if not w.startswith("-")]) and bool(after))
-            if sub in ("rm", "mv", "clean") or fromrev:
-                if any(reaches_engine(w) for w in specs):
-                    return True
+        return
+    for at, word in enumerate(words):
+        if word.rsplit("/", 1)[-1] == "git":
+            i = at + 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in GIT_OPTION_VALUE else 1
+            if i < len(words):
+                yield words[i], words[i + 1:]
+
+
+def restores_engine(segment):
+    """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
+    (`git checkout <rev> -- .`, `git restore --source=<rev> .`): either brings back an older guard."""
+    for command, args in git_calls(segment):
+        end = args.index("--") if "--" in args else len(args)
+        paths = args[end + 1:]
+        if command in ("rm", "mv", "clean") or (command == "restore" and any(w.startswith(("-s", "--source")) for w in args)):
+            paths = paths or [w for w in args if not w.startswith("-")]
+        elif command != "checkout" or all(w.startswith("-") for w in args[:end]):
+            continue
+        if any(reaches_engine(w) for w in paths):
+            return True
     return False
 
 
@@ -389,25 +403,14 @@ GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--ex
 
 
 def git_skips_hooks(segment):
-    """Whether a segment runs `git commit` with -n (also `-sn`), read with shell quoting: `git -C 'my dir' commit -n`. A segment
-    that does not parse is left to the text patterns."""
-    try:
-        words = shlex.split(segment)
-    except ValueError:
-        return False
-    for at, word in enumerate(words):
-        if word.rsplit("/", 1)[-1] != "git":
-            continue
-        i = at + 1
-        while i < len(words) and words[i].startswith("-"):
-            i += 2 if words[i] in GIT_OPTION_VALUE else 1
-        if i < len(words) and words[i] == "commit":
-            for arg in words[i + 1:]:
-                if arg == "--":
-                    break
-                if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", arg) or re.match(r"--no-v", arg):
-                    return True
+    """Whether a segment runs `git commit` with -n (also `-sn`)."""
+    for command, args in git_calls(segment):
+        options = args[:args.index("--")] if "--" in args else args
+        if command == "commit" and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v") for w in options):
+            return True
     return False
+
+
 READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
 
 
@@ -488,20 +491,12 @@ def without_pattern(command):
     return command
 
 
-def load_policy(root):
-    try:
-        with open(Path(root) / "policy.toml", "rb") as f:
-            return tomllib.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
 WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or a lower-to-upper camelCase step
 WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a plural s allowed), or a camelCase step
 
 
 def word_pattern(word):
-    """Regex for one protected word as a whole part. Copied in scan.py (this file runs alone): keep the two the same."""
+    """Regex for one protected word as a whole part (scan.py uses it too)."""
     parts = r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", word.strip()))
     return WORD_LEFT + parts + WORD_RIGHT
 
@@ -627,20 +622,13 @@ def check_outbound(tool, tool_input, command, root):
     protected word (a search query, a commit message, a branch name). The words are never echoed."""
     policy = load_policy(root)
     words = protected_words(policy)
-    if tool == "WebFetch":
-        url = text_field(tool_input, "url")
-        if not host_allowed(url_host(url), policy):
+    if tool in ("WebFetch", "WebSearch"):
+        if tool == "WebFetch" and not host_allowed(url_host(text_field(tool_input, "url")), policy):
             return "fetching a page sends text out: list its host under [net] allow in policy.toml (a person edits it)"
-        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
-            return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
-        return None
-    if tool == "WebSearch":
-        if "websearch" not in [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]:
+        if tool == "WebSearch" and "websearch" not in [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]:
             return "a web search sends text out: list \"websearch\" under [net] allow in policy.toml (a person edits it)"
         if word_hit(" ".join(str(v) for v in tool_input.values()), words):
-            return "the search holds a protected word (policy.toml [scan] words or [identifiers] words)"
-        return None
-    if command is None:
+            return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
         return None
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"

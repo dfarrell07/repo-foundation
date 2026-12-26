@@ -121,6 +121,10 @@ class Files(GuardCase):
         (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\n')
         self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME_APP"))
         self.assertEqual(guard.project_names(self.root / "none")[0], "none")
+        for odd in ('repo = 3\n', '[repo]\nname = 5\nenv_prefix = ["A"]\n',
+                    f"[repo]\nname = {'[' * 500}{']' * 500}\n"):  # an error here would switch the guard off
+            (self.root / "policy.toml").write_text(odd)
+            self.assertEqual(guard.project_names(self.root)[0], self.root.resolve().name.lower())
 
     def test_house_config_variable_moves_the_store(self):
         elsewhere = self.outside / "cfg"
@@ -368,6 +372,14 @@ class Search(GuardCase):
         self.assert_allowed("Glob", {"pattern": f"{wt}/notes/*.md"})
         self.assert_allowed("Glob", {"pattern": "**/*.md", "path": "notes"})
         self.assert_allowed("Glob", {"pattern": "*.md", "path": ".."}, cwd=self.root / "notes")  # the project root itself
+
+    def test_a_search_or_a_tool_call_without_a_usable_folder_is_refused(self):
+        for start in ("$NOT_SET_HERE/x", "a`b"):
+            self.assert_blocked("Glob", {"pattern": f"{start}/*.md"})
+        for cwd in ("relative/folder", None):
+            with self.subTest(cwd=cwd), self.assertRaisesRegex(ValueError, "no absolute cwd"):
+                guard.decide({"tool_name": "SomeTool", "tool_input": {"path": "a.md"}, "cwd": cwd}, self.root)
+        self.assert_blocked("Read", {"file_path": "notes/identity-files/a.txt"})  # a key name as a folder of this project
 
     def test_malformed_search_input(self):
         for tool, tool_input in (("Glob", {}), ("Glob", {"pattern": 1}), ("Grep", {}), ("Grep", {"pattern": "x", "path": 3}),
@@ -688,6 +700,7 @@ class Shell(GuardCase):
         "git checkout HEAD~3 -- .", "git restore --source=HEAD~3 .", "git restore -s HEAD~3 .", "git checkout v0.1.0 -- :/", "git checkout HEAD~3 -- ./",
         "git restore --source=X -- ':(top)'", "git checkout HEAD~3 -- 't*/foundation'", "git checkout HEAD~3 -- 'tools/f*'", "git restore --source=X 't*'",
         "rm -r 't*/foundation'", "rm -rf ./tools", "git rm -r ./tools/",
+        "git checkout HEAD~3 -- ':!docs'", "git restore --source=HEAD~3 ':(top,exclude)docs'", "sudo -u git git rm -r .", "sudo -u git git checkout HEAD~3 -- .",
         "python3 -m copier update", "python3 -m copier copy gh:a/b out",
         "python3 -m copier --vcs-ref v0.3.0 update", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
     )
@@ -767,6 +780,19 @@ class Shell(GuardCase):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
             with self.subTest(tool_input=tool_input), self.assertRaises(ValueError):
                 self.why("Bash", tool_input)
+
+    def test_a_write_after_a_change_into_a_protected_folder_is_refused_and_a_read_is_not(self):
+        for command in ("cd .claude && echo x > settings.json", "cd tools/foundation; echo x >> notes"):
+            self.assert_blocked("Bash", {"command": command})
+        for command in ("cd .claude && ls 2>/dev/null", "cd .githooks && ls 2>&1", "cat t*/foundation", "ls tools/*",
+                        "git checkout main", "git checkout main -- docs", "git restore docs/a.md", "git clean -n docs"):
+            self.assert_allowed("Bash", {"command": command})
+
+    def test_quoting_does_not_hide_a_skipped_hook_or_a_protected_word(self):
+        self.assert_blocked("Bash", {"command": "git commit --no-\"verify\" -m x"})
+        self.write_policy('[net]\nallow = ["docs.python.org"]\n[scan]\nwords = ["alarm"]\n')
+        self.assert_blocked("Bash", {"command": "curl https://docs.python.org/?q=alarm"})
+        self.assert_allowed("Bash", {"command": "curl 'https://docs.python.org/?q=a&b=2'"})
 
     def test_the_known_soft_spots_are_documented_as_soft(self):
         # These pass on purpose: Bash is a soft boundary (docs/guard.md). A change that starts catching them needs the docs updated.
@@ -848,7 +874,8 @@ class Settings(unittest.TestCase):
         rules += [f"Edit(/{units}/*/sealed/**)", "Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)",
               "Edit(/foundation.mk)", "Edit(/GNUmakefile)", "Edit(/.claude/**)", "Edit(/policy.toml)", "Edit(/.githooks/**)",
               "Edit(/tools/foundation/**)"]
-        rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-yubikey", "recovery-key", "agent-key")]
+        rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-inventory", "add-yubikey",
+                                                          "recovery-key", "agent-key")]
         rules += ["Bash(python3 -m tools.foundation:*)", "Bash(.venv/bin/python -m tools.foundation:*)"]
         return rules
 

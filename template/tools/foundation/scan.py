@@ -9,11 +9,12 @@ Two parts that share this module:
   .git/info/scan-words). Findings name the kind and the line, never the matched text.
 Standard library only."""
 
-import fnmatch
 import re
 import subprocess
-import tomllib
 from pathlib import Path
+
+from .guard import DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_pattern  # noqa: F401  (WORD_*: a project may use them)
+from .seal import BUNDLES
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{8,}")  # an age secret key, as age-keygen prints it
 
@@ -86,24 +87,7 @@ MESSAGE_SHAPES = (
 # whole whitespace-separated word that has the shape of a path into a folder of unsealed data (`<units_dir>/<name>/unlocked/...`, or
 # one that starts with unlocked/, private/ or originals/) or into such a folder that exists, or the shape of a path to an
 # identity or key file. The approval store is the engine's own fixed folder.
-DENIED_DIRS = ("unlocked", "private", "originals")
-KEY_FILE_PATTERNS = ("identity*", "*.key", "*.pem")
-def approval_store(root):
-    """The approval store's folder, `.config/<project name>` (policy.toml [repo] name), as a pattern for a commit message."""
-    try:
-        with open(Path(root) / "policy.toml", "rb") as f:
-            name = tomllib.load(f).get("repo", {}).get("name")
-    except (OSError, ValueError):
-        name = None
-    name = name or (Path(root).resolve().name.lower() if root is not None else "")
-    return re.compile(rf"(?<![\w.-])\.config/{re.escape(name)}(?:/|\b)") if name else None
-
-
 TRAILING = ".,;:!?)]}>\"'`"
-
-
-def is_comment(line):
-    return line.startswith("#")
 
 
 def message_lines(raw):
@@ -113,7 +97,7 @@ def message_lines(raw):
     out = []
     for number, line in enumerate(raw.splitlines(), 1):
         scissored = scissored or line.startswith("# ------------------------ >8")
-        out.append((number, line, not scissored and not is_comment(line)))
+        out.append((number, line, not scissored and not line.startswith("#")))
     return out
 
 
@@ -142,51 +126,33 @@ def path_words(line):
             yield word
 
 
-def units_dir_name(root):
-    """policy.toml [repo] units_dir (default "units"); None when there is no root to ask."""
-    if root is None:
-        return None
-    try:
-        with open(Path(root) / "policy.toml", "rb") as f:
-            return tomllib.load(f).get("repo", {}).get("units_dir") or "units"
-    except (OSError, ValueError):
-        return "units"
+def repo_names(root):
+    """(units folder, project name) from policy.toml [repo]. A file that cannot be read, or a bad value, is the gate's to report."""
+    repo = load_policy(root).get("repo", {})
+    units = repo.get("units_dir")
+    return units if units and isinstance(units, str) else "units", str(repo.get("name") or Path(root).resolve().name.lower())
 
 
-# The engine's identity files are `identity-<bundle>.txt` (seal.BUNDLES; this file runs alone, so the names are repeated: a test compares
-# them). Any other `identity*` name that is not there, or holds no key, is a document (`docs/identity-model.txt`).
-IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent|inventory))?(?:\.\w+)?")
+# The engine's identity files. Any other `identity*` name that is not there, or holds no key, is a document (`docs/identity-model.txt`).
+IDENTITY_FILE = re.compile(rf"identity(?:-(?:{'|'.join(BUNDLES)}))?(?:\.\w+)?")
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
 
 
 def holds_key(root, rel):
-    """True for a file in this checkout that holds an age secret key."""
-    if root is None:
-        return False
-    path = Path(root) / rel
+    """Whether a file in this checkout holds an age secret key; None when there is no such file to read."""
+    path = Path(root or "") / rel
     try:
-        return path.is_file() and not path.is_symlink() and bool(AGE_SECRET.search(path.read_text(errors="replace")))
+        if root is None or not path.is_file() or path.is_symlink():
+            return None
+        return AGE_SECRET.search(path.read_text(errors="replace")) is not None
     except OSError:
-        return False
+        return None
 
 
-def holds_no_key(root, rel):
-    """True for a file in this checkout that holds no age secret key (a doc named `identity-model.txt`); a file that is not there, or
-    that holds a key, still counts as a key file. Used for `identity*` names only: a `.key` or `.pem` is a key whatever it holds."""
-    if root is None:
-        return False
-    path = Path(root) / rel
-    try:
-        return path.is_file() and not path.is_symlink() and not AGE_SECRET.search(path.read_text(errors="replace"))
-    except OSError:
-        return False
-
-
-def path_findings(line, root, tracked):
+def path_findings(line, root, tracked, units):
     """A path is judged by its shape: `<units_dir>/<name>/(unlocked|private|originals)/...`, a path that starts with one of those
     folders, or any path (with a folder part) to an identity or key file; also a folder that exists on disk, and a tracked file."""
     found = []
-    units = units_dir_name(root)
     for word in path_words(line):
         rel = word[2:] if word.startswith("./") else word
         parts = rel.split("/")
@@ -200,15 +166,13 @@ def path_findings(line, root, tracked):
         if shaped or on_disk:
             found.append("a path into a folder of unsealed data")
         name = parts[-1].casefold()
-        is_key = any(fnmatch.fnmatchcase(name, pat) for pat in KEY_FILE_PATTERNS) and not name.endswith(CODE_SUFFIXES)
-        doc = name.startswith("identity") and (holds_no_key(root, rel) or (not IDENTITY_FILE.fullmatch(name) and not holds_key(root, rel)))
-        if is_key and (len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)) and not doc:
-            found.append("an identity or key file")
+        named = len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)
+        if key_name(name) and named and not name.endswith(CODE_SUFFIXES):
+            # a .key or .pem is a key whatever it holds; an identity* file that holds none, or is only named like a document, is not
+            holds = holds_key(root, rel) if name.startswith("identity") else True
+            if holds or (holds is None and IDENTITY_FILE.fullmatch(name)):
+                found.append("an identity or key file")
     return found
-
-
-WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
-WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
 
 
 # An id from a unit's inventory bundle (a box or an item: at least one digit among the four characters, so `box-shadow`-like
@@ -220,12 +184,7 @@ INVENTORY_ID = re.compile(r"(?<![A-Za-z0-9])(?:box|it)-(?=[a-z]{0,3}[0-9])[a-z0-
 def keeps_inventory(root):
     """True when the id rule applies: a unit of this repository has an inventory bundle (or no repository is given). A project
     that does not use the bundle is unaffected."""
-    if root is None:
-        return True
-    units = units_dir_name(root)
-    if not isinstance(units, str) or not units:  # a bad value is the gate's to report; the hook must not crash on it
-        units = "units"
-    return any((Path(root) / units).glob("*/sealed/inventory.*"))
+    return root is None or any((Path(root) / repo_names(root)[0]).glob("*/sealed/inventory.*"))
 
 
 def names_inventory_id(text, root=None):
@@ -235,18 +194,17 @@ def names_inventory_id(text, root=None):
 def scan_message(raw, words=(), root=None):
     """Findings for a commit message file's text, as "line N: <kind>" (the matched text is never repeated). `root` is the
     repository: without it a path is judged by its shape alone and key files are not checked."""
-    # a whole part: `_`, `-`, spaces and a camelCase step separate parts and a plural s counts, so `alarm_panel`, `alarmPanel` and
-    # `alarms` hit and `alarmist` does not (the same pattern as word_pattern in guard.py)
-    extra = [re.compile(WORD_LEFT + r"[-_\s.]+".join(re.escape(x) for x in re.split(r"[-_\s.]+", w.strip())) + WORD_RIGHT, re.I)
-             for w in words if w and w.strip()]
-    tracked = tracked_paths(root) if root is not None else None
-    store = approval_store(root) if root is not None else None
+    extra = [re.compile(word_pattern(w), re.I) for w in words if w and w.strip()]
+    tracked, units, store = None, None, None
+    if root is not None:
+        tracked, (units, project) = tracked_paths(root), repo_names(root)
+        store = re.compile(rf"(?<![\w.-])\.config/{re.escape(project)}(?:/|\b)")
     inventory = keeps_inventory(root)
     found = []
     for number, line, kept in message_lines(raw):
         kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
         if kept:
-            kinds += path_findings(line, root, tracked)
+            kinds += path_findings(line, root, tracked, units)
             if store is not None and store.search(line):
                 kinds.append("a path into the approval store")
             kinds += ["a project word" for pattern in extra if pattern.search(line)]

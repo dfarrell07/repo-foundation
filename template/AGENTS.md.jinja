@@ -20,6 +20,4 @@ Repository `{{ project_name }}`: sensitive data lives only in sealed bundles, ne
 ## Updating from the template
 
 The owner runs `make foundation-update` on a clean tree (an agent does not: the guard refuses it and a direct `copier update`); review
-the diff, run `make gate`. `policy.toml` and `.gitignore` are `skip_if_exists`, so an older project must add by hand:
-`"*.sealed-to"` in `[files] allow` of `policy.toml`, and `**/sealed/.*.sealing` and
-`**/sealed/*.tmp` in `.gitignore`. `make check` says so when a sealed bundle's `.sealed-to` is not allowed.
+the diff, run `make gate`.

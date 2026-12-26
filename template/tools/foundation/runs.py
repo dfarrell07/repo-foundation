@@ -236,60 +236,54 @@ def _result_text(content):
     return str(content or "")
 
 
+def _json(line):
+    with contextlib.suppress(ValueError):
+        return json.loads(line)
+
+
+def _parts(line):
+    """(event type, its content parts) of one line of a transcript or of a stream-json output; no parts for anything else."""
+    event = _json(line)
+    message = event.get("message") if isinstance(event, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return None, []
+    return event.get("type"), [p for p in content if isinstance(p, dict)]
+
+
+def _calls(kind, parts, tool):
+    """(id, input) of every call of `tool` among an assistant event's parts."""
+    return [(p["id"], p["input"]) for p in parts if kind == "assistant" and p.get("type") == "tool_use" and p.get("name") == tool
+            and isinstance(p.get("id"), str) and isinstance(p.get("input"), dict)]
+
+
+def _results(kind, parts, ids):
+    """The results, among a user event's parts, of the calls with these ids."""
+    return [p for p in parts if kind == "user" and p.get("type") == "tool_result" and isinstance(p.get("tool_use_id"), str)
+            and p["tool_use_id"] in ids]
+
+
 def transcript_push(path, notice_str, push):
     """What a session transcript says of the first PushNotification of the words `push` after `notice_str`: other
     pushes, and any later one of these words, say nothing about this notice (a later success must not rescue an
     earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '') or ('absent', '')."""
     if not push:
         return ("absent", "")  # an empty string is "in" every message: it would confirm any push
-    seen_notice = False
-    push_ids = set()
+    seen_notice, pushes = False, set()
     escaped = notice_str.replace("/", "\\/")
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 if not seen_notice:
-                    if notice_str in line or escaped in line:
-                        try:
-                            json.loads(line)
-                        except ValueError:
-                            continue
-                        seen_notice = True
+                    seen_notice = (notice_str in line or escaped in line) and _json(line) is not None
                     continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                msg = rec.get("message")
-                content = msg.get("content") if isinstance(msg, dict) else None
-                if not isinstance(content, list):
-                    continue
-                rtype = rec.get("type")
-                if rtype == "assistant":
-                    for part in content:
-                        if (
-                            isinstance(part, dict)
-                            and part.get("type") == "tool_use"
-                            and part.get("name") == "PushNotification"
-                            and isinstance(part.get("id"), str)
-                            and isinstance(part.get("input"), dict)
-                            and push in str(part["input"].get("message", ""))
-                        ):
-                            push_ids.add(part.get("id"))
-                elif rtype == "user":
-                    for part in content:
-                        if (
-                            isinstance(part, dict)
-                            and part.get("type") == "tool_result"
-                            and isinstance(part.get("tool_use_id"), str)
-                            and part["tool_use_id"] in push_ids
-                        ):
-                            text = _result_text(part.get("content"))
-                            if not part.get("is_error") and PUSH_CONFIRMED in text:
-                                return ("confirmed", "")
-                            return ("failed", RC_INACTIVE if RC_INACTIVE in text else "push not sent")
+                kind, parts = _parts(line)
+                pushes |= {i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))}
+                for part in _results(kind, parts, pushes):
+                    text = _result_text(part.get("content"))
+                    if not part.get("is_error") and PUSH_CONFIRMED in text:
+                        return ("confirmed", "")
+                    return ("failed", RC_INACTIVE if RC_INACTIVE in text else "push not sent")
     except OSError:
         return ("absent", "")
     return ("pending" if seen_notice else "absent", "")
@@ -301,24 +295,8 @@ def took(lines, session):
     and neither is a name with a ref ("Name [ab12]")."""
     calls = set()
     for line in lines:
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        message = event.get("message") if isinstance(event, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            if (event.get("type") == "assistant" and part.get("type") == "tool_use"
-                    and part.get("name") == "SendMessage"):
-                given = part.get("input")
-                if isinstance(given, dict) and given.get("to") == session and isinstance(part.get("id"), str):
-                    calls.add(part["id"])
-            elif event.get("type") == "user" and part.get("type") == "tool_result" \
-                    and isinstance(part.get("tool_use_id"), str) and part["tool_use_id"] in calls:
-                if re.search(r'\\*"success\\*"\s*:\s*true', json.dumps(part.get("content"))):
-                    return True
+        kind, parts = _parts(line)
+        calls |= {i for i, given in _calls(kind, parts, "SendMessage") if given.get("to") == session}
+        if any(re.search(r'\\*"success\\*"\s*:\s*true', json.dumps(p.get("content"))) for p in _results(kind, parts, calls)):
+            return True
     return False

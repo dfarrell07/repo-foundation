@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import drift, history, policy, scan, seal
+from . import drift, guard, history, policy, scan, seal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,12 +60,10 @@ def warn_all(root):
 
 
 def scan_words(root=ROOT):
-    loaded = policy.load(Path(root) / "policy.toml")  # [scan] words (sealed words) and [identifiers] words (names that must not leave)
-    words = list(loaded.get("scan", {}).get("words", [])) + list(loaded.get("identifiers", {}).get("words", []))
+    words = guard.protected_words(policy.load(Path(root) / "policy.toml"))
     # untracked: words that must not be published in policy.toml. In a linked worktree `.git` is a file; the info folder is shared.
     done = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False)
-    common = Path(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip() else Path(".git")
-    local = (Path(root) / common if not common.is_absolute() else common) / "info" / "scan-words"
+    local = Path(root) / (done.stdout.strip() or ".git") / "info" / "scan-words"  # git's answer is relative to root, or absolute
     if local.is_file():
         words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
     return words
@@ -242,15 +240,21 @@ def cmd_remove_key(args):
     print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
 
 
+def new_age_key(*args):
+    """(age-keygen's output, the public key) of a new key."""
+    gen = seal.run_tool(["age-keygen", *args], capture_output=True, text=True)
+    pub = re.search(r"(?i)public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
+    if gen.returncode or not pub:
+        raise seal.SealError("age-keygen failed; nothing added")
+    return gen.stdout, pub.group(1)
+
+
 def cmd_recovery_key(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
     print("Run this on a computer that is offline, then switch it off or keep it offline until the paper is stored.")
-    gen = seal.run_tool(["age-keygen"], capture_output=True, text=True)
-    pub = re.search(r"public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
-    if gen.returncode or not pub:
-        raise seal.SealError("age-keygen failed")
-    secret = seal.recovery_secret(gen.stdout, pub.group(1))
+    made, pub = new_age_key()
+    secret = seal.recovery_secret(made, pub)
     print("Choose a passphrase for the paper copy; keep it apart from the paper.")
     armored = seal.run_tool(["age", "-p", "-a"], input=(secret + "\n").encode(), stdout=subprocess.PIPE)
     if armored.returncode or b"BEGIN AGE ENCRYPTED FILE" not in armored.stdout:
@@ -261,7 +265,7 @@ def cmd_recovery_key(args):
     print("Now prove the paper: type the same passphrase once more; the block is decrypted again and compared.")
     seal.verify_paper(block, secret)
     names = owner_bundles(d)
-    seal.add_recipient(d, names, "offline", "recovery", pub.group(1))
+    seal.add_recipient(d, names, "offline", "recovery", pub)
     print(f"Added to {added_to(names)} (the paper decrypts back to the key). Next: make approve, then for each of {', '.join(names)}:")
     print("make unlock, make seal, make lock.")
     print("Replacing an old paper: the old and the new key may both be listed until make seal; then make remove-key KEY=<the old one>.")
@@ -273,12 +277,9 @@ def cmd_agent_key(args):
     out = Path(args.out).resolve()
     if out.exists() or ROOT in out.parents:
         raise seal.SealError(f"{out} exists or is inside the repository; write it elsewhere")
-    gen = seal.run_tool(["age-keygen", "-o", str(out)], capture_output=True, text=True)
-    pub = re.search(r"(age1[a-z0-9]+)", gen.stderr + gen.stdout)
-    if gen.returncode or not pub:
-        raise seal.SealError("age-keygen failed")
+    _, pub = new_age_key("-o", str(out))
     os.chmod(out, 0o600)
-    seal.add_recipient(d, ["agent"], "agent", "agent", pub.group(1))
+    seal.add_recipient(d, ["agent"], "agent", "agent", pub)
     print(f"Identity written to {out} (mode 600): move it into the agent tier of the vault, then delete the file.")
 
 
@@ -302,77 +303,72 @@ def cmd_approve(args):
     print("approved on this computer")
 
 
+def cmd_check(_args):
+    problems = check_all(ROOT)
+    if problems:
+        print("\n".join(problems))
+    return 1 if problems else 0
+
+
+def cmd_seal(args):
+    print("sealed" if seal.seal(unit_dir(ROOT, args.unit), args.bundle, owners(), args.force) else "unchanged")
+
+
+def cmd_unlock(args):
+    files = seal.unlock(unit_dir(ROOT, args.unit), args.bundle, identity_path(args.bundle), owners())
+    print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
+
+
+def cmd_lock(args):
+    print("locked" if seal.lock(unit_dir(ROOT, args.unit), args.bundle, args.discard) else "already locked")
+
+
+def cmd_backup(args):
+    print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
+
+
+def cmd_verify_backup(args):
+    print(f"verified {seal.verify_backup(args.dest, ROOT)} files")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tools.foundation")
     ap.add_argument("--unit")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("seal", "unlock", "lock"):
-        p = sub.add_parser(n)
-        p.add_argument("bundle", choices=seal.BUNDLES)
-        if n == "seal":
-            p.add_argument("--force", action="store_true")
-        if n == "lock":
-            p.add_argument("--discard", action="store_true")
-    sub.add_parser("check")
-    p = sub.add_parser("scan-message")
-    p.add_argument("file")
-    p = sub.add_parser("scan-push")
-    p.add_argument("remote", nargs="?")
-    p = sub.add_parser("scan-range")
-    p.add_argument("base")
-    p.add_argument("head")
-    sub.add_parser("drift-rerender")
-    p = sub.add_parser("foundation-update")
-    p.add_argument("--ref")
-    p = sub.add_parser("backup")
-    p.add_argument("dest")
-    p = sub.add_parser("verify-backup")
-    p.add_argument("dest")
-    p = sub.add_parser("add-yubikey")
-    p.add_argument("owner")
-    p.add_argument("kind")
-    p.add_argument("--serial")
-    p = sub.add_parser("remove-owner")
-    p.add_argument("name")
-    p = sub.add_parser("remove-key")
-    p.add_argument("key")
-    sub.add_parser("recovery-key")
-    p = sub.add_parser("agent-key")
-    p.add_argument("--out", required=True)
-    sub.add_parser("approve")
-    sub.add_parser("add-inventory")
+
+    def command(name, run, *arguments):
+        parser = sub.add_parser(name)
+        parser.set_defaults(run=run)
+        for argument in arguments:
+            parser.add_argument(argument)
+        return parser
+
+    for name, run, flag in (("seal", cmd_seal, "--force"), ("unlock", cmd_unlock, None), ("lock", cmd_lock, "--discard")):
+        parser = command(name, run)
+        parser.add_argument("bundle", choices=seal.BUNDLES)
+        if flag:
+            parser.add_argument(flag, action="store_true")
+    command("check", cmd_check)
+    command("scan-message", cmd_scan_message, "file")
+    command("scan-push", cmd_scan_push).add_argument("remote", nargs="?")
+    command("scan-range", cmd_scan_range, "base", "head")
+    command("drift-rerender", cmd_drift_rerender)
+    command("foundation-update", cmd_foundation_update, "--ref")
+    command("backup", cmd_backup, "dest")
+    command("verify-backup", cmd_verify_backup, "dest")
+    command("add-yubikey", cmd_add_yubikey, "owner", "kind", "--serial")
+    command("remove-owner", cmd_remove_owner, "name")
+    command("remove-key", cmd_remove_key, "key")
+    command("recovery-key", cmd_recovery_key)
+    command("agent-key", cmd_agent_key).add_argument("--out", required=True)
+    command("approve", cmd_approve)
+    command("add-inventory", cmd_add_inventory)
     args = ap.parse_args(argv)
     try:
-        if args.cmd == "check":
-            problems = check_all(ROOT)
-            if problems:
-                print("\n".join(problems))
-            return 1 if problems else 0
-        if args.cmd in ("scan-message", "scan-push", "scan-range", "drift-rerender", "foundation-update"):
-            handlers = {"scan-message": cmd_scan_message, "scan-push": cmd_scan_push, "scan-range": cmd_scan_range,
-                        "drift-rerender": cmd_drift_rerender, "foundation-update": cmd_foundation_update}
-            return handlers[args.cmd](args)
-        if args.cmd == "backup":
-            print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
-        elif args.cmd == "verify-backup":
-            print(f"verified {seal.verify_backup(args.dest, ROOT)} files")
-        elif args.cmd in ("seal", "unlock", "lock"):
-            d = unit_dir(ROOT, args.unit)
-            if args.cmd == "seal":
-                print("sealed" if seal.seal(d, args.bundle, owners(), args.force) else "unchanged")
-            elif args.cmd == "unlock":
-                files = seal.unlock(d, args.bundle, identity_path(args.bundle), owners())
-                print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
-            else:
-                print("locked" if seal.lock(d, args.bundle, args.discard) else "already locked")
-        else:
-            {"add-yubikey": cmd_add_yubikey, "remove-owner": cmd_remove_owner, "remove-key": cmd_remove_key,
-             "recovery-key": cmd_recovery_key, "agent-key": cmd_agent_key, "approve": cmd_approve,
-             "add-inventory": cmd_add_inventory}[args.cmd](args)
+        return args.run(args) or 0
     except seal.SealError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

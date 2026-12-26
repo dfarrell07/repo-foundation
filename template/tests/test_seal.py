@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import time
 import unittest
 from pathlib import Path
@@ -304,15 +305,69 @@ class Bundles(unittest.TestCase):
     def test_unlock_refusals_and_modes(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)  # already unlocked
+        with self.assertRaisesRegex(seal.SealError, "already unlocked"):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         seal.lock(self.house, "human")
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.tmp / "nope.txt", OWNERS)  # no identity file
+        self.assertFalse(seal.lock(self.house, "human"))  # already locked
+        with self.assertRaisesRegex(seal.SealError, "no identity file"):
+            seal.unlock(self.house, "human", self.tmp / "nope.txt", OWNERS)
+        with self.assertRaisesRegex(seal.SealError, "agent.age does not exist"):
+            seal.unlock(self.house, "agent", self.keys["alpha"][0], OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertEqual((self.human() / "codes.yml").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.human().stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.house / "unlocked").stat().st_mode & 0o777, 0o700)
+
+    def test_seal_says_what_is_missing_and_refuses_recipients_that_break_the_rules(self):
+        with self.assertRaisesRegex(seal.SealError, "nothing to seal"):
+            seal.seal(self.house, "human", OWNERS)
+        (self.house / "unlocked" / "agent").mkdir(parents=True)
+        with self.assertRaisesRegex(seal.SealError, "no agent.recipients"):
+            seal.seal(self.house, "agent", OWNERS)
+        self.make()  # approved, with a primary key for alpha and beta
+        with self.assertRaisesRegex(seal.SealError, "no primary key for gamma"):
+            seal.seal(self.house, "human", [*OWNERS, "gamma"])
+
+    def test_the_gate_compares_the_ciphertext_with_the_list_of_keys(self):
+        """The sidecar is a plain file, so a ciphertext sealed to other keys than the list says is found even when it vouches for it."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "s.txt"))
+        seal.sidecar(self.house, "human").write_text(seal.sealed_pair(self.house, "human") + "\n")
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "sealed to 3 keys but recipients lists 4")
+        seal.paths(self.house, "human")[0].unlink()
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "recipients without human.age")
+
+    def test_a_ciphertext_without_its_recipients_file_is_a_problem(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        self.rec_path("human").unlink()
+        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: human.age without human.recipients"])
+        seal.paths(self.house, "human")[1].write_text("not a key\n")
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "line 1 is not an age public key")
+
+    def test_a_recipient_is_added_only_once_with_a_known_kind_and_a_plain_owner_name(self):
+        before = self.recipients_text()
+        for owner, kind, key, said in (("alpha", "primary", self.keys["alpha"][1], "already a recipient"), ("alpha", "boss", "age1" + "q" * 30, "kind is"),
+                                       ("Al pha", "spare", "age1" + "q" * 30, "lowercase"), ("alpha", "spare", "ssh-ed25519 AAAA", "not an age")):
+            with self.subTest(said=said), self.assertRaisesRegex(seal.SealError, said):
+                seal.add_recipient(self.house, ["human"], owner, kind, key)
+        self.assertEqual(self.recipients_text(), before)
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(before.rstrip("\n"))  # a file without a last newline
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", "age1" + "q" * 30)
+        self.assertEqual(len(seal.parse_recipients(rec.read_text())), 4)
+
+    def test_backup_refuses_the_repository_itself_and_an_empty_one(self):
+        with self.assertRaisesRegex(seal.SealError, "outside the repository"):
+            seal.backup(self.tmp, self.tmp)
+        shutil.rmtree(self.house / "sealed")
+        dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest)
+        with self.assertRaisesRegex(seal.SealError, "nothing to back up"):
+            seal.backup(self.tmp, dest / "new")
+        with self.assertRaisesRegex(seal.SealError, "no SHA256SUMS"):
+            seal.verify_backup(dest)
 
     def test_verify_backup_catches_tampering_and_bad_lines(self):
         self.make()
@@ -515,7 +570,7 @@ class Bundles(unittest.TestCase):
         with mock.patch.object(seal.subprocess, "run", return_value=failed):
             with self.assertRaises(seal.SealError) as caught:
                 seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-            self.assertIn("git could not check", str(caught.exception))
+            self.assertIn("git ls-files failed", str(caught.exception))
             self.human().mkdir(parents=True)
             with self.assertRaises(seal.SealError):
                 seal.seal(self.house, "human", OWNERS)
@@ -623,6 +678,14 @@ class Bundles(unittest.TestCase):
         for junk in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
             (self.human() / junk).write_bytes(b"junk")
         self.assertEqual(sorted(seal.read_tree(self.human())), ["codes.yml"])
+
+    def test_a_working_copy_over_the_limits_is_not_sealed(self):
+        self.make()
+        with mock.patch.object(seal, "MAX_FILE_MIB", 0), self.assertRaisesRegex(seal.SealError, "not allowed in a bundle"):
+            seal.seal(self.house, "human", OWNERS)
+        (self.human() / "more.yml").write_text("x")
+        with mock.patch.object(seal, "MAX_FILES", 1), self.assertRaisesRegex(seal.SealError, "more than 1 files"):
+            seal.seal(self.house, "human", OWNERS)
 
     def test_symlinked_unlocked_folder_is_refused_by_seal_and_lock(self):
         self.make()
@@ -899,6 +962,9 @@ class Bundles(unittest.TestCase):
         with mock.patch.object(seal, "_stage", side_effect=flaky):
             with self.assertRaises(OSError):
                 seal.add_recipient(self.house, ["human", "agent"], "alpha", "agent", keygen(self.tmp / "ag.txt"))
+        with mock.patch.object(seal.os, "replace", side_effect=OSError("disk full")):  # a rename that fails cleans up too
+            with self.assertRaises(OSError):
+                seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "sp.txt"))
         self.assertEqual((self.house / "sealed" / "human.recipients").read_text(), before)
         self.assertFalse((self.house / "sealed" / "agent.recipients").exists())
         self.assertEqual(list((self.house / "sealed").glob("*.tmp")), [])
@@ -970,10 +1036,14 @@ class Bundles(unittest.TestCase):
         (sealed / "other.age").write_text("not an age file")
         (sealed / "sub").mkdir()
         (sealed / "sub" / "codes.yml").write_text("plain")
+        (sealed / "sub" / ".human.sealing").write_text("a marker belongs beside its bundle")
+        (sealed / "link.age").symlink_to("human.age")
+        (sealed / "linked").symlink_to("sub")
+        (sealed / ".human.sealing").write_text("pending")  # the marker of an interrupted seal is not a stray file
         found = "\n".join(seal.check_sealed_folder(self.house))
-        for name in ("notes.txt", "other.age", "sub/codes.yml"):
+        for name in ("notes.txt", "other.age", "sub/codes.yml", "sub/.human.sealing", "link.age: a link", "linked: a link"):
             self.assertIn(name, found)
-        self.assertEqual(len(seal.check_sealed_folder(self.house)), 3)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 6)
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
@@ -1024,11 +1094,18 @@ class Bundles(unittest.TestCase):
         self.assertIn("origin/main", str(caught.exception))
         self.make()
         for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
-            with self.assertRaises(seal.SealError):
+            with self.assertRaisesRegex(seal.SealError, "HEAD's engine files differ"):
                 operation()
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
         seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
+        git("rm", "-q", "policy.toml")
+        git("commit", "-q", "-m", "remove a file that main still has")
+        with self.assertRaisesRegex(seal.SealError, "policy.toml"):
+            seal.refuse_unreviewed_engine(self.house)
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        with self.assertRaisesRegex(seal.SealError, "no origin/main"):
+            seal.refuse_unreviewed_engine(self.house)
 
     def test_the_copier_answers_file_counts_as_an_engine_file(self):
         """`_src_path` and `_commit` there feed `make foundation-update` (copier update --trust), which runs the template's code."""
@@ -1052,19 +1129,18 @@ class Bundles(unittest.TestCase):
         seal.unlock(self.house, "human", self.keys["offline"][0], OWNERS)  # the paper recovery key opens it
         new = self.tmp / "alpha2.txt"
         seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(new))
-        removed = seal.remove_recipients(self.house, ["human"], key=self.keys["alpha"][1])
-        self.assertEqual([r[1:3] for r in removed], [("alpha", "primary")])
-        # alpha now has no primary: the rules ask for one before this can be approved or sealed
-        self.assertTrue(any("no primary key for alpha" in p for p in seal.check_bundle(self.house, "human", OWNERS)))
+        seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+        seal.approve(self.house, "human", OWNERS)
+        self.assertTrue(seal.seal(self.house, "human", OWNERS))
+        seal.lock(self.house, "human")
+        self.assertEqual(seal.unlock(self.house, "human", new, OWNERS), ["codes.yml"])
 
     def test_owner_leaves_and_their_keys_stop_opening_new_ciphertext(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
-        (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\nowners = ["alpha", "beta"]\n')
-        removed = seal.remove_recipients(self.house, list(seal.BUNDLES), owner="beta")
-        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
-        seal.rewrite_owners(self.tmp, "beta")
+        self.policy_with_owners()
+        self.assertEqual(seal.remove_owner(self.tmp, "beta"), [("x", "human", "beta", "primary", self.keys["beta"][1])])
         self.assertEqual(cli.owners(self.tmp), ["alpha"])
         self.assertEqual(seal.units_dir(self.tmp), UNITS)
         self.assertIn(self.keys["offline"][1], (self.house / "sealed" / "human.recipients").read_text())  # recovery stays
@@ -1102,14 +1178,46 @@ class Bundles(unittest.TestCase):
                 self.assertIn(self.keys["alpha"][1] if "human" in rec.name else agent_key, rec.read_text())
         self.assertEqual(cli.owners(self.tmp), ["alpha"])
 
+    def test_remove_owner_changes_nothing_when_a_later_file_cannot_be_read_or_written(self):
+        other = self.second_house()
+        rec = other / "sealed" / "human.recipients"
+        whole = rec.read_text()
+        self.policy_with_owners()
+        files = [self.tmp / "policy.toml", rec, self.house / "sealed" / "human.recipients"]
+        for text in (whole.replace("# beta primary\n", ""),  # a key of nobody: whether it is the leaving owner's is unknown
+                     whole + f"# beta spare\n{self.keys['beta'][1]}\n"):  # the same key twice
+            rec.write_text(text)
+            before = [p.read_bytes() for p in files]
+            with self.subTest(text=text), self.assertRaisesRegex(seal.SealError, "^y/human: .*; nothing was removed"):
+                seal.remove_owner(self.tmp, "beta")
+            self.assertEqual([p.read_bytes() for p in files], before)
+        rec.write_text(whole)
+        before, real = [p.read_bytes() for p in files], seal._stage
+        with mock.patch.object(seal, "_stage", side_effect=lambda path, data: real(path, data) if path.name != "policy.toml" else 1 / 0):
+            with self.assertRaises(ZeroDivisionError):  # the last file cannot be written
+                seal.remove_owner(self.tmp, "beta")
+        self.assertEqual([p.read_bytes() for p in files], before)
+        self.assertEqual([p for p in self.tmp.rglob("*.tmp")], [])
+
+    def test_remove_owner_reads_either_kind_of_quotes_and_leaves_other_files_alone(self):
+        other = self.second_house()
+        agent = other / "sealed" / "agent.recipients"
+        agent.write_bytes(f"# agent agent\r\n{keygen(self.tmp / 'agent.txt')}".encode())
+        before = agent.read_bytes()
+        self.policy_with_owners("owners = ['alpha', \"beta\"]")
+        seal.remove_owner(self.tmp, "beta")
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
+        self.assertEqual(agent.read_bytes(), before)
+
     def test_remove_owner_changes_nothing_when_the_owners_line_cannot_be_edited(self):
         other = self.second_house()
-        self.policy_with_owners('owners = [\n  "alpha",\n  "beta",\n]')
-        before = {p: p.read_bytes() for p in self.tmp.glob(f"{UNITS}/*/sealed/*.recipients")}
-        with self.assertRaises(seal.SealError) as caught:
-            seal.remove_owner(self.tmp, "beta")
-        self.assertIn("owners", str(caught.exception))
-        self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
+        before = {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")}
+        for line in ('owners = [\n  "alpha",\n  "beta",\n]', 'owners = ["alpha", "beta"]  # both\n[billing]\nowners = ["beta"]',
+                     'owners = ["alpha", "beta" #]\n]'):
+            self.policy_with_owners(line)
+            with self.subTest(line=line), self.assertRaisesRegex(seal.SealError, "single-line `owners"):
+                seal.remove_owner(self.tmp, "beta")
+            self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
 
     def test_an_agent_bundle_naming_an_unknown_owner_is_a_problem(self):
         entries = [("gamma", "primary", keygen(self.tmp / "g.txt")), ("agent", "agent", keygen(self.tmp / "a.txt"))]
@@ -1121,7 +1229,8 @@ class Bundles(unittest.TestCase):
         rec = self.house / "sealed" / "human.recipients"
         rec.write_text(f"# a note for the owners\n# alpha primary\n{self.keys['alpha'][1]}\n# another note\n# beta primary\n"
                        f"{self.keys['beta'][1]}\n# offline recovery\n{self.keys['offline'][1]}\n")
-        seal.remove_recipients(self.house, ["human"], owner="beta")
+        self.policy_with_owners()
+        seal.remove_owner(self.tmp, "beta")
         text = rec.read_text()
         self.assertIn("# a note for the owners", text)
         self.assertIn("# another note", text)
@@ -1131,8 +1240,8 @@ class Bundles(unittest.TestCase):
         rec = self.house / "sealed" / "human.recipients"
         rec.write_text(f"# alpha primary\n{self.keys['alpha'][1]}\n# beta primary\n\n{self.keys['beta'][1]}\n\n"
                        f"# offline recovery\n{self.keys['offline'][1]}\n")
-        removed = seal.remove_recipients(self.house, ["human"], owner="beta")
-        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        self.policy_with_owners()
+        self.assertEqual([r[4] for r in seal.remove_owner(self.tmp, "beta")], [self.keys["beta"][1]])
         text = rec.read_text()
         self.assertNotIn(self.keys["beta"][1], text)
         self.assertNotIn("# beta primary", text)
@@ -1142,8 +1251,8 @@ class Bundles(unittest.TestCase):
     def test_removing_an_owner_keeps_a_recovery_key_that_carries_that_owners_name(self):
         recovery = keygen(self.tmp / "beta-paper.txt")
         seal.add_recipient(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
-        removed = seal.remove_recipients(self.house, ["human"], owner="beta")
-        self.assertEqual([r[3] for r in removed], [self.keys["beta"][1]])
+        self.policy_with_owners()
+        self.assertEqual([r[4] for r in seal.remove_owner(self.tmp, "beta")], [self.keys["beta"][1]])
         self.assertIn(recovery, self.recipients_text())
 
     def test_the_proof_of_a_new_key_fails_when_the_decrypted_challenge_differs(self):
@@ -1161,8 +1270,12 @@ class Bundles(unittest.TestCase):
                 seal.new_yubikey("alpha-primary")
         self.assertIn("age1yubikey1", str(caught.exception))
         done = mock.Mock(returncode=0, stdout="Recipient: age1yubikey1q" + "q" * 40 + "\n")
-        with mock.patch.object(seal, "run_tool", return_value=done):
-            self.assertTrue(seal.new_yubikey("alpha-primary").startswith("age1yubikey1"))
+        with mock.patch.object(seal, "run_tool", return_value=done) as ran:
+            self.assertTrue(seal.new_yubikey("alpha-primary", "123").startswith("age1yubikey1"))
+        self.assertEqual(ran.call_args.args[0][-2:], ["--serial", "123"])
+        for failed, said in ((mock.Mock(returncode=1, stdout=done.stdout), "plugin-yubikey failed"), (mock.Mock(returncode=0, stdout=""), "could not find")):
+            with mock.patch.object(seal, "run_tool", return_value=failed), self.assertRaisesRegex(seal.SealError, said):
+                seal.new_yubikey("alpha-primary")
 
     def run_cli_step(self, func, args, answers):
         """Call a key command of the CLI as a person at a terminal: its input() gets `answers`; returns what was asked."""
@@ -1408,6 +1521,7 @@ class Bundles(unittest.TestCase):
         return (self.house / "sealed" / f"{name}.recipients").read_text()
 
     def test_losing_a_primary_promotes_that_owners_spare_and_the_lost_key_stops_opening_new_data(self):
+        _, other = self.spare_for("beta")  # listed first, and never the one promoted for alpha
         spare, spare_key = self.spare_for("alpha")
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -1417,6 +1531,7 @@ class Bundles(unittest.TestCase):
         self.assertIn("promoted", removed[0][4])
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
         self.assertIn(f"# alpha primary\n{spare_key}", self.recipients_text())
+        self.assertIn(f"# beta spare\n{other}", self.recipients_text())
         self.assertNotIn(self.keys["alpha"][1], self.recipients_text())
         seal.approve(self.house, "human", OWNERS)
         seal.unlock(self.house, "human", spare, OWNERS)  # the spare now opens it as the primary
@@ -1445,6 +1560,14 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as only:  # the only agent key goes only with a replacement
             seal.remove_key(self.house, agent_key, OWNERS)
         self.assertIn("only agent key", str(only.exception))  # the plain refusal, not a later check's wording
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", keygen(self.tmp / "agent2.txt"))
+        self.assertEqual([r[0] for r in seal.remove_key(self.house, agent_key, OWNERS)], ["agent"])
+        with self.assertRaisesRegex(seal.SealError, "not an age public key"):
+            seal.remove_key(self.house, "alpha", OWNERS)
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(rec.read_text() + f"# beta spare\n{self.keys['beta'][1]}\n")
+        with self.assertRaisesRegex(seal.SealError, "more than once"):
+            seal.remove_key(self.house, self.keys["beta"][1], OWNERS)
 
     def test_the_recovery_key_is_replaced_with_one_old_and_one_new_during_the_swap(self):
         new = keygen(self.tmp / "offline2.txt")
@@ -1507,6 +1630,32 @@ class Bundles(unittest.TestCase):
         self.assertIn("REMOVED human: alpha spare", shown)
         self.assertIn("make approve", shown)
         self.assertNotIn(key, self.recipients_text())
+
+    def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        (outside / "agent.key").write_text("an older key\n")
+        steps = (
+            (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup", "serial": None}, [], "a primary or a spare"),
+            (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare", "serial": None}, [], "unknown owner"),
+            (cli.cmd_remove_owner, {"name": "nobody"}, [], "is not an owner"),
+            (cli.cmd_remove_owner, {"name": "alpha"}, ["alph"], "not confirmed"),
+            (cli.cmd_agent_key, {"out": str(outside / "agent.key")}, [], "exists or is inside the repository"),
+            (cli.cmd_agent_key, {"out": str(self.tmp / "docs" / "agent.key")}, [], "exists or is inside the repository"),
+        )
+        before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
+        for step, args, answers, said in steps:
+            with self.subTest(step=step.__name__, args=args), mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
+                with self.assertRaisesRegex(seal.SealError, said):
+                    self.run_cli_step(step, types.SimpleNamespace(unit="x", **args), answers)
+        with mock.patch.object(cli, "owners", return_value=["alpha"]), mock.patch.object(cli, "need_person"):
+            with self.assertRaisesRegex(seal.SealError, "the last owner"):
+                cli.cmd_remove_owner(types.SimpleNamespace(name="alpha"))
+        for made in (subprocess.CompletedProcess([], 1, "", "Public key: age1" + "q" * 30), subprocess.CompletedProcess([], 0, "", "")):
+            with self.subTest(made=made), mock.patch.object(seal, "run_tool", return_value=made):
+                with self.assertRaisesRegex(seal.SealError, "nothing added"):
+                    self.run_cli_step(cli.cmd_agent_key, types.SimpleNamespace(unit="x", out=str(outside / "new.key")), [])
+        self.assertEqual({p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}, before)
 
     def paper(self, secret_line="AGE-SECRET-KEY-1" + "Q" * 40):
         """Mocked age tools for recovery-key: age-keygen prints the secret, age -p armors it, age -d reads the paper back."""
@@ -1605,10 +1754,10 @@ class UnitFolder(unittest.TestCase):
         (root / "units" / "case_one").mkdir(parents=True)
         self.assertEqual(cli.unit_dir(root, "case_one").name, "case_one")
         self.assertEqual(cli.unit_dir(root, None).name, "case_one")  # the only unit
-        with self.assertRaises(seal.SealError):
-            cli.unit_dir(root, "Case_One")
-        with self.assertRaises(seal.SealError):
-            cli.unit_dir(root, "_x")
+        for bad, said in (("Case_One", "lowercase letters"), ("_x", "lowercase letters"), ("../units", "lowercase letters"),
+                          ("case_two", "no such")):
+            with self.subTest(unit=bad), self.assertRaisesRegex(seal.SealError, said):
+                cli.unit_dir(root, bad)
 
 
 class Pure(unittest.TestCase):
@@ -1629,6 +1778,7 @@ class Pure(unittest.TestCase):
         e = [("alpha", "primary", "age1" + "a" * 30)]
         problems = seal.check_recipients("human", e, OWNERS)
         self.assertTrue(any("beta" in p for p in problems) and any("recovery" in p for p in problems))
+        self.assertIn("human: a recipient is listed twice", seal.check_recipients("human", e * 2, OWNERS))
 
     def test_recipients_parsing_rejects_junk(self):
         for text in ("age1" + "a" * 30 + "\n", "# alpha primary\nnot-a-key\n", "# alpha odd\n" + "age1" + "a" * 30 + "\n"):
@@ -1666,6 +1816,8 @@ class Pure(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.unpack(buf.getvalue())
         self.assertIn("not allowed", str(caught.exception))
+        with self.assertRaisesRegex(seal.SealError, "not a tar"):
+            seal.unpack(b"x" * 1024)
 
     def ps(self, text, returncode=0):
         return mock.patch.object(seal.subprocess, "run", return_value=subprocess.CompletedProcess([], returncode, text, ""))
@@ -1776,6 +1928,15 @@ class Drift(unittest.TestCase):
             (d / ".foundation-managed").write_text("tools/foundation/guard.py\n")
         (self.fresh / "tools" / "foundation" / "guard.py").write_text("clean\n")
 
+    def git(self, *args, at=None):
+        """git in self.root, or in `at`, as a test identity and without the developer's configuration; its output."""
+        return subprocess.run(["git", "-C", str(at or self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                               "commit.gpgsign=false", *args], capture_output=True, text=True, check=True, env=GIT_ENV).stdout.strip()
+
+    def commit_all(self, at=None):
+        self.git("add", "-A", at=at)
+        self.git("commit", "-q", "-m", "x", at=at)
+
     def test_a_shared_file_and_its_mapped_copy_may_not_both_exist(self):
         (self.root / "tools" / "foundation" / "guard.py").write_text("tampered\n")
         (self.root / "other").mkdir()
@@ -1801,6 +1962,17 @@ class Drift(unittest.TestCase):
         (self.root / "link").symlink_to(outside)
         (self.root / ".foundation-paths").write_text("tools/foundation/guard.py link/guard.py\n")
         self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "cannot be mapped" in p])
+
+    def test_a_target_that_leaves_the_checkout_reads_as_an_option_or_is_a_symlink_is_refused(self):
+        (self.root / "real.py").write_text("clean\n")
+        (self.root / "link.py").symlink_to("real.py")
+        for to, why in ((str(self.root / "real.py"), "is relative"), ("tools/../real.py", "has no .. part"), ("-real.py", "start with -"),
+                        ("link.py", "not a symlink")):
+            with self.subTest(to=to):
+                self.assertIn(why, drift.unmappable(self.root, "tools/foundation/guard.py", to))
+        self.assertIsNone(drift.unmappable(self.root, "tools/foundation/guard.py", "real.py"))
+        (self.root / "tools" / "foundation" / "guard.py").symlink_to("nowhere")
+        self.assertIn("both exist", drift.unmappable(self.root, "tools/foundation/guard.py", "real.py"))
 
     def test_a_missing_or_extra_shared_file_is_named(self):
         (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\ntools/foundation/new.py\n")
@@ -1828,54 +2000,31 @@ class Drift(unittest.TestCase):
             with self.subTest(ref=ref), self.assertRaises(seal.SealError):
                 drift.check_source("gh:a/b", ref)
 
-    def test_an_update_to_an_older_release_is_refused(self):
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1\n")
-        for older in ("v0.5.0", "v0.4.9", "v0.3.0", "0.5.0"):
-            with self.subTest(older=older), self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, older)
-        for fine in ("v0.5.1", "v0.5.2", "v0.6.0", "v1.0.0", "v0.5.1-3-gabc1234", None):
-            drift.refuse_downgrade(self.root, fine)
-
     def template_repo(self):
         """A local template repository with v0.4.0, v0.5.0 and a later commit on main; returns the three commit ids."""
         repo = self.tmp / "tpl"
         repo.mkdir()
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-
-        def git(*a):
-            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                                   *a], capture_output=True, text=True, check=True, env=env).stdout.strip()
-        git("init", "-q", "-b", "main")
+        self.git("init", "-q", "-b", "main", at=repo)
         ids = []
         for n, tag in enumerate(("v0.4.0", "v0.5.0", None)):
             (repo / "f").write_text(f"{n}\n")
-            git("add", "-A")
-            git("commit", "-q", "-m", f"c{n}")
+            self.commit_all(at=repo)
             if tag:
-                git("tag", tag)
-            ids.append(git("rev-parse", "HEAD"))
+                self.git("tag", tag, at=repo)
+            ids.append(self.git("rev-parse", "HEAD", at=repo))
         return repo, ids
 
-    def test_a_describe_form_or_commit_target_is_compared_by_ancestry_in_the_template_repository(self):
+    def test_an_update_target_must_descend_from_the_pin_in_the_template_repository(self):
         repo, (old, mid, new) = self.template_repo()
-        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0-1-g{new[:7]}\n")
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
-            for older in (old, old[:12], mid, "v0.4.0", "v0.5.0"):
-                with self.subTest(older=older), self.assertRaises(seal.SealError):
-                    drift.refuse_downgrade(self.root, older)
-            for fine in (new, "main"):
-                drift.refuse_downgrade(self.root, fine)
-            for unknown in ("no-such-ref", "0" * 40):
-                with self.subTest(unknown=unknown), self.assertRaises(seal.SealError):
-                    drift.refuse_downgrade(self.root, unknown)
-        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: {mid}\n")  # a commit id as the pin
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
-            with self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, old)
-            drift.refuse_downgrade(self.root, new)
+        after = f"v0.5.0-1-g{new[:7]}"  # how copier names a pin between two releases
+        for pinned, older, fine in ((after, (old, old[:12], mid, "v0.4.0", "v0.5.0", "no-such-ref", "0" * 40), (new, "main")),
+                                    (mid, (old,), (new,)), ("v0.5.0", ("v0.4.0",), ("v0.5.0", after)), ("no-such-pin", ("main",), ())):
+            for ref in older + fine:
+                with self.subTest(pinned=pinned, ref=ref):
+                    self.assertEqual(drift.descends(str(repo), pinned, ref), ref in fine)
 
     def test_update_checks_the_source_before_copier_runs_it_with_trust(self):
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.git("init", "-q")
         answers = self.root / ".copier-answers.yml"
         for text in ("_src_path: /tmp/elsewhere\n_commit: v0.5.0\n", "_src_path: https://example.org/o/r\n_commit: v0.5.0\n",
                      "_commit: v0.5.0\n", "_src_path: gh:owner/name\n"):
@@ -1910,13 +2059,12 @@ class Drift(unittest.TestCase):
 
     def committed_answers(self, src, commit="v0.5.0"):
         (self.root / ".copier-answers.yml").write_text(f"_src_path: {src}\n_commit: {commit}\n")
-        for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
-                     "commit.gpgsign=false", "commit", "-qm", "x", "--no-verify"]):
-            subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, check=True)
+        self.git("init", "-q")
+        self.commit_all()
 
     def test_update_refuses_a_source_other_than_origin_mains_before_copier_runs(self):
         self.committed_answers("gh:owner/name")
-        subprocess.run(["git", "-C", str(self.root), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.committed_answers("gh:someone/else")
         ran, raised = self.run_update()
         self.assertEqual(ran, [])
@@ -1929,8 +2077,18 @@ class Drift(unittest.TestCase):
                 ran, raised = self.run_update(bad)
                 self.assertEqual(ran, [])
                 self.assertIn("not a plain commit", raised)
-        ran, raised = self.run_update("v0.5.2")
-        self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "v0.5.2"]], raised)
+        repo, (_, _, new) = self.template_repo()
+        self.committed_answers(repo, f"v0.5.0-1-g{new[:7]}")
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
+            ran, raised = self.run_update("main")
+            self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "main"]], raised)
+            ran, raised = self.run_update("v0.4.0")
+            self.assertEqual(ran, [])
+            self.assertIn("is not shown to be newer than the pinned", raised)
+            (self.root / "unsaved").write_text("x\n")
+            ran, raised = self.run_update("main")
+            self.assertEqual(ran, [])
+            self.assertIn("needs a clean working tree", raised)
 
     def test_dot_segments_are_not_a_github_source(self):
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": ""}):
@@ -1940,23 +2098,8 @@ class Drift(unittest.TestCase):
             for fine in ("gh:o/.github", "gh:o/a..b", "https://github.com/o/repo-foundation"):
                 drift.check_source(fine, "v0.5.0")
 
-    def test_a_describe_form_that_is_older_is_refused_without_the_repository(self):
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.1-4-gabc1234\n")
-        for older in ("v0.5.1-3-gdef5678", "v0.5.0", "v0.5.1"):
-            with self.subTest(older=older), self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, older)
-        drift.refuse_downgrade(self.root, "v0.5.1-4-gabc1234")
-        drift.refuse_downgrade(self.root, "v0.5.1-9-gdef5678")
-
     def test_origin_main_without_an_answers_file_is_skipped_in_ci_and_an_unreachable_template_is_refused_clearly(self):
-        def git(*a):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        git("init", "-q", "-b", "main")
-        (self.root / "README").write_text("x\n")
-        git("add", "-A")
-        git("commit", "-q", "-m", "x")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")  # an adoption pull request: main has no answers file yet
+        self.main_with({"README": "x\n"})  # an adoption pull request: main has no answers file yet
         for actions, shown in (("", "drift: origin/main has no"), ("true", "::warning::drift: origin/main has no")):
             with self.subTest(actions=actions), mock.patch.dict(os.environ, {"CI": "true", "GITHUB_ACTIONS": actions}):
                 err = io.StringIO()
@@ -1964,29 +2107,19 @@ class Drift(unittest.TestCase):
                     drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
                 self.assertTrue(err.getvalue().startswith(shown), err.getvalue())
                 self.assertIn("adopts gh:owner/repo-foundation at v0.5.0", err.getvalue())
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0-1-gabc1234\n")
         for failure in (subprocess.TimeoutExpired("git", 1), FileNotFoundError("git")):
             with self.subTest(failure=failure), mock.patch.object(drift.subprocess, "run", side_effect=failure):
-                with self.assertRaises(seal.SealError):
-                    drift.refuse_downgrade(self.root, "main")
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": "/nonexistent/tpl"}):
-            (self.root / ".copier-answers.yml").write_text("_src_path: /nonexistent/tpl\n_commit: v0.5.0\n")
-            with self.assertRaises(seal.SealError) as caught:
-                drift.refuse_downgrade(self.root, "main")
-            self.assertIn("is not shown to be newer than the pinned", str(caught.exception))
+                self.assertFalse(drift.descends("gh:owner/repo-foundation", "v0.5.0", "main"))
+        self.assertFalse(drift.descends("/nonexistent/tpl", "v0.5.0", "main"))
 
     def main_with(self, files):
         """A repository whose refs/remotes/origin/main holds `files` (path -> text); HEAD is that commit."""
-        def git(*a):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        git("init", "-q", "-b", "main")
+        self.git("init", "-q", "-b", "main")
         for rel, text in files.items():
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text(text)
-        git("add", "-A")
-        git("commit", "-q", "-m", "x")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
     def test_main_with_the_engine_but_no_answers_file_is_refused(self):
         for engine in ("tools/foundation/seal.py", "foundation.manifest"):
@@ -2021,9 +2154,8 @@ class Drift(unittest.TestCase):
     def test_a_non_utf8_answers_file_on_main_is_refused_not_a_traceback(self):
         self.main_with({".copier-answers.yml": "x\n"})
         (self.root / ".copier-answers.yml").write_bytes(b"_src_path: \xff\n")
-        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        "commit", "-qam", "y"], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        subprocess.run(["git", "-C", str(self.root), "update-ref", "refs/remotes/origin/main", "HEAD"], capture_output=True, check=True)
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError):
             drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
 
@@ -2032,11 +2164,14 @@ class Drift(unittest.TestCase):
                      "_src_path: a\n\"_src_path\": b\n", "_src_path: a\n{_src_path: b}\n", "---\n_src_path: a\n",
                      " {\n_src_path: gh:o/r\n ,\n_commit: v1\n , _src_path: gh:evil/tpl\n }\n", "_src_path: \"'gh:o/r'\"\n",
                      "_src_path: gh:o/r\n  more\n", "_src_path: &a gh:o/r\n", "_src_path: gh:o/r # x\n", "foo:\n  bar: [a,\n_commit: v9]\n", "_commit:\n- v0\n", "k: \"abc\\\"\n_src_path: gh:evil/r\nz: y\"\n", "k: 'abc''\n_src_path: gh:evil/r\nz: y'\n",
-                     "foo:\n  \"abc\n_src_path: gh:evil/r\nz: y\"\n", "_src_path: \"gh:o/r\n"):
+                     "foo:\n  \"abc\n_src_path: gh:evil/r\nz: y\"\n", "_src_path: \"gh:o/r\n", "list:\n  - a\n", "list:\n- b\n",
+                     "_src_path: gh:o/r\n \u00a0\n", "k: it's\n", "k: - x\n",
+                     "_src_path:  >\n", "k:  &x y\n", "k:  !!int 3\n", "k:   [a,\nb: c]\n"):  # more than one space hides nothing
             with self.subTest(text=text), self.assertRaises(seal.SealError):
                 drift.parse_answers(text)
-        self.assertEqual(drift.parse_answers("# c\n_src_path: 'gh:o/r'\n_commit: v1\nlist:\n  - a\n- b\n"),
-                         {"_src_path": "gh:o/r", "_commit": "v1", "list": ""})
+        self.assertEqual(drift.parse_answers("# c\n\n_src_path: 'gh:o/r'\n_commit: v1 \nowners: alpha, beta\nempty: ''\nnone:\nyes: true\nwide:   x \nblank:  \n"),
+                         {"_src_path": "gh:o/r", "_commit": "v1", "owners": "alpha, beta", "empty": "", "none": "", "yes": "true",
+                          "wide": "x", "blank": ""})
 
     def test_such_a_file_on_the_working_tree_and_on_main_is_refused(self):
         self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n_src_path : gh:evil/tpl\n"})
@@ -2096,16 +2231,14 @@ class Drift(unittest.TestCase):
     def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(self):
         self.main_with({"README": "x\n"})  # origin/main has no answers file and no engine
         (self.root / ".copier-answers.yml").write_text("_src_path: gh:evil/tpl\n")
-        subprocess.run(["git", "-C", str(self.root), "add", "-A"], capture_output=True, check=True, env=GIT_ENV)
-        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        "commit", "-q", "-m", "y"], capture_output=True, check=True, env=GIT_ENV)
-        subprocess.run(["git", "-C", str(self.root), "tag", "origin/main", "HEAD"], capture_output=True, check=True, env=GIT_ENV)
+        self.commit_all()
+        self.git("tag", "origin/main", "HEAD")
         with mock.patch.dict(os.environ, {"CI": "true"}), contextlib.redirect_stderr(io.StringIO()) as err:
             drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")  # judged on the real ref: an adoption
         self.assertIn("adoption", err.getvalue())
 
     def test_a_missing_origin_main_fails_in_ci_and_passes_elsewhere(self):
-        subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)
+        self.git("init", "-q")
         for ci, fails in (("true", True), ("", False)):
             with self.subTest(ci=ci), mock.patch.dict(os.environ, {"CI": ci}):
                 if fails:
@@ -2115,14 +2248,7 @@ class Drift(unittest.TestCase):
                     drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
 
     def test_a_source_changed_against_the_merged_branch_is_refused(self):
-        def git(*a):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        git("init", "-q", "-b", "main")
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n")
-        git("add", "-A")
-        git("commit", "-q", "-m", "x")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n"})
         drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
         with self.assertRaises(seal.SealError):
             drift.check_source_unchanged(self.root, "gh:attacker/repo-foundation")

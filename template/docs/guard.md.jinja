@@ -45,8 +45,8 @@ for a person. Neither replaces file permissions.
   `wget --no-verbose`). A `git commit` is also read with shell quoting, so `git -C 'my dir' commit -n` and `-sn` are caught, and any
   `alias.` setting on a git command line (`git -c alias.c=...`, `git config alias.x ...`) is refused. A commit message, title or body
   that only talks about `copier update` or `alias.` is fine; a direct `copier update`, `copy` or `recopy` is refused:
-  the update goes through `make foundation-update` (a person's), which refuses a downgrade (a release or describe
-  form older than the pin, or a commit or branch that is not a descendant of the pin in the template repository). Writes to everything
+  the update goes through `make foundation-update` (a person's), which refuses a downgrade (a target that does not
+  descend from the pinned commit in the template repository). Writes to everything
   under `tools/foundation/` (`seal.py`, the scans, the drift check; also by `git checkout`, `git restore`, `git rm`, `rm -r tools/foundation`
   or `rm -r tools`; the project's own `tools/report.py` is not the engine, and a branch `fix/tools` is fine) and a restore of the whole tree
   from another revision (`git checkout <rev> -- .`, `git restore --source=<rev> .`, `:/`, or a pattern such as `t*/foundation`),

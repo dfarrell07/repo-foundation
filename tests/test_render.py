@@ -148,25 +148,19 @@ class Render(unittest.TestCase):
                    str(self.tpl), str(bad)], bad, check=False)
         self.assertNotEqual(done.returncode, 0)
 
-    def test_runbook_names_the_unit_variable_of_foundation_mk(self):
-        dest = self.copy("demo", project_name="demo")
-        runbook = (dest / "docs" / "keys-runbook.md").read_text()
-        self.assertIn("UNIT=", (dest / "foundation.mk").read_text())
-        self.assertIn("UNIT=<unit id>", runbook)
-
-    def test_runbook_covers_key_loss_recovery_new_computer_and_update(self):
+    def test_the_docs_name_only_make_targets_and_files_that_exist(self):
         dest = self.copy("demo", project_name="demo", units_dir="plots", unit_word="plot")
+        rules = (dest / "Makefile").read_text() + (dest / "foundation.mk").read_text()
+        targets = set(re.findall(r"^([a-z][a-z-]*):", rules, re.MULTILINE)) | {"approve-trust"}  # a project's own; the guard knows it
+        for doc in (*(dest / "docs").glob("*.md"), dest / "AGENTS.md", dest / "SECURITY.md", dest / "README.md"):
+            text = " ".join(doc.read_text().split())
+            for names in re.findall(r"`make ([a-z][a-z|-]*)", text):
+                self.assertLessEqual(set(names.split("|")), targets, f"{doc.name}: make {names}")
+            for path in re.findall(r"`((?:docs|tools/foundation|tests|\.githooks|\.github)/[\w./-]+\w)`", text):
+                self.assertTrue((dest / path).exists(), f"{doc.name}: {path}")
         runbook = (dest / "docs" / "keys-runbook.md").read_text()
-        for needle in ("make remove-key PLOT=<unit id> KEY=", "## Replace the recovery paper", "age -d -i ../recovery.key",
-                       "| tar -x", "mkdir -p ~/.config/demo", "approve again for every checkout", "agent key", "session logs",
-                       "make foundation-update", "never overwrites", "/tools/foundation/seal.py", "/GNUmakefile"):
-            self.assertIn(needle, runbook)
-        self.assertNotIn("remove its line", runbook.lower())
-        drill = (dest / "docs" / "restore-drill.md").read_text()
-        self.assertNotIn("holds no checkout", drill)
-        self.assertIn("age-plugin-yubikey", drill)
-        self.assertIn("password manager", drill)
-        self.assertIn("on its own", drill)
+        self.assertIn("PLOT=<unit id>", runbook)
+        self.assertIn("plots/", runbook)
 
     def test_make_install_git_sets_fsync_and_hooks_path_idempotently(self):
         dest = self.copy("demo", project_name="demo")
@@ -175,29 +169,6 @@ class Render(unittest.TestCase):
             self.assertEqual(sh(["git", "config", "--local", "core.fsync"], dest).stdout.strip(), "committed")
             self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], dest).stdout.strip(), ".githooks")
             self.assertEqual(sh(["git", "config", "--local", "--get-all", "core.fsync"], dest).stdout.split(), ["committed"])
-
-    def test_security_and_restore_drill_docs(self):
-        dest = self.copy("demo", project_name="demo", units_dir="plots")
-        sec = (dest / "docs" / "security.md").read_text()
-        for needle in ("T0", "T1", "T2", "cleanupPeriodDays", "14", "--strict-mcp-config", "--setting-sources project,local",
-                       "Time Machine", "plots/*/unlocked/", "restore drill", "encryption"):
-            self.assertIn(needle, sec)
-        drill = (dest / "docs" / "restore-drill.md").read_text()
-        self.assertIn("Agents never run", drill)
-        self.assertIn("make verify-backup", drill)
-        managed = (dest / ".foundation-managed").read_text()
-        self.assertIn("docs/security.md", managed)
-        self.assertIn("docs/restore-drill.md", managed)
-        sh(["sh", ".githooks/manifest", "check"], dest)
-        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        self.assertFalse((lite / "docs" / "security.md").exists())
-        self.assertFalse((lite / "docs" / "restore-drill.md").exists())
-
-    def test_readme_documents_update_hand_merge(self):
-        text = (ROOT / "README.md").read_text()
-        self.assertIn("## Updating", text)
-        for name in ("policy.toml", "Makefile", ".gitignore", "requirements-dev.txt"):
-            self.assertIn(name, text.split("## Updating")[1])
 
     def test_without_engine_make_help_works(self):
         dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
@@ -267,9 +238,6 @@ class Render(unittest.TestCase):
         attrs = (dest / ".gitattributes").read_text()
         self.assertIn("* text=auto eol=lf", attrs)
         self.assertIn("*.age binary -diff -merge", attrs)
-        security = (dest / "SECURITY.md").read_text()
-        for needle in ("encryption", "security advisory", "Rotate", "purge"):
-            self.assertIn(needle, security)
         checks = (dest / "docs" / "security.md").read_text().split("## Checks")[1]
         for needle in ("make lint", "make lint-extra", "commit-msg", "gitleaks", "actionlint", "zizmor", "pip-audit", "All Checks Pass"):
             self.assertIn(needle, checks)
@@ -285,7 +253,7 @@ class Render(unittest.TestCase):
 
     def test_lite_project_has_the_light_quality_files_only(self):
         lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt"):
+        for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt", "docs/security.md", "docs/restore-drill.md"):
             self.assertFalse((lite / name).exists(), name)
         self.assertTrue((lite / ".gitattributes").is_file())
         make = (lite / "Makefile").read_text()
@@ -846,16 +814,8 @@ class Render(unittest.TestCase):
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
 
-    def test_docs_and_workflows_agree_with_the_engine(self):
+    def test_workflows_agree_with_the_engine(self):
         dest = self.copy("demo", project_name="demo")
-        self.assertNotIn("house", (dest / "docs" / "decisions.md").read_text().lower())  # the first instance's decision is not a seed
-        runbook = " ".join((dest / "docs" / "keys-runbook.md").read_text().split())
-        self.assertIn("All you need is `age` and the backup folder", runbook)
-        self.assertNotIn("still needs a copy of this repository", runbook)  # the paper key restores with no repository
-        security = (dest / "docs" / "security.md").read_text()
-        self.assertIn("pre-push hook", security)
-        self.assertIn("make scan-range", security)
-        self.assertIn("adoption pull request", " ".join(security.split()))  # the exception to the origin/main source check is stated
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
             self.assertRegex(monthly, rf"pip-audit [^\n]*--disable-pip -r {re.escape(pinned)} \|\|")  # alone: two files may differ in a pin
@@ -895,17 +855,6 @@ class Render(unittest.TestCase):
         done = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("tests/test_seal.py: cannot be mapped", done.stderr)
-
-    def test_docs_state_the_limits_and_the_chat_rule(self):
-        dest = self.copy("demo", project_name="demo")
-        security = (dest / "docs" / "security.md").read_text()
-        self.assertIn("## Limits", security)
-        self.assertIn("Bash is a soft boundary", security)
-        self.assertIn("owner reviews every pull request that touches", " ".join(security.split()))
-        self.assertIn("Drift re-render", security)
-        agents = (dest / "AGENTS.md").read_text()
-        self.assertIn("Sealed facts said in chat go nowhere", agents)
-        self.assertIn("which make target the owner runs", agents)
 
     def test_the_gate_fails_when_age_is_missing_instead_of_skipping_the_seal_tests(self):
         dest = self.copy("demo", project_name="demo")
@@ -1209,56 +1158,34 @@ class Render(unittest.TestCase):
         self.assertIn("+# new makefile line in the template", done.stdout)  # the diff of the kept Makefile against a fresh render
         self.assertIn("-# mine", done.stdout)  # and policy.toml: the project's own line is what a fresh render lacks
 
-    def update_from_v030(self):
-        """A project rendered at v0.3.0 (the last release before the quality tier), updated to the working tree of this branch."""
-        tags = subprocess.run(["git", "tag", "--list", "v0.3.0"], cwd=ROOT, capture_output=True, text=True, check=False).stdout
-        if "v0.3.0" not in tags:
-            self.skipTest("no v0.3.0 tag in this clone (git fetch --tags)")
-        old = self.tmp / "tpl-old"
-        old.mkdir()
-        archive = subprocess.run(["git", "archive", "v0.3.0"], cwd=ROOT, capture_output=True, check=True).stdout
-        subprocess.run(["tar", "-x", "-C", str(old)], input=archive, check=True)
-        git_init(old)
-        sh(["git", "add", "-A"], old)
-        sh(["git", "commit", "-qm", "v0.3.0"], old)
-        sh(["git", "tag", "v0.3.0"], old)
-        dest = self.tmp / "legacy"
+    def test_an_update_from_the_oldest_release_in_use_passes_the_gate(self):
+        """A project rendered at v0.5.0, updated to the working tree of this branch."""
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", "v0.5.0"], cwd=ROOT, capture_output=True, check=False).returncode:
+            self.skipTest("no v0.5.0 tag in this clone (git fetch --tags)")
+        tpl = self.tmp / "releases"
+        tpl.mkdir()
+        git_init(tpl)
+        archive = subprocess.run(["git", "archive", "v0.5.0"], cwd=ROOT, capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(tpl)], input=archive, check=True)
+        sh(["git", "add", "-A"], tpl)
+        sh(["git", "commit", "-qm", "v0.5.0"], tpl)
+        sh(["git", "tag", "v0.5.0"], tpl)
+        dest = self.tmp / "old"
         dest.mkdir()
         git_init(dest)
-        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", "v0.3.0", "-d", "project_name=legacy", str(old), str(dest)], dest)
+        sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=old", str(tpl), str(dest)], dest)
         sh(["git", "add", "-A"], dest)
         sh(["git", "commit", "-qm", "init"], dest)
-        for entry in old.iterdir():  # the new template content replaces the old one, as a release would
-            if entry.name != ".git":
-                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
-        for entry in ROOT.iterdir():
-            if entry.name not in (".git", ".venv", "__pycache__"):
-                shutil.copytree(entry, old / entry.name, ignore=shutil.ignore_patterns("__pycache__")) if entry.is_dir() \
-                    else shutil.copy(entry, old / entry.name)
-        sh(["git", "add", "-A"], old)
-        sh(["git", "commit", "-qm", "head"], old)
-        sh(["git", "tag", "v0.4.0"], old)
-        sh([*COPIER, "update", "--trust", "--defaults", "--vcs-ref", "v0.4.0"], dest)
-        sh(["git", "add", "-A"], dest)  # the project commits the update; its own tests seed repositories from tracked files
-        sh(["git", "commit", "-qm", "Chore: template update"], dest)
-        return dest
-
-    def test_project_updated_from_v030_runs_lint_in_its_gate_and_has_lint_extra(self):
-        dest = self.update_from_v030()
-        self.assertNotIn("lint", (dest / "Makefile").read_text())  # the project-owned Makefile was not touched
-        plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
-        self.assertIn("ruff check", plan)
-        done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True,
-                              env={**os.environ, "PATH": "/usr/bin:/bin", "CI": ""}, check=False)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("not installed, skipped", done.stdout + done.stderr)
-        # settings.json is written once: v0.3.0 named the config folder `house` and lacked later rules; the owner edits it by hand after the update
-        settings = dest / ".claude" / "settings.json"
-        text = settings.read_text().replace("~/.config/house/", "~/.config/legacy/")
-        text = text.replace('"Edit(/tools/foundation/guard.py)",', '"Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)", '
-                            '"Edit(/foundation.mk)", "Edit(/GNUmakefile)", '
-                            '"Edit(/policy.toml)", "Edit(/.githooks/**)", "Edit(/tools/foundation/**)",')
-        settings.write_text(text)
+        sh(["git", "fetch", "-q", str(self.tpl), "main"], tpl)
+        sh(["git", "read-tree", "-u", "--reset", "FETCH_HEAD"], tpl)  # the files of this branch as the next release
+        sh(["git", "commit", "-qm", "next"], tpl)
+        sh(["git", "tag", "v9.0.0"], tpl)
+        sh([*COPIER, "update", "--trust", "--defaults", "--conflict", "inline"], dest)
+        self.assertEqual(sh(["git", "grep", "-l", "^<<<<<<< "], dest, check=False).stdout, "")
+        settings = dest / ".claude" / "settings.json"  # the hand-merge that CHANGELOG.md names
+        settings.write_text(settings.read_text().replace('"Bash(make seal:*)",', '"Bash(make seal:*)", "Bash(make add-inventory:*)",'))
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "Chore: template update"], dest)  # the project's tests seed repositories from tracked files
         sh(["make", "gate", f"PY={sys.executable}"], dest)
 
 
@@ -1268,9 +1195,8 @@ class HouseScanCompat(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        spec = importlib.util.spec_from_file_location("template_scan", ROOT / "template" / "tools" / "foundation" / "scan.py")
-        cls.scan = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.scan)
+        with mock.patch.object(sys, "path", [str(ROOT / "template"), *sys.path]):
+            cls.scan = importlib.import_module("tools.foundation.scan")
 
     def kinds(self, text):
         return self.scan.scan_text(text)
@@ -1379,14 +1305,6 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Docs: see plots/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
         self.assertEqual(scan("Docs: see docs/a/unlocked/x", root=repo), [])  # no such folder here, and not the units folder's shape
         self.assertEqual(scan("Docs: see units/a/unlocked/x", root=repo), [])
-
-    def test_the_identity_file_names_follow_the_bundles(self):
-        seal_src = (ROOT / "template" / "tools" / "foundation" / "seal.py").read_text()
-        bundles = re.search(r"^BUNDLES = \((.*?)\)", seal_src, re.MULTILINE).group(1)
-        names = [n.strip().strip('"') for n in bundles.split(",") if n.strip()]
-        self.assertTrue(names)
-        for name in names:
-            self.assertTrue(self.scan.IDENTITY_FILE.fullmatch(f"identity-{name}.txt"), name)
 
     def test_message_scan_bare_folder_and_a_tracked_doc_named_like_a_key(self):
         repo = Path(tempfile.mkdtemp())

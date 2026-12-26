@@ -14,50 +14,28 @@ from pathlib import Path
 from .seal import SealError
 
 
-QUOTED = re.compile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^']|'')*'")  # one complete YAML double- or single-quoted scalar
-STRICT_KEYS = ("_src_path", "_commit")  # the keys the check relies on: their values must read the same everywhere
+# One line of the answers file: a plain key, then nothing, a plain value or one quoted without quotes or backslashes inside. ` ++` takes
+# every space, so a second one cannot hide the first character of the value (`key:  [a`).
+ANSWER = re.compile(r"""([A-Za-z_]\w*):(?: ++('[^'"\\]*'|"[^'"\\]*"|(?![-#,%@`?{}\[\]&*!|>])(?:(?! #|: )[^'"])+?))? *""")
 
 
 def parse_answers(text, where="the answers file"):
-    """The top-level `key: value` lines of a .copier-answers.yml, read strictly so that this reading and copier's YAML reading cannot
-    differ (the engine has no YAML library, so the file is restricted to the plain shape copier writes): every top-level line is a plain
-    `key: value`; a repeated key, a quoted or explicit key, a space before the colon, a flow mapping or sequence, an anchor, tag, alias or
-    block scalar, a nested quote, a document marker and a continuation line that does not follow an empty `key:` are refused. Comments and
-    blank lines are skipped; indented and `- ` lines are the body of the empty `key:` before them."""
-    found, open_body = {}, False
+    """The `key: value` lines of a .copier-answers.yml, read strictly so that this reading and copier's YAML reading cannot differ (the
+    engine has no YAML library): anything but the plain shape copier writes for this template's answers, or a repeated key, is refused."""
+    found = {}
     for line in text.splitlines():
-        if not line.strip() or line.startswith("#"):
+        if not line.strip(" ") or line.startswith("#"):
             continue
-        if line.startswith((" ", "- ")):
-            if not open_body:
-                raise SealError(f"drift: {where} has a line that does not belong to any key ({line[:40]!r}); refusing")
-            if any(c in line for c in "'\"[]{}&*!|>?"):  # a quote or flow bracket here could swallow the keys after it
-                raise SealError(f"drift: {where} has a quote or special character in a list or mapping body ({line[:40]!r}); refusing")
-            continue
-        match = re.fullmatch(r"([A-Za-z_]\w*):(?:[ ]+(.*?))?[ ]*", line)
+        match = ANSWER.fullmatch(line)
         if not match:
             raise SealError(f"drift: {where} has a line that is not a plain key: value ({line[:40]!r}); refusing")
-        key, value = match.group(1), match.group(2) or ""
-        if key in found:
-            raise SealError(f"drift: {where} repeats the key {key}; refusing")
-        if value[:1] in ("'", '"'):
-            if not QUOTED.fullmatch(value):
-                raise SealError(f"drift: {where} has a quoted value for {key} that does not end on its line; refusing")
-            if key in STRICT_KEYS and ("'" in value[1:-1] or '"' in value[1:-1] or "\\" in value):
-                raise SealError(f"drift: {where} has a quoted value for {key} that is not plain; refusing")
-            value = value[1:-1]
-        elif value[:1] in tuple("{[&*!|>%@`?") or (key in STRICT_KEYS and (value[:1] in ("-", "#") or " #" in value or ": " in value
-                                                                          or "'" in value or '"' in value)):
-            raise SealError(f"drift: {where} has a value for {key} that is not plain; refusing")
-        if key in STRICT_KEYS and not value:
-            raise SealError(f"drift: {where} has an empty {key}; refusing")
-        found[key] = value
-        open_body = not value
+        if match[1] in found:
+            raise SealError(f"drift: {where} repeats the key {match[1]}; refusing")
+        found[match[1]] = (match[2] or "").strip("'\"")
     return found
 
 
 def read_answers(root):
-    """`_src_path` and `_commit` (and the other simple `key: value` lines) of .copier-answers.yml."""
     path = Path(root) / ".copier-answers.yml"
     try:
         text = path.read_text(encoding="utf-8")
@@ -191,15 +169,11 @@ def check_source_unchanged(root, src, commit=None):
         raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
 
 
-def rerender(root, python=None):
+def rerender(root):
     """Problems after rendering the template again at the commit named in .copier-answers.yml; raises SealError when the render fails."""
-    answers = read_answers(root)
-    src, commit = answers.get("_src_path"), answers.get("_commit")
-    if not src or not commit:
-        raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
     with tempfile.TemporaryDirectory() as tmp:
         # tasks are skipped: the render runs no code of the template; --trust is only what copier asks for a template that has tasks
-        return compare(root, fresh_render(root, tmp, python))
+        return compare(root, fresh_render(root, tmp))
 
 
 # Files copier writes once and never touches again (copier.yml `_skip_if_exists`); an update shows how each differs from a fresh render.
@@ -208,7 +182,7 @@ PROJECT_OWNED = ("policy.toml", "Makefile", ".claude/settings.json", ".gitignore
                  "requirements-audit.in", "requirements-audit.txt")
 
 
-def fresh_render(root, tmp, python=None):
+def fresh_render(root, tmp):
     """Render the template at the commit now named in .copier-answers.yml, with tasks skipped, into `tmp`; returns that folder."""
     answers = read_answers(root)
     src, commit = answers.get("_src_path"), answers.get("_commit")
@@ -217,7 +191,7 @@ def fresh_render(root, tmp, python=None):
     check_source(src, commit)
     check_source_unchanged(root, src, commit)
     fresh = Path(tmp) / "fresh"
-    cmd = [python or sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
+    cmd = [sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=600)
@@ -241,71 +215,40 @@ def kept_file_diffs(root, fresh):
     return out
 
 
-def version(ref):
-    """(major, minor, patch, commits since the tag) of `v1.2.3` or `git describe` output `v1.2.3-4-gabc1234`; None for anything else."""
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?", ref or "")
-    return tuple(int(n or 0) for n in match.groups()) if match else None
-
-
-def commit_of(repo, ref):
-    cmd = ["git", "--git-dir", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    return done.stdout.strip() if done.returncode == 0 else None
-
-
-def is_older(root, old_ref, new_ref, src):
-    """Whether `new_ref` is not a descendant of `old_ref` in the template repository (a clone of `src`); True also when that cannot be
-    shown (no network, an unknown ref): an update that cannot be compared with the pin is refused."""
+def descends(src, old, new):
+    """Whether `new` is `old` or a descendant of it in the template repository (a clone of `src`). False also when that cannot be shown
+    (no network, an unknown ref)."""
     url = f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", "--", url, tmp], capture_output=True,
-                                   text=True, check=False, timeout=300)
-        except (OSError, subprocess.SubprocessError):  # no git, no network, a timeout: refused with the message of the caller
-            return True
-        old, new = (commit_of(tmp, r) for r in (old_ref, new_ref)) if clone.returncode == 0 else (None, None)
-        if not old or not new:
-            return True
-        cmd = ["git", "--git-dir", tmp, "merge-base", "--is-ancestor", old, new]
-        return subprocess.run(cmd, capture_output=True, check=False).returncode != 0
+            for cmd in (["clone", "--quiet", "--bare", "--filter=blob:none", "--", url, tmp],
+                        ["--git-dir", tmp, "merge-base", "--is-ancestor", old, new]):
+                subprocess.run(["git", *cmd], capture_output=True, check=True, timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
 
 
-def refuse_downgrade(root, ref):
-    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes). Two
-    releases (or describe forms) are compared by number; any other ref (a commit id, a branch) by ancestry in the template repository."""
-    answers = read_answers(root)
-    pinned = answers.get("_commit")
-    if not ref or not pinned:
-        return
-    old, new = version(pinned), version(ref)
-    if old and new:
-        if new < old:
-            raise SealError(f"foundation-update: {ref} is older than the pinned release; refusing a downgrade of the guard and the engine")
-        return
-    src = answers.get("_src_path") or ""
-    check_source(src, ref)
-    if is_older(root, pinned, ref, src):
-        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} (a commit or branch is compared in "
-                        "the template repository, which must be reachable); refusing a possible downgrade of the guard and the engine")
-
-
-def update(root, ref=None, python=None):
+def update(root, ref=None):
     """`copier update` on a clean tree (conflicts marked inline), then the diff of the files copier keeps against a fresh render of the
     new release. Returns the diff lines. The update changes the working tree only: review it and commit it yourself."""
     answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
-    check_source(answers.get("_src_path") or "", answers.get("_commit"))
+    src, pinned = answers.get("_src_path"), answers.get("_commit")
+    check_source(src, pinned)
     if ref:
-        check_source(answers["_src_path"], ref)
-    check_source_unchanged(root, answers["_src_path"], ref or answers["_commit"])
-    refuse_downgrade(root, ref)
+        check_source(src, ref)
+    check_source_unchanged(root, src, ref or pinned)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")
-    cmd = [python or sys.executable, "-m", "copier", "update", "--trust", "--defaults", "--conflict", "inline"]
+    if ref and not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
+        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
+                        "must be reachable); refusing a possible downgrade of the guard and the engine")
+    cmd = [sys.executable, "-m", "copier", "update", "--trust", "--defaults", "--conflict", "inline"]
     if ref:
         cmd += ["--vcs-ref", ref]
     done = subprocess.run(cmd, cwd=root, check=False)
     if done.returncode:
         raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
     with tempfile.TemporaryDirectory() as tmp:
-        return kept_file_diffs(root, fresh_render(root, tmp, python))
+        return kept_file_diffs(root, fresh_render(root, tmp))
