@@ -522,11 +522,12 @@ def atomic_write(path, data, mode=0o600):
 
 
 def _replace_all(files):
-    """Replace several files ([(path, bytes)]). All are staged before the first rename, so a failure there leaves every one as it was."""
+    """Replace several tracked files ([(path, bytes)]). All are staged before the first rename, so a failure there changes none."""
     staged = []
     try:
         for path, data in files:
             staged.append((_stage(path, data), path))
+            os.chmod(staged[-1][0], 0o644)
         while staged:
             os.replace(*staged[0])
             staged.pop(0)
@@ -890,41 +891,6 @@ def add_recipient(unit, names, owner, kind, key):
     _replace_all(files)
 
 
-def remove_recipients(unit, names, owner=None, key=None):
-    """Drop the recipients of `owner` (every kind, the recovery key excepted) or the one `key` from each named bundle's
-    recipients file, with their comment lines. Returns [(bundle, owner, kind, key)] removed. Files are replaced atomically; the
-    bundle must then be approved, unlocked, re-sealed and locked, so the ciphertext stops being readable with the old keys."""
-    if (owner is None) == (key is None):
-        raise SealError("name an owner or a key to remove, not both")
-    removed, files = [], []
-    for name in names:
-        _, rec, _, _ = paths(unit, name)
-        if not rec.exists():
-            continue
-        kept, notes = [], []  # notes: the comment lines above the next key; the last one is its label
-        for line in rec.read_text().splitlines():
-            text = line.strip()
-            if text.startswith("#") or not text:  # a blank line between a label and its key does not hide the label
-                notes.append(line)
-                continue
-            labels = [i for i, n in enumerate(notes) if n.strip().startswith("#")]
-            label = notes[labels[-1]].strip()[1:].split() if labels else []
-            if len(label) == 2:
-                who, kind = label[0].lower(), label[1]
-                if (key is None and who == owner and kind != "recovery") or (key is not None and text == key):
-                    removed.append((name, who, kind, text))
-                    kept += notes[:labels[-1]]  # the key's own label (and the blank lines after it) go with it; a free comment stays
-                    notes = []
-                    continue
-            kept += notes
-            notes = []
-            kept.append(line)
-        kept += notes
-        files.append((rec, ("\n".join(kept) + "\n").encode()))
-    _replace_all(files)
-    return removed
-
-
 def remove_key(unit, key, owners):
     """Take one key out of every bundle that lists it, so losing one key never locks its owner out. Returns [(bundle, owner, kind,
     key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
@@ -1015,32 +981,36 @@ def verify_paper(armored, secret):
 
 
 def remove_owner(root, owner):
-    """An owner leaves: drop their keys (the recovery key excepted) from every bundle of every unit, then from policy.toml
-    [keys] owners. policy.toml is checked first, so an `owners` line that cannot be edited stops this before any file changes.
-    Returns [(unit, bundle, who, kind, key)]."""
-    rewrite_owners(root, owner, write=False)
-    out = []
+    """An owner leaves: drop their keys, with their labels, from every bundle of every unit (a recovery key stays), and their name from
+    policy.toml [keys] owners. Everything is read and checked before the first file is written. Returns [(unit, bundle, who, kind,
+    key)]. Each bundle must then be approved, unlocked, re-sealed and locked: until then the old keys still open its ciphertext."""
+    policy, files, removed = policy_without_owner(root, owner), [], []
     for unit in sorted(p for p in (Path(root) / units_dir(root)).glob("*/") if p.is_dir()):
-        out += [(unit.name, *r) for r in remove_recipients(unit, BUNDLES, owner=owner)]
-    rewrite_owners(root, owner)
-    return out
+        for name in BUNDLES:
+            rec = paths(unit, name)[1]
+            if not rec.exists():
+                continue
+            text = rec.read_text()
+            lines = text.splitlines()
+            for who, kind, key in parse_recipients(text):
+                if who == owner and kind != "recovery":
+                    lines = _drop_key(lines, key)
+                    removed.append((unit.name, name, who, kind, key))
+            files.append((rec, ("\n".join(lines) + "\n").encode()))
+    _replace_all([*files, (Path(root) / "policy.toml", policy)])  # last: while the owner is listed there, the command can be run again
+    return removed
 
 
-def rewrite_owners(root, drop, write=True):
-    """Take `drop` out of policy.toml [keys] owners (the one `owners = [...]` line under [keys]). write=False only checks that
-    the line can be edited."""
-    path = Path(root) / "policy.toml"
-    text = path.read_text()
+def policy_without_owner(root, owner):
+    """The bytes of policy.toml with `owner` taken out of the one `owners = [...]` line under [keys]; refuses any other shape."""
+    text = (Path(root) / "policy.toml").read_text()
     section = re.search(r"^\[keys\]\s*$", text, re.M)
     line = re.compile(r"^owners\s*=\s*\[([^\]\n]*)\][ \t]*$", re.M)
     found = line.search(text, section.end()) if section else None
     if not found:
         raise SealError("policy.toml has no single-line `owners = [...]` under [keys]; edit it by hand")
-    names = [n for n in re.findall(r'"([a-z]+)"', found.group(1)) if n != drop]
-    new = "owners = [" + ", ".join(f'"{n}"' for n in names) + "]"
-    if not write:
-        return
-    atomic_write(path, (text[:found.start()] + new + text[found.end():]).encode(), 0o644)
+    names = ", ".join(f'"{n}"' for n in re.findall(r'"([a-z]+)"', found.group(1)) if n != owner)
+    return f"{text[:found.start()]}owners = [{names}]{text[found.end():]}".encode()
 
 
 def prove_key(recipient, identity_args):
