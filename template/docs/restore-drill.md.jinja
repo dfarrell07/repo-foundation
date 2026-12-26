@@ -6,7 +6,8 @@ keys or backup place, and note the date and the result in `docs/decisions.md`.
 1. Take the newest backup (`make backup DEST=...` output) from its place away from the computers. Copy it to an empty folder on a
    computer that is offline.
 2. Install `age` and `age-plugin-yubikey` there. Check the files against their checksums with a checkout of this repository
-   (a copy made before going offline, or a USB stick you format afterwards): `make verify-backup DEST=<that folder>`. It must pass and
+   (a copy made before going offline, or a USB stick you format afterwards): `make verify-backup PY=python3 DEST=<that folder>` (Python 3.12 or
+   later; `PY=` because `make install` needs the network). It must pass and
    lists every bundle the checkout holds; a failure means the backup is not usable, so fix the backup before going on.
 3. Paper alone, without the checkout: decrypt the paper block with its passphrase (`age -d paper-block.txt > recovery.key`), and
    check that this works on its own. Then `age -d -i recovery.key <folder>/{{ units_dir }}/<unit id>/sealed/human.age | tar -x` in an empty

@@ -11,7 +11,8 @@ below is only an example id.
 2. Stop every agent session on the computer (`unlock` of the human and inventory bundles refuses while `claude`, `codex` or `agy` runs).
 3. Each owner enrolls their primary and then their spare, plugged in alone: `make add-yubikey {{ unit_word | upper }}=first OWNER=alpha
    KIND=primary` (PIN policy once, touch always). Compare the printed key's last 8 characters when asked.
-4. Recovery key, on a computer that is offline: `make recovery-key {{ unit_word | upper }}=first`. Choose a passphrase, print the block, store the paper in two off-site
+4. Recovery key, on a computer that is offline: `make recovery-key PY=python3 {{ unit_word | upper }}=first` in a copy of this checkout (Python 3.12 or
+   later and `age`; `PY=` because `make install` needs the network), then copy the changed `sealed/*.recipients` files back. Choose a passphrase, print the block, store the paper in two off-site
    places and the passphrase apart from it. Never store the recovery key in a password manager tier.
 5. Agent key: `make agent-key {{ unit_word | upper }}=first OUT=$HOME/agent.key`, move it into the agent tier of the vault
    (the agent tier of the password manager), delete the file.
@@ -69,7 +70,8 @@ Losing one primary key does not lock its owner out: that owner's spare is the wa
 
 The paper is lost, stolen or unreadable: make a new one first, remove the old one second.
 
-1. On an offline computer, `make recovery-key {{ unit_word | upper }}=<unit id>`. It prints the new paper block, asks for the passphrase again, decrypts the
+1. On an offline computer, `make recovery-key PY=python3 {{ unit_word | upper }}=<unit id>` in a copy of this checkout; copy the changed
+   `sealed/*.recipients` files back. It prints the new paper block, asks for the passphrase again, decrypts the
    block and compares it with the key before the recipient is added; an empty or wrong secret is refused. The bundle may now list two
    recovery keys (the old and the new one), never more.
 2. `make approve`, then unlock, seal and lock each bundle, so new ciphertext opens with the new key.
@@ -146,7 +148,7 @@ into `human.recipients` (and `inventory.recipients` if the unit has one): a key 
   "Recover with the paper key and no repository". Carry the backup on a USB stick you format afterwards.
 - Restore drill, yearly: restore a backup (`make backup` output) to an empty folder on an offline computer and open
   `human.age` using only the paper recovery key and its passphrase. Check: the paper decrypts with the passphrase, the
-  identity opens `human.age`, `make verify-backup DEST=...` passes, the files are the ones you expect. Fix what failed, then
+  identity opens `human.age`, `make verify-backup PY=python3 DEST=...` passes, the files are the ones you expect. Fix what failed, then
   note the date.
 - One backup place is not a backup: keep the backup in at least two places (one away from the computers) and the paper recovery
   key in two off-site places.

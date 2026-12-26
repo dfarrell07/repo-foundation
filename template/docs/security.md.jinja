@@ -38,7 +38,7 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | Check | What it catches | Where it runs |
 | --- | --- | --- |
 | `make drift` (`.githooks/manifest check`) | a shared file edited in this repository | gate, pre-commit hook, CI `Gate` |
-| `make check` (`tools.<package> check`) | a tracked file that policy.toml does not allow, a sealed bundle that is stale or sealed to the wrong keys | gate, pre-commit hook (on the staged files), CI `Gate` |
+| `make check` (`tools.<package> check`) | a tracked file that policy.toml does not allow, a sealed bundle that is stale or sealed to the wrong keys (a warning while a key change waits for its seal) | gate, pre-commit hook (on the staged files), CI `Gate` |
 | `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI `Gate` (shellcheck is skipped locally when not installed) |
 | `make test` | the unit tests, including the sealed-bundle and guard tests | gate, CI `Gate` |
 | commit-msg hook (`tools/foundation/scan.py`) | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
