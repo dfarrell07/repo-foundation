@@ -48,15 +48,18 @@ def load_policy(root):
     try:
         with open(Path(root) / "policy.toml", "rb") as f:
             return tomllib.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
 def project_names(root):
     """(project name, env prefix) from policy.toml [repo]; the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
-    repo = load_policy(root).get("repo", {})
-    name = repo.get("name") or Path(root).resolve().name.lower()
-    return name, repo.get("env_prefix") or re.sub(r"[^A-Z0-9]", "_", name.upper())
+    repo = load_policy(root).get("repo")
+    # only text counts: this runs before main(), and an error here would end with a status that lets the call through
+    name, prefix = (value if isinstance(value, str) else "" for value in
+                    ((repo.get("name"), repo.get("env_prefix")) if isinstance(repo, dict) else ("", "")))
+    name = name or Path(root).resolve().name.lower()
+    return name, prefix or re.sub(r"[^A-Z0-9]", "_", name.upper())
 
 
 PROJECT, ENV_PREFIX = project_names(ROOT)
@@ -299,9 +302,9 @@ WHOLE_TREE = {".", "./", ":/", "*", "./*"}
 
 def reaches_engine(word):
     """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`)."""
+    if re.match(r":(?:[!^]|\([^)]*exclude)", word):
+        return True  # alone, `:!docs` means everything but docs
     word = re.sub(r"^:(?:\((?:top|glob|literal)[^)]*\)|/)", "", word) or "."
-    if word.startswith((":!", ":^", ":(exclude")):
-        return False
     word = word[2:] if word.startswith("./") and len(word) > 2 else word
     if word in WHOLE_TREE:
         return True
