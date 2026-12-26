@@ -240,15 +240,21 @@ def cmd_remove_key(args):
     print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
 
 
+def new_age_key(*args):
+    """(age-keygen's output, the public key) of a new key."""
+    gen = seal.run_tool(["age-keygen", *args], capture_output=True, text=True)
+    pub = re.search(r"(?i)public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
+    if gen.returncode or not pub:
+        raise seal.SealError("age-keygen failed; nothing added")
+    return gen.stdout, pub.group(1)
+
+
 def cmd_recovery_key(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
     print("Run this on a computer that is offline, then switch it off or keep it offline until the paper is stored.")
-    gen = seal.run_tool(["age-keygen"], capture_output=True, text=True)
-    pub = re.search(r"public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
-    if gen.returncode or not pub:
-        raise seal.SealError("age-keygen failed")
-    secret = seal.recovery_secret(gen.stdout, pub.group(1))
+    made, pub = new_age_key()
+    secret = seal.recovery_secret(made, pub)
     print("Choose a passphrase for the paper copy; keep it apart from the paper.")
     armored = seal.run_tool(["age", "-p", "-a"], input=(secret + "\n").encode(), stdout=subprocess.PIPE)
     if armored.returncode or b"BEGIN AGE ENCRYPTED FILE" not in armored.stdout:
@@ -259,7 +265,7 @@ def cmd_recovery_key(args):
     print("Now prove the paper: type the same passphrase once more; the block is decrypted again and compared.")
     seal.verify_paper(block, secret)
     names = owner_bundles(d)
-    seal.add_recipient(d, names, "offline", "recovery", pub.group(1))
+    seal.add_recipient(d, names, "offline", "recovery", pub)
     print(f"Added to {added_to(names)} (the paper decrypts back to the key). Next: make approve, then for each of {', '.join(names)}:")
     print("make unlock, make seal, make lock.")
     print("Replacing an old paper: the old and the new key may both be listed until make seal; then make remove-key KEY=<the old one>.")
@@ -271,12 +277,9 @@ def cmd_agent_key(args):
     out = Path(args.out).resolve()
     if out.exists() or ROOT in out.parents:
         raise seal.SealError(f"{out} exists or is inside the repository; write it elsewhere")
-    gen = seal.run_tool(["age-keygen", "-o", str(out)], capture_output=True, text=True)
-    pub = re.search(r"(age1[a-z0-9]+)", gen.stderr + gen.stdout)
-    if gen.returncode or not pub:
-        raise seal.SealError("age-keygen failed")
+    _, pub = new_age_key("-o", str(out))
     os.chmod(out, 0o600)
-    seal.add_recipient(d, ["agent"], "agent", "agent", pub.group(1))
+    seal.add_recipient(d, ["agent"], "agent", "agent", pub)
     print(f"Identity written to {out} (mode 600): move it into the agent tier of the vault, then delete the file.")
 
 
