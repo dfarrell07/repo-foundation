@@ -101,7 +101,7 @@ def compare(root, fresh):
 
 
 def mapped_notes(root):
-    """One line per shared file that `.foundation-paths` keeps elsewhere: the owner sees each at review."""
+    """One line per shared file that `.foundation-paths` keeps elsewhere, for the review."""
     return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
 
 

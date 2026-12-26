@@ -407,15 +407,16 @@ class Shell(GuardCase):
                 self.assert_allowed("Bash", {"command": command})
 
     def test_engine_files_cannot_be_written_by_the_agent(self):
-        for name in ("tools/foundation/seal.py", "foundation.mk", "GNUmakefile"):
+        for name in ("tools/foundation/seal.py", "tools/__init__.py", "foundation.mk", "GNUmakefile"):
             with self.subTest(name=name):
                 self.assert_blocked("Write", {"file_path": str(self.root / name), "content": "x"})
                 self.assert_blocked("Edit", {"file_path": str(self.root / name), "old_string": "a", "new_string": "b"})
                 self.assert_allowed("Read", {"file_path": str(self.root / name)})
-        for command in ("echo x >> foundation.mk", "sed -i s/a/b/ tools/foundation/seal.py", "cp /tmp/x GNUmakefile", "rm foundation.mk"):
+        for command in ("echo x >> foundation.mk", "sed -i s/a/b/ tools/foundation/seal.py", "cp /tmp/x GNUmakefile", "rm foundation.mk",
+                        "echo x > tools/__init__.py"):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
-        for command in ("cat foundation.mk", "git diff foundation.mk", "make test", "python3 -m unittest tests.test_seal"):
+        for command in ("cat foundation.mk", "git diff foundation.mk", "touch tools/house/__init__.py", "make test", "python3 -m unittest tests.test_seal"):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
@@ -668,6 +669,12 @@ class Shell(GuardCase):
         self.write_policy('[net]\nallow = ["docs.python.org"]\n[scan]\nwords = ["alarm"]\n')
         self.assert_blocked("Bash", {"command": "curl https://docs.python.org/?q=alarm"})
         self.assert_allowed("Bash", {"command": "curl 'https://docs.python.org/?q=a&b=2'"})
+
+    def test_an_owner_merges_what_agents_cannot_write_and_nothing_else_but_keys_and_sealed_data(self):
+        text = (PROJECT / "docs" / "security.md").read_text().split("These paths:", 1)[1].split("Agents merge", 1)[0]
+        guarded = {"/".join(parts) for parts in guard.SELF_PROTECTED} - {"makefile"}  # where names differ by case; policy.toml refuses it anyway
+        self.assertEqual({path.rstrip("/") for path in re.findall(r"`([^`]+)`", text)},
+                         guarded | {"*.recipients", "sealed", ".copier-answers.yml"})
 
     def test_the_known_soft_spots_are_documented_as_soft(self):
         # These pass on purpose: Bash is a soft boundary (docs/guard.md). A change that starts catching them needs the docs updated.

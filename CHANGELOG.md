@@ -15,6 +15,9 @@ The engine is shorter. What a project can notice:
 - `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
 - The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
 - `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
+- Agents merge reviewed, green pull requests themselves, a project's tools, schemas and `Makefile` included. `docs/security.md` lists the
+  paths that stay with an owner, and a test keeps that list in step with the guard's. The guard now also refuses a write to `tools/__init__.py`, which could
+  load another engine in place of the reviewed one. `AGENTS.md` is the project's: take over rule 4 by hand.
 - `tests/test_guard.py` expects the `Bash(make add-inventory:*)` deny rule in `.claude/settings.json` (a hand-merge since v0.5.5).
 
 ## v0.5.8 (from v0.5.7)

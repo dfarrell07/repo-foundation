@@ -57,15 +57,19 @@ bumps come with a new repo-foundation release through `copier update`. Editing a
 - The agent guard is not a sandbox. Bash is a soft boundary: the guard reads the command text and cannot parse a shell, so a
   determined command gets past it (`docs/guard.md` lists the known holes). The hard limits are file permissions, the OS account
   boundary and the refusals of the unlock commands.
-- The real control is owner review. Any change to an engine file (`tools/foundation/`, `foundation.mk`, `.githooks/`,
-  `Makefile`, `policy.toml`, `.claude/`, `.copier-answers.yml`) can switch a protection off, so the owner reviews every pull request
-  that touches one before it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged. "What is merged" is the local
+- The real control is review. An owner merges a change that decides who can read the sealed data or what an agent may do. These paths:
+  `*.recipients`, `sealed/`, `.copier-answers.yml`, `.claude/`, `tools/foundation/`, `tools/__init__.py`, `.githooks/`, `policy.toml`,
+  `foundation.mk`, `GNUmakefile`.
+  Agents merge everything else themselves once it is reviewed and CI is green: the project's tools, schemas, docs, tests, pinned packages
+  and `Makefile`. Those run on an owner's computer too, so that review is what stands between a bad change and the data. Loosening this rule,
+  in `AGENTS.md` or here, or an unattended run's limits (`docs/runs.md`) stays an owner's decision.
+- `make seal` and `make unlock` refuse while `tools/`, the `Makefile` or any other engine file differs from what is merged. "What is merged" is the local
   `origin/main` ref, which `git fetch` updates: a person or program with write access to the checkout can move that ref
   (`git update-ref`), so this is a check against mistakes and a changed engine, not against someone who owns the account.
   The engine runs with bytecode kept in a private temporary folder, so a planted `.pyc` in the repository is not run.
-- A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change the
-  owner has read, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
-  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it. It renders only a GitHub template source
+- A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change that
+  was reviewed, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
+  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the reviewer sees it. It renders only a GitHub template source
   and, in CI, fails when `origin/main` is missing (the job fetches the full history): the source in `.copier-answers.yml` must equal the
   one on `origin/main`, so a pull request cannot point the render at its own template. The one exception is the adoption pull request
   (`origin/main` has neither `.copier-answers.yml` nor the engine): its source is not compared, the owner checks it by hand, and the
