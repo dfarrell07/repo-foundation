@@ -66,10 +66,13 @@ PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
-# Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
+# Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift) and the package file that could
+# load another one in its place, the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
-# Shared files change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",))
+# Shared files change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile. docs/security.md names these
+# paths as an owner's to merge, and tests/test_guard.py keeps the two in step.
+SELF_PROTECTED = ((".claude",), ("tools", "foundation"), ("tools", "__init__.py"), (".githooks",), ("policy.toml",), ("foundation.mk",),
+                  ("GNUmakefile",))
 
 
 SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk and the agent settings "
@@ -258,7 +261,7 @@ GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
-    r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
+    r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml|tools/__init__\.py)(?![\w.-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
 SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
@@ -368,7 +371,7 @@ def writes_self(text):
             return True
     return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text)
                 and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py"
-                              r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
+                              r"|foundation\.mk|GNUmakefile|policy\.toml|tools/__init__\.py)", text))
 
 
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
