@@ -215,15 +215,12 @@ def check_bundle(unit, name, owners):
             if interrupted_seal(unit, name):
                 problems.append(f"{where}: a previous seal was interrupted (the working copy still holds the content): re-seal: make seal")
             else:
+                why = "the ciphertext or the working copy is not the one it recorded"
                 try:
-                    read_tree(paths(unit, name)[2])
-                    readable = True
+                    with contextlib.suppress(SealError):
+                        read_tree(paths(unit, name)[2])
                 except OSError:
-                    readable = False
-                except SealError:
-                    readable = True
-                why = ("the ciphertext or the working copy is not the one it recorded" if readable
-                       else "the working copy could not be read, so it cannot be compared with it")
+                    why = "the working copy could not be read, so it cannot be compared with it"
                 problems.append(f"{where}: a seal marker is left over but {why}, so make seal would refuse: if the changes "
                                 "in unlocked/ are your own edits, make seal FORCE=1; if a pull brought a new ciphertext, merge by "
                                 "hand (keep your edits aside, make lock DISCARD=1, make unlock, re-apply them, then seal)")
@@ -474,11 +471,10 @@ def _approved_data():
 
 def approved(unit, name, raw=None):
     """True when the recipients are the ones approved on this computer. `raw`: the bytes the caller read once and goes on to use."""
-    _, rec, _, _ = paths(unit, name)
     entry = _entry(unit, name)
     if isinstance(entry, dict):
         entry = entry.get("sha256")
-    return entry == (hashlib.sha256(raw).hexdigest() if raw is not None else recipients_hash(rec))
+    return entry == hashlib.sha256(raw or read_recipients(unit, name)).hexdigest()
 
 
 # --- operations ----------------------------------------------------------------------------------------------------
@@ -555,17 +551,20 @@ def in_git_checkout(unit):
     return any((p / ".git").exists() for p in (Path(unit).resolve(), *Path(unit).resolve().parents))
 
 
+def _git(top, *args):
+    try:
+        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SealError(f"cannot run git ({e}); refusing") from e
+
+
 def refuse_unmerged(unit, name):
     """A ciphertext or sidecar with an unresolved merge conflict is never sealed or unlocked over. Skipped outside a git
     checkout; inside one, a git that is missing, times out or fails refuses too (the check cannot be done)."""
     if not in_git_checkout(unit):
         return
     for path in (paths(unit, name)[0], sidecar(unit, name)):
-        try:
-            done = subprocess.run(["git", "-C", str(Path(unit).resolve()), "ls-files", "--unmerged", "--", str(path.resolve())],
-                                  capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.SubprocessError) as e:
-            raise SealError(f"cannot run git to check {path.name} for a merge conflict ({e}); refusing") from e
+        done = _git(Path(unit).resolve(), "ls-files", "--unmerged", "--", str(path.resolve()))
         if done.returncode:
             raise SealError(f"git could not check {path.name} for a merge conflict; refusing")
         if done.stdout.strip():
@@ -577,13 +576,6 @@ def refuse_unmerged(unit, name):
 
 ENGINE_PATHS = ("tools", ".githooks", "foundation.mk", "Makefile", "GNUmakefile", "makefile", "policy.toml", ".claude",
                 ".copier-answers.yml")  # its _src_path and _commit feed `make foundation-update`, which runs the template with --trust
-
-
-def _git(top, *args):
-    try:
-        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise SealError(f"cannot run git to check the engine files ({e}); refusing") from e
 
 
 def refuse_unreviewed_engine(unit):
@@ -788,9 +780,6 @@ def lock(unit, name, discard=False):
     return True
 
 
-BACKUP_SUFFIXES = (".age", ".recipients", ".sealed-to")
-
-
 def _replace(target, data):
     """Write one backup file whole or not at all: a full or unplugged disk must not cut short the copy already there."""
     try:
@@ -815,7 +804,7 @@ def backup(root, dest):
     dest.mkdir(parents=True, exist_ok=True)
     sums = []
     for src in sorted((root / units_dir(root)).glob("*/sealed/*")):
-        if src.suffix not in BACKUP_SUFFIXES:
+        if src.suffix not in SEALED_SUFFIXES:
             continue
         rel = src.relative_to(root).as_posix()
         target = dest / rel
@@ -841,7 +830,7 @@ def verify_backup(dest, root=None):
     listed = set()
     for ln in lines:
         m = re.fullmatch(r"([0-9a-f]{64})  ([a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*/sealed/[A-Za-z0-9._-]+)", ln)
-        if not m or not m.group(2).endswith(BACKUP_SUFFIXES):
+        if not m or not m.group(2).endswith(SEALED_SUFFIXES):
             raise SealError(f"malformed or unexpected line in SHA256SUMS: {ln[:80]!r}")
         if file_sha(dest / m.group(2)) != m.group(1):
             raise SealError(f"backup file differs or is missing: {m.group(2)}")
@@ -849,7 +838,7 @@ def verify_backup(dest, root=None):
     if root is not None:
         root = Path(root).resolve()
         found = (root / units_dir(root)).glob("*/sealed/*")
-        expected = {src.relative_to(root).as_posix() for src in found if src.suffix in BACKUP_SUFFIXES}
+        expected = {src.relative_to(root).as_posix() for src in found if src.suffix in SEALED_SUFFIXES}
         if expected - listed:
             raise SealError("missing from the backup: " + ", ".join(sorted(expected - listed)))
     return len(lines)
@@ -910,7 +899,7 @@ def remove_key(unit, key, owners):
             continue
         who, kind, _ = hit[0]
         rest = [e for e in entries if e[2] != key]
-        lines, note = text.splitlines(), "removed"
+        lines, note = _drop_key(text.splitlines(), key), "removed"
         if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
             raise SealError("that is the only recovery key: make the new one first (make recovery-key), then remove the old one")
         if kind == "agent" and not any(k == "agent" for _, k, _ in rest):
@@ -920,12 +909,11 @@ def remove_key(unit, key, owners):
             if not spare:
                 raise SealError(f"{who} has no spare key to take over: enroll a replacement first "
                                 f"(make add-yubikey OWNER={who} KIND=primary), then remove the lost key")
-            lines = _relabel(lines, spare[2], f"# {who} primary")
-            rest = [(o, "primary" if k == "spare" and o == who and key_ == spare[2] else k, key_) for o, k, key_ in rest]
+            lines[_label_and_key(lines, spare[2])[0]] = f"# {who} primary"
             note = f"promoted {who}'s spare to primary (enroll a new spare when you can)"
-        lines = _drop_key(lines, key)
-        if set(check_recipients(name, rest, owners)) - set(check_recipients(name, entries, owners)):
-            raise SealError(f"{name}: removing it would leave: " + "; ".join(check_recipients(name, rest, owners)))
+        left = check_recipients(name, parse_recipients("\n".join(lines)), owners)
+        if set(left) - set(check_recipients(name, entries, owners)):
+            raise SealError(f"{name}: removing it would leave: " + "; ".join(left))
         files.append((rec, ("\n".join(lines) + "\n").encode()))
         removed.append((name, who, kind, key, note))
     if not removed:
@@ -934,30 +922,17 @@ def remove_key(unit, key, owners):
     return removed
 
 
-def _key_line(lines, key):
+def _label_and_key(lines, key):
+    """The line numbers of a key and of its label, the nearest comment above it (parse_recipients refuses a key without one)."""
     found = [i for i, line in enumerate(lines) if line.strip() == key]
     if len(found) != 1:
         raise SealError("the recipients file lists that key more than once")
-    return found[0]
-
-
-def _label_line(lines, at):
-    i = at - 1
-    while i >= 0 and not lines[i].strip().startswith("#"):
-        i -= 1
-    return i
-
-
-def _relabel(lines, key, label):
-    out = list(lines)
-    out[_label_line(out, _key_line(out, key))] = label
-    return out
+    return max(i for i in range(found[0]) if lines[i].strip().startswith("#")), found[0]
 
 
 def _drop_key(lines, key):
-    at = _key_line(lines, key)
-    label = _label_line(lines, at)
-    return [line for i, line in enumerate(lines) if i not in (at, label)]
+    gone = _label_and_key(lines, key)
+    return [line for i, line in enumerate(lines) if i not in gone]
 
 
 def recovery_secret(keygen_output, public_key):
