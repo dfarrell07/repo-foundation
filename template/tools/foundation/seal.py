@@ -24,6 +24,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from .guard import CONFIG_ENV, ENV_PREFIX, PROJECT, load_policy
+
 BUNDLES = ("human", "agent", "inventory")
 OWNER_ONLY = ("human", "inventory")  # the same key rules; never unlocked under an agent
 KINDS = ("primary", "spare", "recovery", "agent")
@@ -66,21 +68,7 @@ def units_dir(root):
     return name
 
 
-def repo_settings(root):
-    """(project name, env prefix, unit word) from policy.toml [repo] (written by the template from the copier answers), with
-    defaults from the folder name when a key is missing."""
-    try:
-        with open(Path(root) / "policy.toml", "rb") as f:
-            repo = tomllib.load(f).get("repo", {})
-    except (OSError, tomllib.TOMLDecodeError):
-        repo = {}
-    name = repo.get("name") or Path(root).resolve().name.lower()
-    prefix = repo.get("env_prefix") or re.sub(r"[^A-Z0-9]", "_", name.upper())
-    return name, prefix, repo.get("unit_word") or "unit"
-
-
-PROJECT, ENV_PREFIX, UNIT_WORD = repo_settings(Path(__file__).resolve().parents[2])
-CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves the config folder (approval store, locks, identity files)
+UNIT_WORD = load_policy(Path(__file__).resolve().parents[2]).get("repo", {}).get("unit_word") or "unit"
 IDENTITY_ENV = f"{ENV_PREFIX}_IDENTITY"  # names the identity file `unlock` uses
 
 
