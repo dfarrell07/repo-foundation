@@ -304,15 +304,63 @@ class Bundles(unittest.TestCase):
     def test_unlock_refusals_and_modes(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)  # already unlocked
+        with self.assertRaisesRegex(seal.SealError, "already unlocked"):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         seal.lock(self.house, "human")
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.tmp / "nope.txt", OWNERS)  # no identity file
+        self.assertFalse(seal.lock(self.house, "human"))  # already locked
+        with self.assertRaisesRegex(seal.SealError, "no identity file"):
+            seal.unlock(self.house, "human", self.tmp / "nope.txt", OWNERS)
+        with self.assertRaisesRegex(seal.SealError, "agent.age does not exist"):
+            seal.unlock(self.house, "agent", self.keys["alpha"][0], OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertEqual((self.human() / "codes.yml").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.human().stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.house / "unlocked").stat().st_mode & 0o777, 0o700)
+
+    def test_seal_says_what_is_missing_and_refuses_recipients_that_break_the_rules(self):
+        with self.assertRaisesRegex(seal.SealError, "nothing to seal"):
+            seal.seal(self.house, "human", OWNERS)
+        (self.house / "unlocked" / "agent").mkdir(parents=True)
+        with self.assertRaisesRegex(seal.SealError, "no agent.recipients"):
+            seal.seal(self.house, "agent", OWNERS)
+        self.make()  # approved, with a primary key for alpha and beta
+        with self.assertRaisesRegex(seal.SealError, "no primary key for gamma"):
+            seal.seal(self.house, "human", [*OWNERS, "gamma"])
+
+    def test_the_gate_compares_the_ciphertext_with_the_list_of_keys(self):
+        """The sidecar is a plain file, so a ciphertext sealed to other keys than the list says is found even when it vouches for it."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "s.txt"))
+        seal.sidecar(self.house, "human").write_text(seal.sealed_pair(self.house, "human") + "\n")
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "sealed to 3 keys but recipients lists 4")
+        seal.paths(self.house, "human")[0].unlink()
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "recipients without human.age")
+        seal.paths(self.house, "human")[1].write_text("not a key\n")
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "line 1 is not an age public key")
+
+    def test_a_recipient_is_added_only_once_with_a_known_kind_and_a_plain_owner_name(self):
+        before = self.recipients_text()
+        for owner, kind, key, said in (("alpha", "primary", self.keys["alpha"][1], "already a recipient"), ("alpha", "boss", "age1" + "q" * 30, "kind is"),
+                                       ("Al pha", "spare", "age1" + "q" * 30, "lowercase"), ("alpha", "spare", "ssh-ed25519 AAAA", "not an age")):
+            with self.subTest(said=said), self.assertRaisesRegex(seal.SealError, said):
+                seal.add_recipient(self.house, ["human"], owner, kind, key)
+        self.assertEqual(self.recipients_text(), before)
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(before.rstrip("\n"))  # a file without a last newline
+        seal.add_recipient(self.house, ["human"], "alpha", "spare", "age1" + "q" * 30)
+        self.assertEqual(len(seal.parse_recipients(rec.read_text())), 4)
+
+    def test_backup_refuses_the_repository_itself_and_an_empty_one(self):
+        with self.assertRaisesRegex(seal.SealError, "outside the repository"):
+            seal.backup(self.tmp, self.tmp)
+        shutil.rmtree(self.house / "sealed")
+        dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest)
+        with self.assertRaisesRegex(seal.SealError, "nothing to back up"):
+            seal.backup(self.tmp, dest / "new")
+        with self.assertRaisesRegex(seal.SealError, "no SHA256SUMS"):
+            seal.verify_backup(dest)
 
     def test_verify_backup_catches_tampering_and_bad_lines(self):
         self.make()
@@ -515,7 +563,7 @@ class Bundles(unittest.TestCase):
         with mock.patch.object(seal.subprocess, "run", return_value=failed):
             with self.assertRaises(seal.SealError) as caught:
                 seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-            self.assertIn("git could not check", str(caught.exception))
+            self.assertIn("git ls-files failed", str(caught.exception))
             self.human().mkdir(parents=True)
             with self.assertRaises(seal.SealError):
                 seal.seal(self.house, "human", OWNERS)
@@ -623,6 +671,14 @@ class Bundles(unittest.TestCase):
         for junk in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
             (self.human() / junk).write_bytes(b"junk")
         self.assertEqual(sorted(seal.read_tree(self.human())), ["codes.yml"])
+
+    def test_a_working_copy_over_the_limits_is_not_sealed(self):
+        self.make()
+        with mock.patch.object(seal, "MAX_FILE_MIB", 0), self.assertRaisesRegex(seal.SealError, "not allowed in a bundle"):
+            seal.seal(self.house, "human", OWNERS)
+        (self.human() / "more.yml").write_text("x")
+        with mock.patch.object(seal, "MAX_FILES", 1), self.assertRaisesRegex(seal.SealError, "more than 1 files"):
+            seal.seal(self.house, "human", OWNERS)
 
     def test_symlinked_unlocked_folder_is_refused_by_seal_and_lock(self):
         self.make()
@@ -973,10 +1029,14 @@ class Bundles(unittest.TestCase):
         (sealed / "other.age").write_text("not an age file")
         (sealed / "sub").mkdir()
         (sealed / "sub" / "codes.yml").write_text("plain")
+        (sealed / "sub" / ".human.sealing").write_text("a marker belongs beside its bundle")
+        (sealed / "link.age").symlink_to("human.age")
+        (sealed / "linked").symlink_to("sub")
+        (sealed / ".human.sealing").write_text("pending")  # the marker of an interrupted seal is not a stray file
         found = "\n".join(seal.check_sealed_folder(self.house))
-        for name in ("notes.txt", "other.age", "sub/codes.yml"):
+        for name in ("notes.txt", "other.age", "sub/codes.yml", "sub/.human.sealing", "link.age: a link", "linked: a link"):
             self.assertIn(name, found)
-        self.assertEqual(len(seal.check_sealed_folder(self.house)), 3)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 6)
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
@@ -1027,11 +1087,18 @@ class Bundles(unittest.TestCase):
         self.assertIn("origin/main", str(caught.exception))
         self.make()
         for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
-            with self.assertRaises(seal.SealError):
+            with self.assertRaisesRegex(seal.SealError, "HEAD's engine files differ"):
                 operation()
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
         seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
+        git("rm", "-q", "policy.toml")
+        git("commit", "-q", "-m", "remove a file that main still has")
+        with self.assertRaisesRegex(seal.SealError, "policy.toml"):
+            seal.refuse_unreviewed_engine(self.house)
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        with self.assertRaisesRegex(seal.SealError, "no origin/main"):
+            seal.refuse_unreviewed_engine(self.house)
 
     def test_the_copier_answers_file_counts_as_an_engine_file(self):
         """`_src_path` and `_commit` there feed `make foundation-update` (copier update --trust), which runs the template's code."""
@@ -1175,8 +1242,12 @@ class Bundles(unittest.TestCase):
                 seal.new_yubikey("alpha-primary")
         self.assertIn("age1yubikey1", str(caught.exception))
         done = mock.Mock(returncode=0, stdout="Recipient: age1yubikey1q" + "q" * 40 + "\n")
-        with mock.patch.object(seal, "run_tool", return_value=done):
-            self.assertTrue(seal.new_yubikey("alpha-primary").startswith("age1yubikey1"))
+        with mock.patch.object(seal, "run_tool", return_value=done) as ran:
+            self.assertTrue(seal.new_yubikey("alpha-primary", "123").startswith("age1yubikey1"))
+        self.assertEqual(ran.call_args.args[0][-2:], ["--serial", "123"])
+        for failed, said in ((mock.Mock(returncode=1, stdout=done.stdout), "plugin-yubikey failed"), (mock.Mock(returncode=0, stdout=""), "could not find")):
+            with mock.patch.object(seal, "run_tool", return_value=failed), self.assertRaisesRegex(seal.SealError, said):
+                seal.new_yubikey("alpha-primary")
 
     def run_cli_step(self, func, args, answers):
         """Call a key command of the CLI as a person at a terminal: its input() gets `answers`; returns what was asked."""
@@ -1422,6 +1493,7 @@ class Bundles(unittest.TestCase):
         return (self.house / "sealed" / f"{name}.recipients").read_text()
 
     def test_losing_a_primary_promotes_that_owners_spare_and_the_lost_key_stops_opening_new_data(self):
+        _, other = self.spare_for("beta")  # listed first, and never the one promoted for alpha
         spare, spare_key = self.spare_for("alpha")
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -1431,6 +1503,7 @@ class Bundles(unittest.TestCase):
         self.assertIn("promoted", removed[0][4])
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
         self.assertIn(f"# alpha primary\n{spare_key}", self.recipients_text())
+        self.assertIn(f"# beta spare\n{other}", self.recipients_text())
         self.assertNotIn(self.keys["alpha"][1], self.recipients_text())
         seal.approve(self.house, "human", OWNERS)
         seal.unlock(self.house, "human", spare, OWNERS)  # the spare now opens it as the primary
@@ -1459,6 +1532,14 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as only:  # the only agent key goes only with a replacement
             seal.remove_key(self.house, agent_key, OWNERS)
         self.assertIn("only agent key", str(only.exception))  # the plain refusal, not a later check's wording
+        seal.add_recipient(self.house, ["agent"], "agent", "agent", keygen(self.tmp / "agent2.txt"))
+        self.assertEqual([r[0] for r in seal.remove_key(self.house, agent_key, OWNERS)], ["agent"])
+        with self.assertRaisesRegex(seal.SealError, "not an age public key"):
+            seal.remove_key(self.house, "alpha", OWNERS)
+        rec = self.house / "sealed" / "human.recipients"
+        rec.write_text(rec.read_text() + f"# beta spare\n{self.keys['beta'][1]}\n")
+        with self.assertRaisesRegex(seal.SealError, "more than once"):
+            seal.remove_key(self.house, self.keys["beta"][1], OWNERS)
 
     def test_the_recovery_key_is_replaced_with_one_old_and_one_new_during_the_swap(self):
         new = keygen(self.tmp / "offline2.txt")
@@ -1643,6 +1724,7 @@ class Pure(unittest.TestCase):
         e = [("alpha", "primary", "age1" + "a" * 30)]
         problems = seal.check_recipients("human", e, OWNERS)
         self.assertTrue(any("beta" in p for p in problems) and any("recovery" in p for p in problems))
+        self.assertIn("human: a recipient is listed twice", seal.check_recipients("human", e * 2, OWNERS))
 
     def test_recipients_parsing_rejects_junk(self):
         for text in ("age1" + "a" * 30 + "\n", "# alpha primary\nnot-a-key\n", "# alpha odd\n" + "age1" + "a" * 30 + "\n"):
@@ -1680,6 +1762,8 @@ class Pure(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.unpack(buf.getvalue())
         self.assertIn("not allowed", str(caught.exception))
+        with self.assertRaisesRegex(seal.SealError, "not a tar"):
+            seal.unpack(b"x" * 1024)
 
     def ps(self, text, returncode=0):
         return mock.patch.object(seal.subprocess, "run", return_value=subprocess.CompletedProcess([], returncode, text, ""))

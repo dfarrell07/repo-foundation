@@ -197,9 +197,7 @@ def check_bundle(unit, name, owners):
                             "(docs/keys-runbook.md, section 'Inventory')")
     if age.exists():
         data = age.read_bytes()
-        if not data.startswith(MAGIC):
-            problems.append(f"{where}: {age.name} is not an age file")
-        elif not sidecar_current(unit, name) and sealing_marker(unit, name).exists():
+        if not sidecar_current(unit, name) and sealing_marker(unit, name).exists():
             if interrupted_seal(unit, name):
                 problems.append(f"{where}: a previous seal was interrupted (the working copy still holds the content): re-seal: make seal")
             else:
@@ -236,8 +234,7 @@ def pack(files):
 
 
 def safe_name(name):
-    parts = name.split("/")
-    return bool(name) and not name.startswith("/") and all(p not in ("", ".", "..") for p in parts) and "\0" not in name
+    return all(part not in ("", ".", "..") for part in name.split("/")) and "\0" not in name
 
 
 def unpack(blob):
@@ -295,18 +292,12 @@ def private_dir(path):
 
 
 def write_tree(directory, files):
-    directory = Path(directory)
-    if directory.exists():
-        shutil.rmtree(directory)
-    private_dir(directory.parent)
-    os.chmod(directory.parent, 0o700)
+    """Write the working copy into a new folder, readable by its owner only."""
     try:
         directory.mkdir(mode=0o700)
         for rel, content in files.items():
             target = directory / rel
-            for parent in reversed([q for q in target.parents if directory in q.parents or q == directory]):
-                parent.mkdir(exist_ok=True, mode=0o700)
-                os.chmod(parent, 0o700)
+            private_dir(target.parent)
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(content)
@@ -446,7 +437,6 @@ def approve(unit, name, owners, raw=None):
     data[f"{Path(unit).resolve()}/{name}"] = {"sha256": hashlib.sha256(raw).hexdigest(), "keys": [list(e) for e in entries]}
     private_dir(f.parent)
     atomic_write(f, json.dumps(data, indent=1, sort_keys=True).encode())
-    return data
 
 
 def _approved_data():
@@ -546,16 +536,20 @@ def _git(top, *args):
         raise SealError(f"cannot run git ({e}); refusing") from e
 
 
+def _git_output(top, *args):
+    done = _git(top, *args)
+    if done.returncode:
+        raise SealError(f"git {args[0]} failed ({done.stderr.strip()[:200]}); refusing")
+    return done.stdout
+
+
 def refuse_unmerged(unit, name):
     """A ciphertext or sidecar with an unresolved merge conflict is never sealed or unlocked over. Skipped outside a git
     checkout; inside one, a git that is missing, times out or fails refuses too (the check cannot be done)."""
     if not in_git_checkout(unit):
         return
     for path in (paths(unit, name)[0], sidecar(unit, name)):
-        done = _git(Path(unit).resolve(), "ls-files", "--unmerged", "--", str(path.resolve()))
-        if done.returncode:
-            raise SealError(f"git could not check {path.name} for a merge conflict; refusing")
-        if done.stdout.strip():
+        if _git_output(Path(unit).resolve(), "ls-files", "--unmerged", "--", str(path.resolve())).strip():
             raise SealError(
                 f"{path.name} is unmerged in git (a merge conflict): resolve it by hand, not by sealing. Copy your edits out, "
                 "make lock DISCARD=1, take one side of the conflict, git add it, make unlock, re-apply your edits, then seal"
@@ -572,26 +566,18 @@ def refuse_unreviewed_engine(unit):
     changed working file, or a branch whose engine differs from origin/main, is refused. Skipped outside a git checkout."""
     if not in_git_checkout(unit):
         return
-    top = _git(Path(unit).resolve(), "rev-parse", "--show-toplevel")
-    if top.returncode:
-        raise SealError("git could not find the repository root; refusing")
-    top = top.stdout.strip()
-    present = [p for p in ENGINE_PATHS if (Path(top) / p).exists() or _git(top, "ls-files", "--", p).stdout.strip()]
-    dirty = _git(top, "status", "--porcelain", "--untracked-files=all", "--", *present)
-    if dirty.returncode:
-        raise SealError("git could not compare the engine files with HEAD; refusing")
-    if dirty.stdout.strip():
-        names = ", ".join(sorted({line[3:].split("/")[0] for line in dirty.stdout.splitlines()}))
+    top = _git_output(Path(unit).resolve(), "rev-parse", "--show-toplevel").strip()
+    dirty = _git_output(top, "status", "--porcelain", "--untracked-files=all", "--", *ENGINE_PATHS)
+    if dirty:
+        names = ", ".join(sorted({line[3:].split("/")[0] for line in dirty.splitlines()}))
         raise SealError(f"engine files differ from HEAD ({names}): commit or revert them, and have the change reviewed on "
                         "origin/main, before sealing or unlocking")
     if _git(top, "rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode:
         raise SealError("no origin/main to compare the engine files with (git fetch origin); refusing")
-    diff = _git(top, "diff", "--name-only", "refs/remotes/origin/main", "HEAD", "--", *present)
-    if diff.returncode:
-        raise SealError("git could not compare the engine files with origin/main; refusing")
-    if diff.stdout.strip():
-        raise SealError("HEAD's engine files differ from origin/main (" + ", ".join(diff.stdout.split()[:3])
-                        + "): merge the reviewed change into main and pull it before sealing or unlocking")
+    changed = _git_output(top, "diff", "--name-only", "refs/remotes/origin/main", "HEAD", "--", *ENGINE_PATHS).split()
+    if changed:
+        raise SealError(f"HEAD's engine files differ from origin/main ({', '.join(changed[:3])}): merge the reviewed change into main and "
+                        "pull it before sealing or unlocking")
 
 
 def lock_file(unit):
