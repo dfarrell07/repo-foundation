@@ -1,10 +1,7 @@
 .PHONY: gate drift lint lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-inventory add-yubikey remove-owner remove-key recovery-key agent-key verify-backup
 
-# Quality checks live here, in the shared file, so a project that updated from an older template has them though its Makefile did
-# not change. In lint-extra a missing tool is skipped, unless CI or LINT_EXTRA_REQUIRE is set: then it is an error (a broken tool
-# install must not turn the job green).
-# The gate recipes live here, in the shared file, so a project that updated from an older template gets them too (its own Makefile
-# may still say `drift:` and `gate: drift check test`; the same recipe twice is harmless, and the prerequisites add up).
+# The gate and the lints live here, in the shared file, so a project that updates gets them though its own Makefile did not change (one
+# that still says `drift:` or `gate: drift check test` is fine: the same recipe twice is harmless, and the prerequisites add up).
 gate: drift check test lint ## everything a commit must pass
 
 drift: ## shared files still match foundation.manifest
@@ -16,6 +13,7 @@ lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
 	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
 
+# In CI a missing tool is an error: a broken tool install must not turn the job green.
 lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job); a missing tool is skipped unless CI or LINT_EXTRA_REQUIRE is set
 	@req="$(or $(LINT_EXTRA_REQUIRE),$(CI))"; \
 	miss() { if [ -n "$$req" ]; then echo "lint-extra: $$1 is not installed and CI or LINT_EXTRA_REQUIRE is set" >&2; exit 1; fi; \
