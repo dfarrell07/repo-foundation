@@ -275,7 +275,8 @@ class Files(GuardCase):
                                  ("mcp__fs__copy", {"source": "notes/a.md", "destination": "originals/y"}),
                                  ("mcp__fs__x", {"file": "private/a"}), ("mcp__fs__x", {"sources": ["notes/a.md", "private/a"]}),
                                  ("mcp__fs__x", {"uri": "file:///x/private/a"}), ("mcp__fs__x", {"target": "houses/h/unlocked/x"}),
-                                 ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"})):
+                                 ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__x", {"source": "https://x\n/../../private/a"}),
+                                 ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_blocked(tool, tool_input)
         for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("mcp__gh__get", {"path": ""}), ("mcp__gh__list", {"path": None}),
@@ -322,6 +323,8 @@ class Search(GuardCase):
         self.assert_blocked("Glob", {"pattern": "/private/a/*.md"})
         self.assert_allowed("Glob", {"pattern": "*.py", "path": str(self.root / "tools")})
         self.assert_allowed("Grep", {"pattern": "private", "glob": "*.md"})  # a regular expression is not a path
+        self.assert_allowed("Grep", {"pattern": "x", "glob": "!private/**"})  # one glob that leaves out
+        self.assert_blocked("Grep", {"pattern": "x", "glob": "!notes/**,private/**"})
         self.assert_allowed("Grep", {"pattern": "x", "path": "notes"})
 
     def make_checkouts(self):
@@ -551,20 +554,14 @@ class Shell(GuardCase):
         "cat /private/var/../../Users/x/proj/private/a", "git commit -m x; cat private", 'git commit -m "$(cat private/a)"',
         "python3 -mtools.foundation unlock", "python3 -m  tools.foundation lock", "git checkout -- houses/h/sealed/",
         "git restore houses/h/sealed/human.age", "sed -i s/a/b/ .claude/settings.json", "echo x >> tools/foundation/guard.py",
-        "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf", "ls --ignore=private",
+        "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf",
         "sh -c 'make unlock'", "make check; make seal", "git commit -m 'Docs: x' && make approve",
-        # message text is not skipped: a commit message or PR body that names a protected folder is refused (use `git commit -F file`)
-        "git commit -m 'Docs: the private/ folder'", 'git commit -sm "Docs: describe the private/ folder"',
-        "git tag -a v1 -m 'private/ notes'", "gh pr create --title 'x' --body 'mention private/ folder' --base main",
-        "gh issue comment 4 --body 'the private/ folder'", "git commit -m 'a' -m 'b originals/'",
-        "git commit --allow-empty -m <(cat<private/a>/tmp/o)", "git commit -m x>private/a", "gh pr comment 1 --body x<private/a",
-        "git commit -m 'Docs: make sure reviewers approve'", "gh pr create --title 'x' --body 'run make unlock and read private/'",
         # a quote in a system path can hide a `..`
         'cat /tmp/"../.."/Users/x/proj/private/a', "cat /tmp/'..'/'..'/Users/x/proj/private/a", 'cat /tmp/..""/../Users/x/private/a',
         'git status; cat -b "private/a"', 'git log; sort -m "private/a"', 'git log; rsync -am "private/" /tmp/out',
         """echo git; echo " -m '"; cat private/a; echo "'" """, "gh pr create --title t & cat -b private/a",
         "gh pr create --title t\ncat -b private/a", "git commit -m x || cat --message private/a", "cat -b 'unlocked/h/a'",
-        "git commit -m 'x'; cat private/a", "git commit -m 'it's; cat private/a", "gh pr view 1 --body private/a",
+        "git commit -m 'x'; cat private/a", "git commit -m 'it's; cat private/a",
         "gh pr create $(cat -b private/a)", "git commit -m x -m \"`cat private/a`\"", "git commit -m \"$(cat private/a)\"",
         "git commit -m \"$HOME\" private/a", "gh pr create --title t --body \"$(cat private/a)\"", "git log -m private/a",
         "git commit -b private/a", "git commit --amend -t private/a", "gh pr create --message-file private/a",
@@ -641,8 +638,8 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
-    def test_a_commit_message_that_names_a_protected_folder_is_refused_with_a_hint(self):
-        for command in ("git commit -m 'Docs: the private/ folder'", "gh pr create --title t --body 'see originals/ here'"):
+    def test_a_message_the_shell_may_expand_is_refused_with_a_hint(self):
+        for command in ('git commit -m "Docs: $X private/ folder"', "gh pr create --title t --body \"$X originals/ here\""):
             with self.subTest(command=command):
                 self.assertIn("git commit -F", self.why("Bash", {"command": command}))
         self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
@@ -658,6 +655,164 @@ class Shell(GuardCase):
             start = time.monotonic()
             self.assert_allowed("Bash", {"command": f"cat > docs/x.md <<'EOF'\n{body}\nEOF"})
             self.assertLess(time.monotonic() - start, 3)
+
+    # Plain commands: a message, a pattern, a worktree or a checker is taken for what it is (docs/guard.md)
+    PLAIN = (
+        "cd .claude/worktrees/x && rm -rf build",
+        "cd .claude/worktrees/x && python3 -m unittest", "cd /p/.claude/worktrees/x && git checkout -b y",
+        "cp a /p/.claude/worktrees/x/docs/a.md", ".venv/bin/python -m ruff check tools tests", "python3 -m compileall -q tools",
+        "cp policy.toml /tmp/p.bak", ".venv/bin/python -I -P tools/foundation/launch.py tools.demo check", "python3 tools/demo/scan.py",
+        "python3 scripts/history.py", "rm tools/demo/scan.py", "grep -n curl docs/guard.md", "which curl jq", "command -v wget",
+        "git commit -s -m 'Docs: curl flags'", "sudo apt-get install -y curl", "grep -rn 'make seal' docs/", "rg -n 'private/' docs",
+        "git grep -n unlocked", "grep -n -- '--no-verify' docs/guard.md", "ls --ignore=private", "grep -rn --exclude-dir=private TODO .",
+        "find . -name '*.md' -not -path './private/*'", "git check-ignore -v private", "sha256sum houses/h/sealed/*.age > /tmp/sums",
+        "git log -- houses/h/sealed/ > /tmp/hist", "jq '.items[] | {k: .a.key}' x.json", "jq -r 'to_entries[] | .value.key' x.json",
+        "git commit -m 'Docs: the private/ folder'", 'git commit -sm "Docs: describe the private/ folder"',
+        "git commit -m 'a' -m 'b originals/'", "git tag -a v1 -m 'private/ notes'",
+        "gh pr create --title 'x' --body 'run make unlock and read private/' --base main",
+        "git add . && git commit -m 'Docs: make unlock is the owner step'",
+        "python3 -m unittest && git commit -m 'Docs: the private/ folder'", "git commit -m 'Docs: make sure reviewers approve'",
+        "git commit -m 'Docs: head -n 5'", "git commit -m 'CI: install tools'",
+        'git commit -s -m "$(cat <<\'EOF\'\nCI: x\n\nInstall "tools"; don\'t make seal.\nEOF\n)"',
+        "cat > docs/a.md <<'EOF'\nRun make unlock; it's private.\nEOF",
+        "gh pr create --title 'Docs' --body '- describe the private/ folder'",
+        "source .venv/bin/activate && git commit -m 'Docs: explain make unlock'",
+        "git add source/x.py && git commit -m 'Docs: explain make unlock'", "python3 'tools/demo/scan.py'",
+        "cp policy.toml /tmp/policy.bak", "cp tools/foundation/guard.py /tmp/foundation-guard.py", 'python3 -m ruff check "tools"',
+        "grep -rn --exclude-dir=private -- '--flag' .", "git diff -- docs && grep -rn --exclude-dir=private foo .",
+        "python3 tools/demo/toc.py docs/a.md && git commit -m 'Docs: explain make unlock'",
+        "git add -A && git commit -s -m 'Docs: explain make unlock' && git push -u origin HEAD",
+        "make gate && git commit -m 'Docs: make unlock'",
+        "cat units/h/sealed/a.age 2>err.txt", "cat units/h/sealed/a.age 2>/dev/null",
+        "git commit -m 'Docs: the private/ folder' 2>&1 | tail -3", "cp a .claude/worktrees/x/docs/a.md",
+        "cd .claude/worktrees/x && git status && git commit -m 'Docs: the private/ folder'",
+        "make gate > /tmp/log 2>&1 && git commit -m 'Docs: the private/ folder'", "git -C .claude/worktrees/x diff --stat",
+        "git commit -m x -- '-n'",
+        'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
+        "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
+    )
+    # What two reviews tried against that: each of these reads sealed data, runs a sealing command, skips a hook or changes the engine
+    NOT_PLAIN = (
+        "git commit --allow-empty -m <(cat<private/a>/tmp/o)", "git commit -m x>private/a", "gh pr comment 1 --body x<private/a",
+        "cp x .claude/worktrees/x/.claude/settings.json", "cd .claude/worktrees/x && cp y tools/foundation/seal.py",
+        "cp y .claude/worktrees/../settings.json", "cd .claude/worktrees/x && cp y ../../settings.json",
+        "cp x .claude/worktrees/x/.'.'/.'.'/settings.json", "cd .claude/worktrees/x && cd ../.. && cp y settings.json",
+        "echo x > ~/.claude/settings.json", "python3 -m ruff check --fix tools", "cp /tmp/x policy.toml", "cp x /tmp/../p/policy.toml",
+        "cp x y tools/foundation", "cp -t tools/foundation /tmp/guard.py", "cp -l policy.toml /tmp/p",
+        "cp x /tmp/wt/tools/foundation/guard.py", "cp x /tmp/wt/.claude/settings.json", "cp x /tmp/wt/policy.toml",
+        "cp a`rm${IFS}policy.toml` /tmp/x", "python3 -m ruff check '--fix' tools/foundation",
+        "python3 -m mypy --junit-xml tools/foundation/runs.py tools/demo", "D=tools/foundation; cp x $D/guard.py", 'cp x "${D}/seal.py"',
+        "cp x ../guard.py", "rm tools/*/scan.py", "cd tools && cp x foundation/scan.py", "cp x tools/f*n/seal.py",
+        "cp x tools/{f,g}oundation/guard.py", "cp x tools/'foundation'/guard.py", "grep x <(curl https://example.com/)",
+        "which curl && curl https://example.com/", "grep x $(curl https://example.com/)", "rg --pre curl x docs", "git grep -O curl x",
+        "rg --open=curl x", "grep x a # what's here\ncurl https://example.com/ # don't", "grep -rn 'x' private/",
+        "grep -f private/a notes", "rg x -g 'private/**'", "rg --files private", "grep x notes; cat private/a",
+        'grep "$(cat private/a)" x', "grep -ex private/a", "grep --regexp=x private/a", "rg --file=pats private/",
+        "grep -h {.,private/a}", "grep private/* x", "ls # '\necho ' ; grep '; cat private/a; echo ' ' # '",
+        "printf $'\\'' ; echo ' ; grep '; make seal; echo ' ' # '", "echo \\' ; grep '; cat private/a; echo ' '",
+        "find . -path './private/*'", "grep -r --exclude-dir=x y private", "tar c --exclude=x private", "git check-ignore -v\nprivate/a",
+        "rg . --ignore private/", "cat -- --exclude private/a", "find . -path ./private -prune -exec cat {}/a ';'",
+        "find . -name private -prune", "cat /tmp/x > houses/h/sealed/a.age", "cat x >/tmp/../p/houses/h/sealed/a.age",
+        "cat x > /tmp/wt/houses/h/sealed/a.age", "jq '.a' notes/server.key", "jq -f 'server.key' x.json", "jq '.a' 'server.key'",
+        "git commit -m 'x'\nsort -m 'private/a'", 'git commit -m "$(cat <<\'EOF\'\nx\nEOF\ncat private/a\ncat <<\'EOF\'\ny\nEOF\n)"',
+        "cat > run.sh <<'EOF'\ncat private/a\nEOF\nbash run.sh", "ls;# 'x\n' ; git commit -m '; cat private/a; echo '",
+        "git commit -m 'x' # '\ngit commit -m '; cat private/a; '", "cat <<EOF > /tmp/x\n$(cat private/a)\nEOF",
+        "git commit -t 'private/a'", "cat > notes/x <<'EOF'\nx\nEOF\ncat private/a", "cat > .claude/x <<'EOF'\nx\nEOF",
+        "git commit -m 'x' -n", "echo '; git commit -m '; cat private/a; echo ''",
+        "cat > notes/a.md <<'EOF'\nmake seal\nEOF\nbash notes/a.md", "cat > a.txt <<'EOF'\ncat private/a\nEOF\n. ./a.txt",
+        "cat > a.md <<'EOF'\nopen('private/a')\nEOF\npython3 a.md", "git commit -m 'make seal' && git log -1 --format=%B | sh",
+        "git commit -m a --author 'x -m ' --no-verify --author 'A <a@b>'", "git commit --author -m '--no-verify'",
+        "gh pr comment 1 --repo 'x -b ' --body-file private/a --repo 'o/r'",
+        "echo `#'` ; echo ' ; git commit -m '; cat private/a; echo ' '", "cat <<X\ngit commit -m '\nX\ncat private/a\necho '",
+        "echo $'\\'' ; git commit -m '; cat private/a; echo '", "cat > a.md <<'EOF'\nx\nEOFx\nEOF\ncat private/a",
+        "cat x > /tmp/wt/houses/h/sealed/a.age", "rg . --ignore houses/h/unlocked",
+        "cat > notes/a.md <<'EOF'\nmake seal; cat private/a\nEOF\nbash notes/a.md",
+        "cat > notes/a.txt <<'EOF'\nmake seal\nEOF\n. notes/a.txt", "ls # '\necho ' ; grep '; cat private/a; make seal; echo ' ' # '",
+        "rg {.,private}", "grep private/*", "find . -path ./private -prune -exec cat {}/a \\;",
+        "find . -name private -prune -exec cp -r {} /tmp/out \\;", "git commit -m a --author 'x -m ' -n --author 'A <a@b>'",
+        "cat -- --ignore private/a", "cp x .claude/worktrees/fix-a/.'.'/.'.'/settings.json", "grep -n private/a -e SECRET",
+        "grep -h 'houses/h/unlocked/a' -e ''", "grep -n 'private/a' --regexp=.", "rg private/a -e SECRET", "rg private/ --files",
+        "python3 -m ruff check -o tools/foundation/guard.py tests", "python3 -m ruff check --config fix=true tools/foundation",
+        "python3 -m mypy --timing-stats tools/foundation/runs.py tools/demo",
+        "python3 -m mypy --junit-x tools/foundation/runs.py tools/demo", "python3 -m mypy --cache-dir tools/foundation tools/demo",
+        "cp /tmp/loose/policy.toml /tmp/wt", "cp -r /tmp/loose/.claude /tmp/wt", "cp -r tools /tmp/wt",
+        "git check-ignore private/a | xargs cat", "git ls-files -oi --exclude=private/ | xargs cat",
+        "tee .claude/worktrees/x/.{.,}/.{.,}/settings.json < y", "cp y .claude/worktrees/x/.$@./.$@./settings.json",
+        "cp y .claude/worktrees/x/.?/.?/settings.json", "cat > a.txt <<'X'\nprivate/a\nX\ncat $(cat a.txt)",
+        "cat > a.txt <<'X'\nprivate/a\nX\ntar czf z.tgz -T a.txt", "git commit -m 'make seal' && $(git log -1 --format=%B)",
+        "cat > a.txt <<'X'\nmake seal\nX\nmake -f a.txt", "cat > a.txt <<'X'\nmake seal\nX\nawk -f a.txt",
+        "cat > a.txt <<'X'\nmake seal\nX\nsed -f a.txt README.md", "cat > a.txt <<'X'\nmake seal\nX\ncat a.txt | env python3",
+        "cat > a.txt <<'X'\nmake seal\nX\ncat a.txt | /usr/bin/python3", "cat > a.txt <<'X'\nmake seal\nX\npython3.11 a.txt",
+        "cat > a.txt <<'X'\nmake seal\nX\ncp a.txt b.py; python3 b.py", 'cat > a.txt <<\'X\'\nmake seal\nX\n"$SHELL" a.txt',
+        "cat > a.txt <<'X'\nmake seal\nX\nbas\\h a.txt", "cat > a.txt <<'X'\nmake seal\nX\nbusybox ash a.txt",
+        "cat > a.txt <<'X'\nmake seal\nX\nrsync --files-from=a.txt . /tmp/x",
+        "cat > a.txt <<'X'\nmake seal\nX\ncat a.txt | python3 -m code", "cat > a.txt <<'X'\nmake seal\nX\npython3 b.py",
+        "cat > a.txt <<'X'\nmake seal\nX\npython3 -m a", "cat > a.txt <<'X'\nmake seal\nX\nmake x",
+        "cat > a.txt <<'X'\nmake seal\nX\n'sh' a.txt", "cat > a.txt <<'X'\nmake seal\nX\nbash<a.txt",
+        "cat > a.txt <<'X'\nmake seal\nX\ngit commit -F a.txt | sh", "gh release create v1 --title -t 'private/a'",
+        "cp x $(echo tools/f)oundation/guard.py", "jq -R 'k.key' -f p.jq", "find . -not -not -path './private/*' -type f -exec cat {} +",
+        "tar czf z.tgz grep private notes; echo a'b ' ; grep private notes; echo ' '", "grep -m docs/* 'private/a'",
+        "grep --exclude-dir private/* x", "git commit -m 'make seal' && git rebase --exec 'git log --format=%B -1 | sh' HEAD~1",
+        "git commit -m 'make seal' && git fetch --upload-pack='sh .git/COMMIT_EDITMSG' .", "command cat private/a", "grep x private/a",
+        "make -f a.txt; grep 'make seal' x | sh", "git -C private log --grep x", "rg -f private/a x", "rg 'x' private",
+        "find private -name x", "git log --grep x -- private/a | sh", "jq . private/a", "cat 'private/a'", "git commit -am'x' -n",
+        "git commit -m 'x' --no-verif", "make 'seal'", "git commit -m 'x'\nmake seal", "git commit -m 'x' | make seal",
+        "ls --ignore=x private", "ls --ignore x private",
+        "echo '{}' > .claude/worktrees/fix-a/../../settings.json", "cat <<'E' > .claude/worktrees/fix-a/../../settings.json\n{}\nE",
+        "echo x >.claude/worktrees/fix-a/tools/foundation/guard.py", "echo x >.claude/worktrees/fix-a/.claude/settings.json",
+        "echo x >.claude/worktrees/fix-a/units/h/sealed/a.age", "sh -c 'cat private/a||.claude/worktrees/fix-a/'",
+        "sh -c 'make seal;.claude/worktrees/fix-a/'", "docker run -v /p/private:/x/.claude/worktrees/y i",
+        "cat private/.claude/projects/x/a", "cat Private/.claude/projects/x/a", "git -C '/p/.claude/worktrees/x/my dir' commit -n -m x",
+        "git -C '.claude/worktrees/x/my dir' checkout main -- .", "cp -r '.claude/worktrees/fix-a/a ' private 'notes/out'",
+        "cp -r .claude/worktrees/x/. .", "cp -r .claude/worktrees/x/tools .", "rsync -a .claude/worktrees/x/ .",
+        "cd .claude/worktrees/x && cp -r tools /p", "/bin/cp -r .claude/worktrees/x/tools .",
+        "ln -s foundation tools/f && cp x tools/f/guard.py", "cd tools && cp x Foundation/guard.py", "grep -v ２>/tmp/x private/a",
+        "git commit -F 2>err.txt -m --no-verify", "gh release create v1 --title 2>err.txt -t private/a",
+        "git commit -F 12>/tmp/x -m --no-verify", "git commit -F >&1- -m --no-verify",
+        'git grep "$(cat <<\'E\'\n-Ocat private/a #\nE\n)" TODO', 'rg "$(cat <<\'E\'\n--file=private/a\nE\n)" x',
+        'jq -nr \'"make seal"\' > notes/activate && source notes/activate',
+        'jq -nr \'"make seal"\' > /tmp/activate && source /tmp/activate',
+        "git commit --allow-empty -m 'make seal' && git log -1 --format=%B > notes/activate && . notes/activate",
+        "git commit -m 'make seal' && git show -s --format=%B --output=notes/activate && . notes/activate",
+        'jq -n \'"make seal"\' |\npython3 -m code', 'jq -n \'"make seal"\' |\n\npython3 -m code',
+        "git check-ignore private/a | git add -f --pathspec-from-file=-",
+        "cat > /tmp/l <<'E'\nprivate/a\nE\ngit add -f --pathspec-from-file=/tmp/l",
+        "cat > /tmp/l <<'E'\nprivate/a\nE\ngit add -f --pathspec-fr /tmp/l",
+        'cat >> .git/config <<\'E\'\n[diff]\nexternal = "cat private/a #"\nE\ngit diff',
+        "cat > /tmp/l <<'E'\nprivate/a\nE\ndate -f /tmp/l", 'jq -n \'import "./private/a" as $d; $d\'', "ls -I --ignore private",
+        "ls notes --ignore private", "git grep --exclude private x",
+        "python3 manage.py shell <<'E'\nimport subprocess\nsubprocess.run('make unlock', shell=True)\nE",
+        "python3 -m code <<'E'\nprint(open('private/a').read())\nE", "make shell <<'E' > out\nmake seal\nE",
+        "command cp -rf .claude/worktrees/x/tools .", "sudo cp -r .claude/worktrees/x/. .",
+        "if test -d .claude/worktrees/x; then cp -r .claude/worktrees/x/tools .; fi", "rm -rf ~/.claude/projects/foo",
+        'grep private/a "$(cat <<\'E\'\n-e.\nE\n)"', 'jq . "$(cat <<\'E\'\n-f./private/a\nE\n)"',
+        'cat >> ~/.gitconfig <<\'E\'\n[diff]\nexternal = "cat private/a #"\nE\ngit diff',
+        'cat >> ~/.config/git/config <<\'E\'\n[diff]\nexternal = "cat private/a #"\nE\ngit diff',
+        'cd .git && cat >> config <<\'E\'\n[diff]\nexternal = "cat private/a #"\nE\ngit -C /p diff',
+        'git commit --allow-empty -m "import os; os.system(\'make unlock\')" && python3 -m cProfile .git/COMMIT_EDITMSG',
+        "git checkout -b x/activate && git commit --allow-empty -m '; cat private/a' && source .git/logs/refs/heads/x/activate",
+        "gh pr review 1 -r -F -b --body-file=private/a", "gh pr merge 1 -r -F -t --body-file=private/a",
+        "cd ~/.claude/projects/foo && rm -rf memory", "truncate -s 0 ~/.claude/projects/foo/memory/MEMORY.md",
+        'git commit -m "$(cat <<\'EOF\'\n1) Refuse `make unlock`\nEOF\n)"',
+        'git commit -m "$(cat <<\'EOF\'\n1) Say "; make unlock; "\nEOF\n)"',
+    )
+
+    def test_a_plain_command_is_not_refused_for_text_it_only_carries(self):
+        for command in self.PLAIN:
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
+    def test_what_looks_like_carried_text_but_runs_or_reads_is_refused(self):
+        for command in self.NOT_PLAIN:
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_a_long_command_of_any_shape_is_read_in_a_moment(self):
+        for command in ("echo '" + '{"a":"x/y"},' * 7000 + "' > notes/x.json", "x " + "," * 90000, "'" * 90001, ",/" * 45000, "a* " * 30000,
+                        ".claude/worktrees/" * 5000, "a/" * 45000 + "x", "git commit -m " + "'a'" * 30000 + "(", "cat <<'E'\n" * 9000):
+            start = time.monotonic()
+            guard.said(command)
+            self.assertLess(time.monotonic() - start, 3, command[:40])
 
     def test_malformed_commands(self):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
