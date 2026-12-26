@@ -3,6 +3,16 @@
 What a project adopting a release has to look at. Drafted by `make release-notes FROM=vA TO=vB` (add `HASHES=1` for the SHA-256 list);
 newest first. A release that changed no shared file says so, and needs no diff review.
 
+## Next release
+
+The engine is shorter and refuses everything it refused before. What a project can notice:
+- `make remove-owner` changes every file or none, and stops at a recipients file with a key that has no label.
+- `make seal` and `make unlock` also refuse when a branch deleted an engine file that `main` still has.
+- An update target must descend from the pinned release, whatever its number says.
+- `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
+- The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
+- `tests/test_guard.py` expects the `Bash(make add-inventory:*)` deny rule in `.claude/settings.json` (a hand-merge since v0.5.5).
+
 ## v0.5.8 (from v0.5.7)
 
 Shared files changed (`copier update` rewrites them): 2
