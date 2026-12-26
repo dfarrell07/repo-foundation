@@ -1874,6 +1874,15 @@ class Drift(unittest.TestCase):
             (d / ".foundation-managed").write_text("tools/foundation/guard.py\n")
         (self.fresh / "tools" / "foundation" / "guard.py").write_text("clean\n")
 
+    def git(self, *args, at=None):
+        """git in self.root, or in `at`, as a test identity and without the developer's configuration; its output."""
+        return subprocess.run(["git", "-C", str(at or self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                               "commit.gpgsign=false", *args], capture_output=True, text=True, check=True, env=GIT_ENV).stdout.strip()
+
+    def commit_all(self, at=None):
+        self.git("add", "-A", at=at)
+        self.git("commit", "-q", "-m", "x", at=at)
+
     def test_a_shared_file_and_its_mapped_copy_may_not_both_exist(self):
         (self.root / "tools" / "foundation" / "guard.py").write_text("tampered\n")
         (self.root / "other").mkdir()
@@ -1930,20 +1939,14 @@ class Drift(unittest.TestCase):
         """A local template repository with v0.4.0, v0.5.0 and a later commit on main; returns the three commit ids."""
         repo = self.tmp / "tpl"
         repo.mkdir()
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-
-        def git(*a):
-            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                                   *a], capture_output=True, text=True, check=True, env=env).stdout.strip()
-        git("init", "-q", "-b", "main")
+        self.git("init", "-q", "-b", "main", at=repo)
         ids = []
         for n, tag in enumerate(("v0.4.0", "v0.5.0", None)):
             (repo / "f").write_text(f"{n}\n")
-            git("add", "-A")
-            git("commit", "-q", "-m", f"c{n}")
+            self.commit_all(at=repo)
             if tag:
-                git("tag", tag)
-            ids.append(git("rev-parse", "HEAD"))
+                self.git("tag", tag, at=repo)
+            ids.append(self.git("rev-parse", "HEAD", at=repo))
         return repo, ids
 
     def test_an_update_target_must_descend_from_the_pin_in_the_template_repository(self):
@@ -1970,7 +1973,7 @@ class Drift(unittest.TestCase):
                 drift.refuse_downgrade(self.root, "v0.4.0")
 
     def test_update_checks_the_source_before_copier_runs_it_with_trust(self):
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        self.git("init", "-q")
         answers = self.root / ".copier-answers.yml"
         for text in ("_src_path: /tmp/elsewhere\n_commit: v0.5.0\n", "_src_path: https://example.org/o/r\n_commit: v0.5.0\n",
                      "_commit: v0.5.0\n", "_src_path: gh:owner/name\n"):
@@ -2005,13 +2008,12 @@ class Drift(unittest.TestCase):
 
     def committed_answers(self, src, commit="v0.5.0"):
         (self.root / ".copier-answers.yml").write_text(f"_src_path: {src}\n_commit: {commit}\n")
-        for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
-                     "commit.gpgsign=false", "commit", "-qm", "x", "--no-verify"]):
-            subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, check=True)
+        self.git("init", "-q")
+        self.commit_all()
 
     def test_update_refuses_a_source_other_than_origin_mains_before_copier_runs(self):
         self.committed_answers("gh:owner/name")
-        subprocess.run(["git", "-C", str(self.root), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.committed_answers("gh:someone/else")
         ran, raised = self.run_update()
         self.assertEqual(ran, [])
@@ -2039,14 +2041,7 @@ class Drift(unittest.TestCase):
                 drift.check_source(fine, "v0.5.0")
 
     def test_origin_main_without_an_answers_file_is_skipped_in_ci_and_an_unreachable_template_is_refused_clearly(self):
-        def git(*a):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        git("init", "-q", "-b", "main")
-        (self.root / "README").write_text("x\n")
-        git("add", "-A")
-        git("commit", "-q", "-m", "x")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")  # an adoption pull request: main has no answers file yet
+        self.main_with({"README": "x\n"})  # an adoption pull request: main has no answers file yet
         for actions, shown in (("", "drift: origin/main has no"), ("true", "::warning::drift: origin/main has no")):
             with self.subTest(actions=actions), mock.patch.dict(os.environ, {"CI": "true", "GITHUB_ACTIONS": actions}):
                 err = io.StringIO()
@@ -2067,16 +2062,12 @@ class Drift(unittest.TestCase):
 
     def main_with(self, files):
         """A repository whose refs/remotes/origin/main holds `files` (path -> text); HEAD is that commit."""
-        def git(*a):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        git("init", "-q", "-b", "main")
+        self.git("init", "-q", "-b", "main")
         for rel, text in files.items():
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text(text)
-        git("add", "-A")
-        git("commit", "-q", "-m", "x")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
     def test_main_with_the_engine_but_no_answers_file_is_refused(self):
         for engine in ("tools/foundation/seal.py", "foundation.manifest"):
@@ -2111,9 +2102,8 @@ class Drift(unittest.TestCase):
     def test_a_non_utf8_answers_file_on_main_is_refused_not_a_traceback(self):
         self.main_with({".copier-answers.yml": "x\n"})
         (self.root / ".copier-answers.yml").write_bytes(b"_src_path: \xff\n")
-        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        "commit", "-qam", "y"], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        subprocess.run(["git", "-C", str(self.root), "update-ref", "refs/remotes/origin/main", "HEAD"], capture_output=True, check=True)
+        self.commit_all()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         with mock.patch.dict(os.environ, {"CI": "true"}), self.assertRaises(seal.SealError):
             drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
 
@@ -2187,16 +2177,14 @@ class Drift(unittest.TestCase):
     def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(self):
         self.main_with({"README": "x\n"})  # origin/main has no answers file and no engine
         (self.root / ".copier-answers.yml").write_text("_src_path: gh:evil/tpl\n")
-        subprocess.run(["git", "-C", str(self.root), "add", "-A"], capture_output=True, check=True, env=GIT_ENV)
-        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        "commit", "-q", "-m", "y"], capture_output=True, check=True, env=GIT_ENV)
-        subprocess.run(["git", "-C", str(self.root), "tag", "origin/main", "HEAD"], capture_output=True, check=True, env=GIT_ENV)
+        self.commit_all()
+        self.git("tag", "origin/main", "HEAD")
         with mock.patch.dict(os.environ, {"CI": "true"}), contextlib.redirect_stderr(io.StringIO()) as err:
             drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")  # judged on the real ref: an adoption
         self.assertIn("adoption", err.getvalue())
 
     def test_a_missing_origin_main_fails_in_ci_and_passes_elsewhere(self):
-        subprocess.run(["git", "-C", str(self.root), "init", "-q", "-b", "main"], capture_output=True, check=True)
+        self.git("init", "-q")
         for ci, fails in (("true", True), ("", False)):
             with self.subTest(ci=ci), mock.patch.dict(os.environ, {"CI": ci}):
                 if fails:
@@ -2206,14 +2194,7 @@ class Drift(unittest.TestCase):
                     drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
 
     def test_a_source_changed_against_the_merged_branch_is_refused(self):
-        def git(*a):
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                            *a], capture_output=True, check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
-        git("init", "-q", "-b", "main")
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n")
-        git("add", "-A")
-        git("commit", "-q", "-m", "x")
-        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n_commit: v0.5.0\n"})
         drift.check_source_unchanged(self.root, "gh:owner/repo-foundation")
         with self.assertRaises(seal.SealError):
             drift.check_source_unchanged(self.root, "gh:attacker/repo-foundation")
