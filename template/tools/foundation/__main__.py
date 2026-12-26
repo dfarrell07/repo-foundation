@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import drift, history, policy, scan, seal
+from . import drift, guard, history, policy, scan, seal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,8 +60,7 @@ def warn_all(root):
 
 
 def scan_words(root=ROOT):
-    loaded = policy.load(Path(root) / "policy.toml")  # [scan] words (sealed words) and [identifiers] words (names that must not leave)
-    words = list(loaded.get("scan", {}).get("words", [])) + list(loaded.get("identifiers", {}).get("words", []))
+    words = guard.protected_words(policy.load(Path(root) / "policy.toml"))
     # untracked: words that must not be published in policy.toml. In a linked worktree `.git` is a file; the info folder is shared.
     done = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False)
     local = Path(root) / (done.stdout.strip() or ".git") / "info" / "scan-words"  # git's answer is relative to root, or absolute

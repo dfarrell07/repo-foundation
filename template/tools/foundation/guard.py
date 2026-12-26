@@ -430,7 +430,7 @@ WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a 
 
 
 def word_pattern(word):
-    """Regex for one protected word as a whole part. Copied in scan.py (this file runs alone): keep the two the same."""
+    """Regex for one protected word as a whole part (scan.py uses it too)."""
     parts = r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", word.strip()))
     return WORD_LEFT + parts + WORD_RIGHT
 

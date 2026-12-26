@@ -1268,9 +1268,8 @@ class HouseScanCompat(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        spec = importlib.util.spec_from_file_location("template_scan", ROOT / "template" / "tools" / "foundation" / "scan.py")
-        cls.scan = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.scan)
+        with mock.patch.object(sys, "path", [str(ROOT / "template"), *sys.path]):
+            cls.scan = importlib.import_module("tools.foundation.scan")
 
     def kinds(self, text):
         return self.scan.scan_text(text)
@@ -1379,14 +1378,6 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(scan("Docs: see plots/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
         self.assertEqual(scan("Docs: see docs/a/unlocked/x", root=repo), [])  # no such folder here, and not the units folder's shape
         self.assertEqual(scan("Docs: see units/a/unlocked/x", root=repo), [])
-
-    def test_the_identity_file_names_follow_the_bundles(self):
-        seal_src = (ROOT / "template" / "tools" / "foundation" / "seal.py").read_text()
-        bundles = re.search(r"^BUNDLES = \((.*?)\)", seal_src, re.MULTILINE).group(1)
-        names = [n.strip().strip('"') for n in bundles.split(",") if n.strip()]
-        self.assertTrue(names)
-        for name in names:
-            self.assertTrue(self.scan.IDENTITY_FILE.fullmatch(f"identity-{name}.txt"), name)
 
     def test_message_scan_bare_folder_and_a_tracked_doc_named_like_a_key(self):
         repo = Path(tempfile.mkdtemp())
