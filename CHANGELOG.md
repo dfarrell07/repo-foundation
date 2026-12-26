@@ -118,3 +118,7 @@ Shared files changed (`copier update` rewrites them): 1
 - tests/test_hooks_e2e.py (changed)
 
 Project-owned files changed (hand-merge what you want): none
+
+## v0.5.0 and older
+
+What to do by hand when updating from before v0.5.0 is in the README and in docs/upgrading-to-the-quality-tier.md of the v0.5.8 tag.

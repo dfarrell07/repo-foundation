@@ -110,9 +110,8 @@ Delete `recovery.key` and the restored files when done.
 `make foundation-update` (or `V=vX.Y.Z` for a named release) needs a clean working tree. It runs `copier update`, marks conflicts inline,
 rewrites `foundation.manifest` (its first line names the template release) and then prints how the files copier never overwrites differ
 from a fresh render of the new release: `policy.toml`, `Makefile`, `.claude/settings.json`, `AGENTS.md` and the other project-owned
-files. Review `git diff`, take over by hand what you want from that diff, run `make gate`, commit. An old `.claude/settings.json` needs
-hand edits after an update: the Edit deny rules for `/tools/foundation/seal.py`, `/foundation.mk` and `/GNUmakefile`, and the config
-folder name in `Edit(~/.config/{{ project_name }}/**)`.
+files. Review `git diff`, take over by hand what you want from that diff, run `make gate`, commit. The changelog of repo-foundation names the
+hand edits that a release needs.
 
 ## An owner leaves
 

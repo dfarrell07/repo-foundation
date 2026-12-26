@@ -108,7 +108,7 @@ def parse_recipients(text):
 
 
 def check_recipients(name, entries, owners):
-    """Problems with a bundle's recipients (the rules of docs/foundation.md): an owner-only bundle names a primary for
+    """Problems with a bundle's recipients (docs/keys-runbook.md): an owner-only bundle names a primary for
     every owner and one offline recovery key; the agent bundle has an agent key (and may list the owners' keys) and never the
     recovery key."""
     problems = []
