@@ -11,10 +11,9 @@ Standard library only."""
 
 import re
 import subprocess
-import tomllib
 from pathlib import Path
 
-from .guard import DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, word_pattern  # noqa: F401  (WORD_*: a project may use them)
+from .guard import DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_pattern  # noqa: F401  (WORD_*: a project may use them)
 from .seal import BUNDLES
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{8,}")  # an age secret key, as age-keygen prints it
@@ -129,11 +128,7 @@ def path_words(line):
 
 def repo_names(root):
     """(units folder, project name) from policy.toml [repo]. A file that cannot be read, or a bad value, is the gate's to report."""
-    try:
-        with open(Path(root) / "policy.toml", "rb") as f:
-            repo = tomllib.load(f).get("repo", {})
-    except (OSError, ValueError):
-        repo = {}
+    repo = load_policy(root).get("repo", {})
     units = repo.get("units_dir")
     return units if units and isinstance(units, str) else "units", str(repo.get("name") or Path(root).resolve().name.lower())
 
