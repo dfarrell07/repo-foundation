@@ -553,8 +553,6 @@ def check_outbound(tool, tool_input, command, root):
         if word_hit(" ".join(str(v) for v in tool_input.values()), words):
             return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
         return None
-    if command is None:
-        return None
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
     if OUTBOUND.search(command):
