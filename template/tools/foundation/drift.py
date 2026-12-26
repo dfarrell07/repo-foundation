@@ -169,11 +169,11 @@ def check_source_unchanged(root, src, commit=None):
         raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
 
 
-def rerender(root, python=None):
+def rerender(root):
     """Problems after rendering the template again at the commit named in .copier-answers.yml; raises SealError when the render fails."""
     with tempfile.TemporaryDirectory() as tmp:
         # tasks are skipped: the render runs no code of the template; --trust is only what copier asks for a template that has tasks
-        return compare(root, fresh_render(root, tmp, python))
+        return compare(root, fresh_render(root, tmp))
 
 
 # Files copier writes once and never touches again (copier.yml `_skip_if_exists`); an update shows how each differs from a fresh render.
@@ -182,7 +182,7 @@ PROJECT_OWNED = ("policy.toml", "Makefile", ".claude/settings.json", ".gitignore
                  "requirements-audit.in", "requirements-audit.txt")
 
 
-def fresh_render(root, tmp, python=None):
+def fresh_render(root, tmp):
     """Render the template at the commit now named in .copier-answers.yml, with tasks skipped, into `tmp`; returns that folder."""
     answers = read_answers(root)
     src, commit = answers.get("_src_path"), answers.get("_commit")
@@ -191,7 +191,7 @@ def fresh_render(root, tmp, python=None):
     check_source(src, commit)
     check_source_unchanged(root, src, commit)
     fresh = Path(tmp) / "fresh"
-    cmd = [python or sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
+    cmd = [sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=600)
@@ -229,36 +229,26 @@ def descends(src, old, new):
     return True
 
 
-def refuse_downgrade(root, ref):
-    """An update to a release older than the pinned one would bring back the guard and seal code of that release (and its holes), so the
-    new ref (a release, a commit, a branch) must descend from the pinned one in the template repository."""
-    answers = read_answers(root)
-    pinned, src = answers.get("_commit"), answers.get("_src_path") or ""
-    if not ref or not pinned:
-        return
-    check_source(src, ref)
-    if not descends(src, pinned, ref):
-        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
-                        "must be reachable); refusing a possible downgrade of the guard and the engine")
-
-
-def update(root, ref=None, python=None):
+def update(root, ref=None):
     """`copier update` on a clean tree (conflicts marked inline), then the diff of the files copier keeps against a fresh render of the
     new release. Returns the diff lines. The update changes the working tree only: review it and commit it yourself."""
     answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
-    check_source(answers.get("_src_path") or "", answers.get("_commit"))
+    src, pinned = answers.get("_src_path"), answers.get("_commit")
+    check_source(src, pinned)
     if ref:
-        check_source(answers["_src_path"], ref)
-    check_source_unchanged(root, answers["_src_path"], ref or answers["_commit"])
+        check_source(src, ref)
+    check_source_unchanged(root, src, ref or pinned)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")
-    refuse_downgrade(root, ref)
-    cmd = [python or sys.executable, "-m", "copier", "update", "--trust", "--defaults", "--conflict", "inline"]
+    if ref and not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
+        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
+                        "must be reachable); refusing a possible downgrade of the guard and the engine")
+    cmd = [sys.executable, "-m", "copier", "update", "--trust", "--defaults", "--conflict", "inline"]
     if ref:
         cmd += ["--vcs-ref", ref]
     done = subprocess.run(cmd, cwd=root, check=False)
     if done.returncode:
         raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
     with tempfile.TemporaryDirectory() as tmp:
-        return kept_file_diffs(root, fresh_render(root, tmp, python))
+        return kept_file_diffs(root, fresh_render(root, tmp))

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import time
 import unittest
 from pathlib import Path
@@ -1603,6 +1604,32 @@ class Bundles(unittest.TestCase):
         self.assertIn("make approve", shown)
         self.assertNotIn(key, self.recipients_text())
 
+    def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        (outside / "agent.key").write_text("an older key\n")
+        steps = (
+            (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup", "serial": None}, [], "a primary or a spare"),
+            (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare", "serial": None}, [], "unknown owner"),
+            (cli.cmd_remove_owner, {"name": "nobody"}, [], "is not an owner"),
+            (cli.cmd_remove_owner, {"name": "alpha"}, ["alph"], "not confirmed"),
+            (cli.cmd_agent_key, {"out": str(outside / "agent.key")}, [], "exists or is inside the repository"),
+            (cli.cmd_agent_key, {"out": str(self.tmp / "docs" / "agent.key")}, [], "exists or is inside the repository"),
+        )
+        before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
+        for step, args, answers, said in steps:
+            with self.subTest(step=step.__name__, args=args), mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
+                with self.assertRaisesRegex(seal.SealError, said):
+                    self.run_cli_step(step, types.SimpleNamespace(unit="x", **args), answers)
+        with mock.patch.object(cli, "owners", return_value=["alpha"]), mock.patch.object(cli, "need_person"):
+            with self.assertRaisesRegex(seal.SealError, "the last owner"):
+                cli.cmd_remove_owner(types.SimpleNamespace(name="alpha"))
+        for made in (subprocess.CompletedProcess([], 1, "", "Public key: age1" + "q" * 30), subprocess.CompletedProcess([], 0, "", "")):
+            with self.subTest(made=made), mock.patch.object(seal, "run_tool", return_value=made):
+                with self.assertRaisesRegex(seal.SealError, "nothing added"):
+                    self.run_cli_step(cli.cmd_agent_key, types.SimpleNamespace(unit="x", out=str(outside / "new.key")), [])
+        self.assertEqual({p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}, before)
+
     def paper(self, secret_line="AGE-SECRET-KEY-1" + "Q" * 40):
         """Mocked age tools for recovery-key: age-keygen prints the secret, age -p armors it, age -d reads the paper back."""
         pub = "age1" + "r" * 30
@@ -1700,10 +1727,10 @@ class UnitFolder(unittest.TestCase):
         (root / "units" / "case_one").mkdir(parents=True)
         self.assertEqual(cli.unit_dir(root, "case_one").name, "case_one")
         self.assertEqual(cli.unit_dir(root, None).name, "case_one")  # the only unit
-        with self.assertRaises(seal.SealError):
-            cli.unit_dir(root, "Case_One")
-        with self.assertRaises(seal.SealError):
-            cli.unit_dir(root, "_x")
+        for bad, said in (("Case_One", "lowercase letters"), ("_x", "lowercase letters"), ("../units", "lowercase letters"),
+                          ("case_two", "no such")):
+            with self.subTest(unit=bad), self.assertRaisesRegex(seal.SealError, said):
+                cli.unit_dir(root, bad)
 
 
 class Pure(unittest.TestCase):
@@ -1909,6 +1936,17 @@ class Drift(unittest.TestCase):
         (self.root / ".foundation-paths").write_text("tools/foundation/guard.py link/guard.py\n")
         self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "cannot be mapped" in p])
 
+    def test_a_target_that_leaves_the_checkout_reads_as_an_option_or_is_a_symlink_is_refused(self):
+        (self.root / "real.py").write_text("clean\n")
+        (self.root / "link.py").symlink_to("real.py")
+        for to, why in ((str(self.root / "real.py"), "is relative"), ("tools/../real.py", "has no .. part"), ("-real.py", "start with -"),
+                        ("link.py", "not a symlink")):
+            with self.subTest(to=to):
+                self.assertIn(why, drift.unmappable(self.root, "tools/foundation/guard.py", to))
+        self.assertIsNone(drift.unmappable(self.root, "tools/foundation/guard.py", "real.py"))
+        (self.root / "tools" / "foundation" / "guard.py").symlink_to("nowhere")
+        self.assertIn("both exist", drift.unmappable(self.root, "tools/foundation/guard.py", "real.py"))
+
     def test_a_missing_or_extra_shared_file_is_named(self):
         (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\ntools/foundation/new.py\n")
         (self.root / ".foundation-managed").write_text((self.fresh / ".foundation-managed").read_text())
@@ -1951,26 +1989,12 @@ class Drift(unittest.TestCase):
 
     def test_an_update_target_must_descend_from_the_pin_in_the_template_repository(self):
         repo, (old, mid, new) = self.template_repo()
-        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0-1-g{new[:7]}\n")
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
-            for older in (old, old[:12], mid, "v0.4.0", "v0.5.0"):
-                with self.subTest(older=older), self.assertRaises(seal.SealError):
-                    drift.refuse_downgrade(self.root, older)
-            for fine in (new, "main", None):  # None: the newest release, which copier picks
-                drift.refuse_downgrade(self.root, fine)
-            for unknown in ("no-such-ref", "0" * 40):
-                with self.subTest(unknown=unknown), self.assertRaises(seal.SealError):
-                    drift.refuse_downgrade(self.root, unknown)
-        (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: {mid}\n")  # a commit id as the pin
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
-            with self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, old)
-            drift.refuse_downgrade(self.root, new)
-            (self.root / ".copier-answers.yml").write_text(f"_src_path: {repo}\n_commit: v0.5.0\n")  # a release, to itself and a later one
-            for fine in ("v0.5.0", f"v0.5.0-1-g{new[:7]}"):
-                drift.refuse_downgrade(self.root, fine)
-            with self.assertRaises(seal.SealError):
-                drift.refuse_downgrade(self.root, "v0.4.0")
+        after = f"v0.5.0-1-g{new[:7]}"  # how copier names a pin between two releases
+        for pinned, older, fine in ((after, (old, old[:12], mid, "v0.4.0", "v0.5.0", "no-such-ref", "0" * 40), (new, "main")),
+                                    (mid, (old,), (new,)), ("v0.5.0", ("v0.4.0",), ("v0.5.0", after)), ("no-such-pin", ("main",), ())):
+            for ref in older + fine:
+                with self.subTest(pinned=pinned, ref=ref):
+                    self.assertEqual(drift.descends(str(repo), pinned, ref), ref in fine)
 
     def test_update_checks_the_source_before_copier_runs_it_with_trust(self):
         self.git("init", "-q")
@@ -2030,7 +2054,14 @@ class Drift(unittest.TestCase):
         self.committed_answers(repo, f"v0.5.0-1-g{new[:7]}")
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
             ran, raised = self.run_update("main")
-        self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "main"]], raised)
+            self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "main"]], raised)
+            ran, raised = self.run_update("v0.4.0")
+            self.assertEqual(ran, [])
+            self.assertIn("is not shown to be newer than the pinned", raised)
+            (self.root / "unsaved").write_text("x\n")
+            ran, raised = self.run_update("main")
+            self.assertEqual(ran, [])
+            self.assertIn("needs a clean working tree", raised)
 
     def test_dot_segments_are_not_a_github_source(self):
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": ""}):
@@ -2049,16 +2080,10 @@ class Drift(unittest.TestCase):
                     drift.check_source_unchanged(self.root, "gh:owner/repo-foundation", "v0.5.0")
                 self.assertTrue(err.getvalue().startswith(shown), err.getvalue())
                 self.assertIn("adopts gh:owner/repo-foundation at v0.5.0", err.getvalue())
-        (self.root / ".copier-answers.yml").write_text("_src_path: gh:owner/repo-foundation\n_commit: v0.5.0-1-gabc1234\n")
         for failure in (subprocess.TimeoutExpired("git", 1), FileNotFoundError("git")):
             with self.subTest(failure=failure), mock.patch.object(drift.subprocess, "run", side_effect=failure):
-                with self.assertRaises(seal.SealError):
-                    drift.refuse_downgrade(self.root, "main")
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": "/nonexistent/tpl"}):
-            (self.root / ".copier-answers.yml").write_text("_src_path: /nonexistent/tpl\n_commit: v0.5.0\n")
-            with self.assertRaises(seal.SealError) as caught:
-                drift.refuse_downgrade(self.root, "main")
-            self.assertIn("is not shown to be newer than the pinned", str(caught.exception))
+                self.assertFalse(drift.descends("gh:owner/repo-foundation", "v0.5.0", "main"))
+        self.assertFalse(drift.descends("/nonexistent/tpl", "v0.5.0", "main"))
 
     def main_with(self, files):
         """A repository whose refs/remotes/origin/main holds `files` (path -> text); HEAD is that commit."""
