@@ -14,50 +14,28 @@ from pathlib import Path
 from .seal import SealError
 
 
-QUOTED = re.compile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^']|'')*'")  # one complete YAML double- or single-quoted scalar
-STRICT_KEYS = ("_src_path", "_commit")  # the keys the check relies on: their values must read the same everywhere
+# One line of the answers file: a plain key, then nothing, a plain value or one quoted without quotes or backslashes inside. ` ++` takes
+# every space, so a second one cannot hide the first character of the value (`key:  [a`).
+ANSWER = re.compile(r"""([A-Za-z_]\w*):(?: ++('[^'"\\]*'|"[^'"\\]*"|(?![-#,%@`?{}\[\]&*!|>])(?:(?! #|: )[^'"])+?))? *""")
 
 
 def parse_answers(text, where="the answers file"):
-    """The top-level `key: value` lines of a .copier-answers.yml, read strictly so that this reading and copier's YAML reading cannot
-    differ (the engine has no YAML library, so the file is restricted to the plain shape copier writes): every top-level line is a plain
-    `key: value`; a repeated key, a quoted or explicit key, a space before the colon, a flow mapping or sequence, an anchor, tag, alias or
-    block scalar, a nested quote, a document marker and a continuation line that does not follow an empty `key:` are refused. Comments and
-    blank lines are skipped; indented and `- ` lines are the body of the empty `key:` before them."""
-    found, open_body = {}, False
+    """The `key: value` lines of a .copier-answers.yml, read strictly so that this reading and copier's YAML reading cannot differ (the
+    engine has no YAML library): anything but the plain shape copier writes for this template's answers, or a repeated key, is refused."""
+    found = {}
     for line in text.splitlines():
-        if not line.strip() or line.startswith("#"):
+        if not line.strip(" ") or line.startswith("#"):
             continue
-        if line.startswith((" ", "- ")):
-            if not open_body:
-                raise SealError(f"drift: {where} has a line that does not belong to any key ({line[:40]!r}); refusing")
-            if any(c in line for c in "'\"[]{}&*!|>?"):  # a quote or flow bracket here could swallow the keys after it
-                raise SealError(f"drift: {where} has a quote or special character in a list or mapping body ({line[:40]!r}); refusing")
-            continue
-        match = re.fullmatch(r"([A-Za-z_]\w*):(?:[ ]+(.*?))?[ ]*", line)
+        match = ANSWER.fullmatch(line)
         if not match:
             raise SealError(f"drift: {where} has a line that is not a plain key: value ({line[:40]!r}); refusing")
-        key, value = match.group(1), match.group(2) or ""
-        if key in found:
-            raise SealError(f"drift: {where} repeats the key {key}; refusing")
-        if value[:1] in ("'", '"'):
-            if not QUOTED.fullmatch(value):
-                raise SealError(f"drift: {where} has a quoted value for {key} that does not end on its line; refusing")
-            if key in STRICT_KEYS and ("'" in value[1:-1] or '"' in value[1:-1] or "\\" in value):
-                raise SealError(f"drift: {where} has a quoted value for {key} that is not plain; refusing")
-            value = value[1:-1]
-        elif value[:1] in tuple("{[&*!|>%@`?") or (key in STRICT_KEYS and (value[:1] in ("-", "#") or " #" in value or ": " in value
-                                                                          or "'" in value or '"' in value)):
-            raise SealError(f"drift: {where} has a value for {key} that is not plain; refusing")
-        if key in STRICT_KEYS and not value:
-            raise SealError(f"drift: {where} has an empty {key}; refusing")
-        found[key] = value
-        open_body = not value
+        if match[1] in found:
+            raise SealError(f"drift: {where} repeats the key {match[1]}; refusing")
+        found[match[1]] = (match[2] or "").strip("'\"")
     return found
 
 
 def read_answers(root):
-    """`_src_path` and `_commit` (and the other simple `key: value` lines) of .copier-answers.yml."""
     path = Path(root) / ".copier-answers.yml"
     try:
         text = path.read_text(encoding="utf-8")

@@ -2038,11 +2038,12 @@ class Drift(unittest.TestCase):
                      "_src_path: a\n\"_src_path\": b\n", "_src_path: a\n{_src_path: b}\n", "---\n_src_path: a\n",
                      " {\n_src_path: gh:o/r\n ,\n_commit: v1\n , _src_path: gh:evil/tpl\n }\n", "_src_path: \"'gh:o/r'\"\n",
                      "_src_path: gh:o/r\n  more\n", "_src_path: &a gh:o/r\n", "_src_path: gh:o/r # x\n", "foo:\n  bar: [a,\n_commit: v9]\n", "_commit:\n- v0\n", "k: \"abc\\\"\n_src_path: gh:evil/r\nz: y\"\n", "k: 'abc''\n_src_path: gh:evil/r\nz: y'\n",
-                     "foo:\n  \"abc\n_src_path: gh:evil/r\nz: y\"\n", "_src_path: \"gh:o/r\n"):
+                     "foo:\n  \"abc\n_src_path: gh:evil/r\nz: y\"\n", "_src_path: \"gh:o/r\n", "list:\n  - a\n", "list:\n- b\n",
+                     "_src_path: gh:o/r\n \u00a0\n", "k: it's\n", "k: - x\n"):
             with self.subTest(text=text), self.assertRaises(seal.SealError):
                 drift.parse_answers(text)
-        self.assertEqual(drift.parse_answers("# c\n_src_path: 'gh:o/r'\n_commit: v1\nlist:\n  - a\n- b\n"),
-                         {"_src_path": "gh:o/r", "_commit": "v1", "list": ""})
+        self.assertEqual(drift.parse_answers("# c\n\n_src_path: 'gh:o/r'\n_commit: v1 \nowners: alpha, beta\nempty: ''\nnone:\nyes: true\n"),
+                         {"_src_path": "gh:o/r", "_commit": "v1", "owners": "alpha, beta", "empty": "", "none": "", "yes": "true"})
 
     def test_such_a_file_on_the_working_tree_and_on_main_is_refused(self):
         self.main_with({".copier-answers.yml": "_src_path: gh:owner/repo-foundation\n_src_path : gh:evil/tpl\n"})
