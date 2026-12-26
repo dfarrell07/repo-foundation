@@ -247,7 +247,7 @@ CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
 CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
-    r"(?<![\w-])g?make(?![\w-])[^;&|\n]*?(?<=[\s'\"])"
+    r"(?<![\w-])g?make(?![\w-])(?:(?!(?<![\w-])g?make(?![\w-]))[^;&|\n])*?(?<=[\s'\"])"  # up to the next `make`: linear on a long line
     r"(?:seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)"
     r"(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
@@ -371,13 +371,14 @@ def writes_self(text):
                               r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
 
 
-AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)[^;&|\n]*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
+AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
     rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )
-GIT_ALIAS = re.compile(r"(?<![\w.-])git(?![\w-]).*(?<![\w-])alias\.[\w-]", re.I | re.S)  # an alias can hide `commit -n`
+GIT_ALIAS = re.compile(  # an alias can hide `commit -n`
+    r"(?<![\w.-])git(?![\w-])(?:(?!(?<![\w.-])git(?![\w-])).)*(?<![\w-])alias\.[\w-]", re.I | re.S)
 GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"}
 
 
@@ -394,6 +395,175 @@ READ_HINT = "to look at a file use the Read tool, to search use Grep: both check
 
 
 MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
+
+
+# --- plain commands ----------------------------------------------------------------------------------------------------
+# A command is plain when all of it is understood here: words that are bare or quoted, with nothing for the shell to expand but a glob
+# inside a word, separators and simple redirects. Only a plain command is read more leniently than it is written:
+# - a worktree Claude Code made, a project's own script and a checker that only reads are taken for what they are (`spelled_out`);
+# - when it is also made only of the programs and options listed here, nothing in it runs or opens a commit message, a search pattern or the
+#   body of a heredoc, so each of these is left out (`carried`).
+# Any other command is checked exactly as it is written.
+BARE = r"(?:~(?=/)|[\w./:@%+,^-])[\w./:=@%+,^~*?-]*+"
+ATOM = re.compile(rf"""[ \t]++ | (?P<end>&&|\|\||[;|\n])
+  | [0-9]?>&[0-9](?=[\s;|]|$) | [0-9]?>>?\ ?/dev/null(?=[\s;|]|$)
+  | (?P<aside>[0-9]?>>?\ ?/tmp/[\w-][\w.-]*+)(?=[\s;|]|$)  # a file that reaches nothing here
+  | (?P<into>>>?\ ?{BARE})(?=[\s;|]|$)
+  | <<\ ?'(?P<tag>\w+)'(?P<file>(?:\ *>>?\ ?{BARE})?)\ *\n(?:(?!(?P=tag)(?:\n|$)).*\n)*+(?P=tag)(?=\n|$)
+  | (?P<word>"\$\(cat\ <<'(?P<mark>\w+)'\n(?P<text>(?:(?!(?P=mark)\n).*\n)*+)(?P=mark)\n[ \t]*\)"
+    |(?:'[^']*+'|"[^"$`\\]*+"|{BARE})++)(?=[\s;|&]|$)
+""", re.X)
+
+NONE = r"(?!)"
+GREP = (r"--exclude(?:-dir)?", r"-[ABCm]|--include",
+        r"-[abchilnoqrsvwxzEFGHILPRTU]+|-[ABCm]?[0-9]+|--(?:colou?r|line-number|ignore-case|cached|untracked)")
+GIT_FLAG = r"--(?:signoff|amend|no-edit|all|quiet|verbose|allow-empty|oneline|stat|graph|decorate|patch|name-only|list)"
+GH = (r"-[tb]|--title|--body|--notes", r"-[BHRlarF]|--(?:base|head|repo|label|assignee|reviewer|body-file|notes-file|milestone)",
+      r"-d|--(?:draft|fill|squash|merge|rebase|delete-branch|approve|comment|request-changes|prerelease|latest)")
+OPTIONS = {  # program: its options with a value that is text (or a folder to stay out of), with another value, without one
+    "git commit": (r"-[asvq]*m|--message", r"-F|--file|--author|--date|--fixup", rf"-[asvq]+|{GIT_FLAG}"),
+    "git tag": (r"-[as]*m|--message", r"-F|--file|--sort", rf"-[aslf]+|{GIT_FLAG}"),
+    "git log": (r"--grep", r"-n|--format|--author|--since|--until", rf"-p|-[0-9]+|{GIT_FLAG}"),
+    "git push": (NONE, NONE, r"-[uf]+|--(?:force-with-lease|set-upstream|tags|delete|dry-run)"),
+    "git pull": (NONE, NONE, r"--(?:rebase|ff-only|prune)"), "git fetch": (NONE, NONE, r"--(?:prune|tags|all)"),
+    "gh pr": GH, "gh issue": GH, "gh release": GH, "grep": GREP, "egrep": GREP, "fgrep": GREP, "git grep": (NONE, *GREP[1:]),
+    "rg": (NONE, r"-[ABCmtTgrEMj]|--(?:type|glob|context|max-count|color)",
+           r"-[chilnopqsuvwxFHILNPSU]+|-[ABCm]?[0-9]+|--(?:hidden|no-ignore|files-with-matches|line-number|ignore-case)"),
+    "jq": (NONE, NONE, r"-[rcesnMS]+"), "ls": (r"--ignore", NONE, r"-(?:(?![ITw])\w)+|--color"),
+    "find": (r"-not -(?:path|name)", r"-(?:path|name|iname|type|maxdepth|mindepth|newer|mtime|size)", r"-print0?|-o|-prune|-empty"),
+    "which": (NONE, NONE, r"-a"), "type": (NONE, NONE, NONE), "command -v": (NONE, NONE, NONE),
+    "git check-ignore": (NONE, NONE, r"-[vq]+"),
+}
+FIRST_IS_TEXT = {"grep", "egrep", "fgrep", "git grep", "rg", "jq"}  # the pattern or the filter; of the next, every word is only a name
+ONLY_NAMES = {"which", "type", "command -v", "git check-ignore"}
+QUIET = re.compile(  # programs that run nothing they are given: their words stay, and are checked
+    r"cd|cat|head|tail|wc|uniq|cut|echo|printf|true|pwd|diff|test|mkdir|touch|sha256sum"
+    r"|git (?:add|status|diff|show|switch|checkout|branch|stash|blame|rev-parse|ls-files|merge|restore|rm|mv|worktree)")
+RUNNER = re.compile(  # programs that run code of the project, but no text of this command, unless a file or a pipe brings it
+    r"make(?: [\w./][\w=./-]*)*|(?:source|\.) \S+/activate|(?:\S*/)?python3?(?: -[IP])* (?:-m [\w.]+|[\w./][\w./-]*\.py)(?: .*)?", re.S)
+READER = re.compile(  # commands with a name that can write, which here only read their arguments
+    r"(?:\S*/)?python3?(?: -[IP])* (?:-m (?:ruff check|mypy|compileall)(?: (?:-q|[\w./][\w./-]*))*"
+    r"|tools/foundation/launch\.py tools\.(?!foundation)\w+(?: [\w=-]+)*)"
+    r"|cp(?: -[ap]+)? [\w./][\w./-]* /tmp/[\w-]+\.(?:py|toml|json|mk|md|txt|bak)")
+NESTED = re.compile(rf"(?:~/|/)?(?:(?!(?:{NAME})/)[\w.-]+/)*\.claude/(?:worktrees|projects)/[\w-][\w.-]*(?=(?:/[^*?]*)?$)", re.I)
+IN_GIT = re.compile(r"(?:^|/)\.git(?:/(?!\*)|$)", re.I)  # Git's own files hold messages, settings and hooks
+SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re.I)  # a redirect out of the folder or into such settings
+OWN_SCRIPT = re.compile(r"((?:/|~/)?(?:[\w-][\w.-]*/)+)(?:guard|seal|scan|history|drift|launch)\.py")
+
+COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies into a worktree
+    r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/[\w./-]+$)"
+    r"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|tee|dd|patch|rm(?=.*\.claude/))(?!\S)", re.S)
+LOSES = re.compile(r"(?=.*\.claude/projects/).*?(?<![\w-])(?:rm|truncate)(?!\S)", re.S)
+
+
+def plain_commands(command):
+    """The commands of a plain command as [(separator before, words as (written, value), redirects, "file" or "heredoc")], or None."""
+    found, words, into, body, before, at = [], [], [], "", "", 0
+    while at < len(command):
+        atom = ATOM.match(command, at)
+        if not atom:
+            return None
+        if atom["mark"] and ")" in atom["text"] and re.search(r'[`$"\\]', atom["text"]):
+            return None  # the bash of a Mac (3.2) may end `$(` at a bracket in the text, and run what follows
+        if atom["word"]:
+            words.append((atom["word"], re.sub(r"'([^']*)'|\"([^\"]*)\"", lambda m: m[1] or m[2] or "", atom["word"])))
+        elif atom["into"] or atom["aside"]:
+            into.append(atom["into"] or "")
+            body = body or "file"
+        elif atom["tag"]:
+            into.append(atom["file"])
+            body = "heredoc"
+        elif atom["end"] and (words or into or atom["end"] != "\n"):  # a line may go on after `|` or `&&`
+            found.append((before, words, into, body))
+            words, into, body, before = [], [], "", atom["end"]
+        at = atom.end()
+    return [*found, (before, words, into, body)]
+
+
+def spelled_out(words, copies):
+    """The words as written, but for a worktree, a project's own script and the name of a program that only reads."""
+    if READER.fullmatch(" ".join(value for _, value in words)):
+        words = [("read", "read"), *words[1:]]
+    out = []
+    for raw, value in words:
+        script = OWN_SCRIPT.fullmatch(value) if len(value) < 1000 else None  # a longer word is no path, and would take long
+        if copies or len(value) >= 1000:
+            out.append(raw)
+        elif script and "foundation" not in value.casefold():
+            out.append(f"{script[1]}own.py")
+        else:
+            out.append(NESTED.sub("nested", raw) if NESTED.match(raw) else raw)
+    return out
+
+
+def carried(words, texts):
+    """`texts` (a command's words, to be checked) with TEXT for what the command only carries. None: a program or option not listed."""
+    values = [value for _, value in words]
+    skip = 2 if values[:2] == ["git", "-C"] else 0
+    name = " ".join([values[0], *values[skip + 1:skip + 2]])
+    skip += 2
+    if name not in OPTIONS and not QUIET.fullmatch(name):
+        name, skip = values[0], 1
+    if name not in OPTIONS:  # of these, some options take a list of files, or write one
+        return texts if QUIET.fullmatch(name) and not any(re.match(r"--(?:o|stdin|pathspec-f)", value) for value in values) else None
+    text, valued, flags = OPTIONS[name]
+    out, first, options, at, last = texts[:skip], name in FIRST_IS_TEXT, True, skip, 0
+    while at < len(words):
+        value, raw = values[at], texts[at]
+        at += 1
+        if options and value == "-not" and at < len(words):
+            value, raw, at = f"-not {values[at]}", f"-not {texts[at]}", at + 1
+        option, given, _ = value.partition("=")
+        if options and value == "--":
+            options = False
+            out.append(raw)
+        elif not options or not value.startswith("-") or value == "-":
+            if value.startswith("$(") or first and name == "jq" and re.search(r"\b(?:import|include)\b", value):
+                return None  # what `$(...)` gives may start with a dash; these two words of jq open a file
+            last = at if first or name in ONLY_NAMES else last
+            out.append("TEXT" if last == at else raw)
+            first = False
+        elif re.fullmatch(text, option) and (given or name != "ls"):  # on a Mac, `ls notes --ignore x` lists x
+            out.append(f"{option} TEXT")
+            at += not given
+            last = at
+        elif re.fullmatch(valued, option):
+            if not given and at < len(words) and values[at].startswith("-"):
+                return None  # some programs take no value there
+            out += [raw] if given else [raw, *texts[at:at + 1]]
+            at += not given
+        elif re.fullmatch(flags, option):
+            out.append(raw)
+        else:
+            return None
+    # a glob may stand for several words: up to the last text left out, nothing would be where it seems
+    return None if any(re.search(r"[*?]", re.sub(r"'[^']*'|\"[^\"]*\"", "", raw)) for raw in texts[:last]) else out
+
+
+def said(command):
+    """What the checks read of a command: the command as it is written, or a plain one without what it only names or carries."""
+    commands = plain_commands(command)
+    if commands is None or any(any(".." in value.split("/") or IN_GIT.search(value) for _, value in words) or any(map(SETS_UP.search, into))
+                               for _, words, into, _ in commands):
+        return command
+    plain = [" ".join(value for _, value in words) for _, words, _, _ in commands]
+    copies = any(COPIES.match(line) and not READER.fullmatch(line) for line in plain) or LOSES.match(command)
+    written = [spelled_out(words, copies) for _, words, _, _ in commands]
+    lean, runs, saves, heredoc = [], False, False, "$(" in command
+    for (before, words, _, body), texts, line in zip(commands, written, plain, strict=True):
+        less = carried(words, texts) if words else []
+        if less is None and before != "|" and body != "heredoc" and RUNNER.fullmatch(line):
+            less, runs = texts, True
+        elif body:
+            saves = True
+        heredoc = heredoc or body == "heredoc"
+        lean.append(less)
+    if runs and saves or None in lean and heredoc:  # what the command holds could be run or opened
+        return command
+    if None in lean:
+        lean = written
+    return "".join(f"{before} {' '.join([*texts, *into])} "
+                   for (before, _, into, _), texts in zip(commands, lean, strict=True)).strip()
 
 
 def check_command(command):
@@ -563,7 +733,7 @@ def check_outbound(tool, tool_input, command, root):
         if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
             return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
                     "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
-    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(command, words):
+    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(tool_input["command"], words):
         return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
                 "web request or PR text: leave it out")
     return None
@@ -603,6 +773,8 @@ def check_unrecognised(tool, tool_input, cwd, root):
             continue
         values = value if isinstance(value, list) else [value]
         for item in values:
+            if item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
+                continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
                 paths.append(item)
             elif kind == "path":
@@ -641,14 +813,16 @@ def decide(event, root=ROOT):
         glob_filter = text_field(tool_input, "glob", required=False)  # Grep's file filter
         found = check_path(where, cwd, False, root) if where else None
         for text in (pattern if tool == "Glob" else None, glob_filter):
-            found = found or (check_pattern(text) if text else None)
+            leaves_out = tool == "Grep" and text and re.fullmatch(r"![^\s,!]+", text)  # one glob: a list may also hold one to search
+            found = found or (check_pattern(text) if text and not leaves_out else None)
         if found:
             return found
         base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command")
-    return check_command(command) or check_outbound(tool, tool_input, command, root)
+    text = command if tool == "PowerShell" else said(command)
+    return check_command(text) or check_outbound(tool, tool_input, text, root)
 
 
 def main(stream=None, root=ROOT):

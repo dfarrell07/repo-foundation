@@ -8,7 +8,8 @@ for a person. Neither replaces file permissions.
 1. **Permission rules** (`permissions.deny`): Claude Code itself refuses Read and Edit/Write on
    `{{ units_dir }}/*/unlocked/**`, `private/**`, `originals/**`, `identity*`, `*.key`, `*.pem` and
    `~/.config/{{ project_name }}/**` (the approval store and identity files), and Edit/Write on `{{ units_dir }}/*/sealed/**`. It also
-   refuses `make seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update` and `python3 -m tools.foundation` (also through `launch.py`).
+   refuses `make seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update` and
+   `python3 -m tools.foundation` (the hook refuses these too, also through `launch.py` or with options before the target).
    Reading `*.age` files is allowed: they are ciphertext.
 2. **A PreToolUse hook** (`tools/foundation/guard.py`) runs before every tool call and exits 2 to block:
    - Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the path is resolved before the check (`~`, `$HOME`, `..`,
@@ -31,7 +32,7 @@ for a person. Neither replaces file permissions.
      protected.
    - Any other tool: every field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or
      `target` (`sourceFile`, `dest_uri`; not `file_text`), is checked like a file path. A `path` field that is not text
-     (or a list of text) is refused.
+     (or a list of text) is refused. An empty or null one counts as left out, and an `http(s)` address outside a `path` field is not a file.
    - Bash, Monitor, PowerShell: see below.
    - Input that is not valid JSON, or a checked tool call with a missing or retyped field, is blocked. So is a crash of
      the guard or a missing Python (the hook command ends in `|| exit 2`; other failure statuses would let the call through).
@@ -84,11 +85,21 @@ quoted word without a slash (`grep 'private' notes.md`) is not looked at either.
 - Absolute paths under `/tmp`, `/var`, `/usr`, `/opt`, `/etc` and the macOS system paths: only a plain one, with no `..`
   part, brace, `*`, `?`, `[`, `$`, `~`, backtick, backslash or quote character.
 
-Commit messages and PR text are not skipped (parsing them kept leaving holes). A command whose text names a protected
-folder or file is refused even inside `git commit -m '...'` or `gh pr create --body '...'`. Write the message to a file
-with the Write tool and run `git commit -F file` (or `gh ... --body-file file`), or avoid the protected words. The same
-holds for `.claude/guard.py`: a commit message that names it next to a writing word (`rm`, `cp`, `tar`, `node`, ...) is
-refused, and the refusal says to use `git commit -F file`. Read-only commands over `.claude` that use a writing
+A plain command is read more leniently. Plain means that the guard understands every character: bare or quoted words with nothing for the
+shell to expand but a glob inside a word, separators, a redirect to a file, a heredoc with a quoted delimiter. No `$`, backtick, backslash,
+comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and nothing in `.git/` or a Git config file. PowerShell is never plain. In such a command:
+
+- A worktree under `.claude/worktrees/`, the notes under `~/.claude/projects/` and a project's own `tools/demo/scan.py` are not the settings
+  or the engine, unless a program like `cp` or `rsync` could put it over a shared file. `python3 -m ruff check`, `mypy` and `compileall` without other options, the project's modules through `launch.py`, and a `cp` to a
+  file directly in `/tmp` only read.
+- When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python module and
+  the like), these are text and are not checked: the message of `git commit`, `git tag` and `gh pr|issue|release`, `git log --grep`, the pattern
+  of a search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. One program
+  or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, and the whole
+  command is checked as it is written.
+
+`[scan]` and `[identifiers]` words are looked for in all of it. A message that is refused goes into a file: `git commit -F file`, or
+`gh ... --body-file file`. Read-only commands over `.claude` that use a writing
 program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose output is redirected, and the like) may be refused too: read the file with Read.
 
 Reading the guard and the settings is allowed (`cat`, `sed -n`, `git diff`, `python3 -I tools/foundation/guard.py <
