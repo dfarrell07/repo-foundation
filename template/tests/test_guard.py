@@ -367,6 +367,14 @@ class Search(GuardCase):
         self.assert_allowed("Glob", {"pattern": "**/*.md", "path": "notes"})
         self.assert_allowed("Glob", {"pattern": "*.md", "path": ".."}, cwd=self.root / "notes")  # the project root itself
 
+    def test_a_search_or_a_tool_call_without_a_usable_folder_is_refused(self):
+        for start in ("$NOT_SET_HERE/x", "a`b"):
+            self.assert_blocked("Glob", {"pattern": f"{start}/*.md"})
+        for cwd in ("relative/folder", None):
+            with self.subTest(cwd=cwd), self.assertRaisesRegex(ValueError, "no absolute cwd"):
+                guard.decide({"tool_name": "SomeTool", "tool_input": {"path": "a.md"}, "cwd": cwd}, self.root)
+        self.assert_blocked("Read", {"file_path": "notes/identity-files/a.txt"})  # a key name as a folder of this project
+
     def test_malformed_search_input(self):
         for tool, tool_input in (("Glob", {}), ("Glob", {"pattern": 1}), ("Grep", {}), ("Grep", {"pattern": "x", "path": 3}),
                                  ("Grep", {"pattern": "x", "glob": ["a"]})):
@@ -643,6 +651,19 @@ class Shell(GuardCase):
             with self.subTest(tool_input=tool_input), self.assertRaises(ValueError):
                 self.why("Bash", tool_input)
 
+    def test_a_write_after_a_change_into_a_protected_folder_is_refused_and_a_read_is_not(self):
+        for command in ("cd .claude && echo x > settings.json", "cd tools/foundation; echo x >> notes"):
+            self.assert_blocked("Bash", {"command": command})
+        for command in ("cd .claude && ls 2>/dev/null", "cd .githooks && ls 2>&1", "cat t*/foundation", "ls tools/*", "git add ':!tools'",
+                        "git checkout main", "git checkout main -- docs", "git restore docs/a.md", "git clean -n docs"):
+            self.assert_allowed("Bash", {"command": command})
+
+    def test_quoting_does_not_hide_a_skipped_hook_or_a_protected_word(self):
+        self.assert_blocked("Bash", {"command": "git commit --no-\"verify\" -m x"})
+        self.write_policy('[net]\nallow = ["docs.python.org"]\n[scan]\nwords = ["alarm"]\n')
+        self.assert_blocked("Bash", {"command": "curl https://docs.python.org/?q=alarm"})
+        self.assert_allowed("Bash", {"command": "curl 'https://docs.python.org/?q=a&b=2'"})
+
     def test_the_known_soft_spots_are_documented_as_soft(self):
         # These pass on purpose: Bash is a soft boundary (docs/guard.md). A change that starts catching them needs the docs updated.
         for command in ("cat pri\"\"vate/a.pdf", "cat priv*/a.pdf", "d=pri; cat ${d}vate/a.pdf", "ln -s ~/proj /tmp/s; cat /tmp/s/private/a"):
@@ -723,7 +744,8 @@ class Settings(unittest.TestCase):
         rules += [f"Edit(/{units}/*/sealed/**)", "Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)",
               "Edit(/foundation.mk)", "Edit(/GNUmakefile)", "Edit(/.claude/**)", "Edit(/policy.toml)", "Edit(/.githooks/**)",
               "Edit(/tools/foundation/**)"]
-        rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-yubikey", "recovery-key", "agent-key")]
+        rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-inventory", "add-yubikey",
+                                                          "recovery-key", "agent-key")]
         rules += ["Bash(python3 -m tools.foundation:*)", "Bash(.venv/bin/python -m tools.foundation:*)"]
         return rules
 
