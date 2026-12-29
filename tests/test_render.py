@@ -627,6 +627,28 @@ class Render(unittest.TestCase):
         self.assertNotEqual(self.commit(dest, "Docs: label box-ab12").returncode, 0)
         self.assertEqual(self.commit(dest, "Docs: label the boxes").returncode, 0)
 
+    def test_scan_push_reads_the_branch_or_tag_name_and_the_message_of_each_annotated_tag(self):
+        dest = self.hook_project()
+        (dest / ".git" / "info").mkdir(exist_ok=True)
+        (dest / ".git" / "info" / "scan-words").write_text("zebrafoo\ntag\n")
+        head, zero = self.hermetic(["git", "rev-parse", "HEAD"], dest).stdout.strip(), "0" * 40
+        for ref in ("refs/heads/fix-zebrafoo", "refs/tags/zebrafoo"):
+            done = self.scan_push(dest, f"HEAD {head} {ref} {zero}")
+            self.assertEqual(done.returncode, 1, ref)
+            self.assertIn("name holds a project word", done.stderr)
+            self.assertNotIn("zebrafoo", done.stderr)
+        token = "ghp_" + "a1B2c3D4" * 5
+        for name, message, target in (("v1", "a clean message", "HEAD"), ("v2", f"rotate\n\n# {token}", "HEAD"), ("v3", "outer", "v2"),
+                                      ("zebrafoo", "a clean message", "HEAD")):
+            self.hermetic(["git", "tag", "-a", "-m", message, "--cleanup=verbatim", name, target], dest)
+        for name, said in (("v1", ""), ("v2", "message: line 3: a GitHub token"), ("v3", "message: line 3: a GitHub token"),
+                           ("zebrafoo", "name: a project word")):
+            sha = self.hermetic(["git", "rev-parse", name], dest).stdout.strip()
+            done = self.scan_push(dest, f"{name} {sha} refs/tags/v9 {zero}")
+            self.assertEqual(done.returncode, 1 if said else 0, done.stderr)
+            self.assertIn(said, done.stderr)
+            self.assertNotIn(token, done.stderr)
+
     def test_scan_push_skips_a_deletion_and_scans_a_new_branch_and_a_force_push_that_was_never_fetched(self):
         dest = self.hook_project()
         self.remote_for(dest)
