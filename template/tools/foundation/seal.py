@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -251,7 +252,11 @@ def check_sealed_folder(unit):
     if not sealed.is_dir():
         return []
     where, problems = Path(unit).name, []
-    for p in sorted(sealed.rglob("*")):
+    try:
+        found = sorted(_below(sealed))
+    except OSError as e:
+        return [f"{where}/sealed: cannot be read: {e}"]
+    for p in found:
         rel = p.relative_to(sealed).as_posix()
         if p.is_dir() and not p.is_symlink():
             continue
@@ -362,12 +367,21 @@ def ignored(name):
     return name in IGNORED_FILES or name.endswith((".swp", "~"))
 
 
+def _below(directory):
+    """Every file and folder below a folder. Not rglob: it leaves out, without a word, a folder that cannot be read."""
+    def refuse(error):
+        raise error
+    for top, folders, names in os.walk(directory, onerror=refuse):
+        yield from (Path(top, name) for name in folders + names)
+
+
 def read_tree(directory):
     """The plain files of a working copy ({path: bytes}), under the limits unpack enforces. .DS_Store, editor swap files
     (`.swp`) and backup files (`~`) are skipped."""
     files = {}
-    for p in sorted(Path(directory).rglob("*")):
-        if p.is_symlink():
+    for p in sorted(_below(directory)):
+        mode = p.lstat().st_mode  # not is_file(), which may be just false for what cannot be read
+        if stat.S_ISLNK(mode):
             raise SealError(f"{p} is a symbolic link; the bundle holds plain files only")
         if p.is_file() and not ignored(p.name):
             rel = p.relative_to(directory).as_posix()
@@ -860,16 +874,26 @@ def _replace(target, data):
         raise SealError(f"could not write {target}: {e}; the earlier copy of this file is unchanged, but the backup is not complete") from e
 
 
+def sealed_files(root):
+    """Every ciphertext, recipients file and sidecar of a checkout. Not glob: it skips a folder that cannot be read."""
+    out = []
+    for unit in (root / units_dir(root)).iterdir():
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):  # a unit without sealed/, a file beside the units
+            out += [p for p in (unit / "sealed").iterdir() if p.suffix in SEALED_SUFFIXES]
+    return sorted(out)
+
+
 def backup(root, dest):
     """Copy every unit's ciphertext and recipients to a folder outside the repository, with a sha256 list, and check it."""
     root, dest = Path(root).resolve(), Path(dest).resolve()
     if dest == root or root in dest.parents:
         raise SealError("the backup folder must be outside the repository")
+    files, sums = sealed_files(root), []
+    for side in files:  # before the first copy: a lost or empty ciphertext must not replace the good one there
+        if side.suffix == ".sealed-to" and side.read_text().split()[1:] != [file_sha(side.with_suffix(".age"))]:
+            raise SealError(f"{side.with_suffix('.age')} is missing or is not the one that was sealed: put it back before a backup")
     dest.mkdir(parents=True, exist_ok=True)
-    sums = []
-    for src in sorted((root / units_dir(root)).glob("*/sealed/*")):
-        if src.suffix not in SEALED_SUFFIXES:
-            continue
+    for src in files:
         rel = src.relative_to(root).as_posix()
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -901,8 +925,7 @@ def verify_backup(dest, root=None):
         listed.add(m.group(2))
     if root is not None:
         root = Path(root).resolve()
-        found = (root / units_dir(root)).glob("*/sealed/*")
-        expected = {src.relative_to(root).as_posix() for src in found if src.suffix in SEALED_SUFFIXES}
+        expected = {src.relative_to(root).as_posix() for src in sealed_files(root)}
         if expected - listed:
             raise SealError("missing from the backup: " + ", ".join(sorted(expected - listed)))
     return len(lines)
