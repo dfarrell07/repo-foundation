@@ -155,11 +155,16 @@ def reseal_pending(unit, name):
 
 
 def ciphertext_from_main(repo, rel, path):
-    """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main. That of a key change waiting for
-    its seal is; one written or merged since came from a branch that did not know the new keys, so the gate does not only warn."""
+    """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main, and was sealed to the keys listed
+    there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
+    branch that did not know the new keys, so the gate does not only warn, on main itself either."""
     base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD").stdout.strip()
     old = _git(repo, "rev-parse", "--verify", "--quiet", f"{base}:{rel}").stdout.strip() if base else ""
-    return bool(old) and old == _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip()
+    if not old or old != _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip():
+        return False
+    reached = _git(repo, "log", "-1", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
+    listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
+    return Path(path).with_suffix(".sealed-to").read_text().split()[0] == hashlib.sha256(listed.encode()).hexdigest()
 
 
 def bundle_warnings(unit, name):

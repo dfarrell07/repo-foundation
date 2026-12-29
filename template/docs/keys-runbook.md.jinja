@@ -129,8 +129,8 @@ folder name in `Edit(~/.config/{{ project_name }}/**)`.
 ## Enrolling a YubiKey from a second computer
 
 `make add-yubikey` generates the key, then asks the key to open a random test message (PIN once, touch) before it writes the recipient
-into `human.recipients` (and `inventory.recipients` if the unit has one): a key that cannot decrypt is never added. Then commit the files; the other owner checks the fingerprints and runs
-`make approve`; seal again from a computer holding a key already in the list.
+into `human.recipients` (and `inventory.recipients` if the unit has one): a key that cannot decrypt is never added. Then commit the files; the other owner compares each new key's
+fingerprint with the person who holds the key, in person or by phone (a pull request can list anyone's key), and runs `make approve`; seal again from a computer holding a key already in the list.
 
 ## Plaintext, backups and restore
 

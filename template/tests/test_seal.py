@@ -1037,6 +1037,43 @@ class Bundles(unittest.TestCase):
         seal.seal(self.house, "human", OWNERS)
         rec.write_text(new)
         self.assertTrue(any("not sealed to the current recipients" in p for p in gate()[0]))
+        stale = {p.name: p.read_bytes() for p in rec.parent.iterdir()}
+
+        # and it still fails once that is merged, on main itself, whether as a merge commit or as a commit on top
+        def commit(message, *args):
+            git("add", "-A")
+            git("commit", "-q", "--allow-empty", "-m", message, *args)
+
+        def merged():
+            git("push", "-q", "-f", "origin", "HEAD:main")
+            git("fetch", "-q", "origin")
+            return any("not sealed to the current recipients" in p for p in gate()[0])
+
+        git("stash", "-q")
+        rec.write_text(new)
+        commit("key change")
+        self.assertFalse(merged())
+        git("tag", "changed")
+        for name, data in stale.items():
+            (rec.parent / name).write_bytes(data)
+        commit("stale bundle")
+        self.assertTrue(merged())
+        rec.write_text(new + "\n")  # another key change does not hide it
+        commit("second key change")
+        self.assertTrue(merged())
+        git("checkout", "-q", "-B", "side", "changed~1")
+        rec.write_text(old)
+        for name in ("human.age", "human.sealed-to"):
+            (rec.parent / name).write_bytes(stale[name])
+        commit("sealed to the old keys")
+        git("checkout", "-q", "-B", "main", "changed")
+        git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        self.assertEqual(rec.read_text(), new)
+        self.assertTrue(merged())
+        git("checkout", "-q", "-B", "main", "side")  # a bundle that main had before the key change is merged into it only waits
+        git("merge", "-q", "--no-ff", "-m", "merge", "changed")
+        self.assertEqual(rec.read_text(), new)
+        self.assertFalse(merged())
 
     def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
         git = self.git_checkout()
