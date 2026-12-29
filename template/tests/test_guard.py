@@ -276,14 +276,17 @@ class Files(GuardCase):
                                  ("mcp__fs__x", {"file": "private/a"}), ("mcp__fs__x", {"sources": ["notes/a.md", "private/a"]}),
                                  ("mcp__fs__x", {"uri": "file:///x/private/a"}), ("mcp__fs__x", {"target": "houses/h/unlocked/x"}),
                                  ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__x", {"source": "https://x\n/../../private/a"}),
-                                 ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"})):
+                                 ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"}),
+                                 *((f"mcp__fs__{name}", {"path": path}) for path in (".claude/settings.json", "houses/h/sealed/x.age", "policy.toml")
+                                   for name in ("copy", "update", "insert", "x", "get_or_create", "readAndReplace", "readme", "chmod"))):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_blocked(tool, tool_input)
         for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("mcp__gh__get", {"path": ""}), ("mcp__gh__list", {"path": None}),
                                  ("mcp__docs__get", {"uri": "https://x.example/private/a"}), ("Other", {"url": "https://x", "paths": []}),
                                  ("mcp__fs__x", {"file_text": "private/a is prose"}), ("mcp__fs__x", {"profile": "private"}),
                                  ("mcp__fs__x", {"source": {"type": "url"}, "target": 5}), ("LSP", {"filePath": "notes/a.md"}),
-                                 ("mcp__fs__read", {"path": "houses/h/sealed/x.age"})):
+                                 *((f"mcp__fs__{name}", {"path": "houses/h/sealed/x.age"}) for name in ("read", "readFile", "get_file_info", "list")),
+                                 ("mcp__fs__copy", {"path": "notes/a.md"}), ("LSP", {"filePath": "tools/foundation/seal.py"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
         for uri, tool in ((f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),

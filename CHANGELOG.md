@@ -57,6 +57,8 @@ Guard:
 - Newly refused: a sealing or hook-skipping command wrapped over two lines, `git commit -m 'a; b' -n`, a restore of the whole tree from a
   revision in more spellings (`git checkout <rev> .` without `--`, `docs/..`, `:`, in brackets), and a `file:` address of a protected file
   given to another tool in any field.
+- A tool that the guard does not know counts as writing unless its name says that it reads, so `mcp__fs__copy` or `mcp__fs__update` no
+  longer reaches the settings, the engine or a sealed bundle.
 - A refused heredoc says what to do: write the file in a call of its own with the Write tool.
 - `.claude/settings.json` gained deny rules for `make approve-trust`, `remove-key`, `remove-owner` and `foundation-update`: take them over.
 
