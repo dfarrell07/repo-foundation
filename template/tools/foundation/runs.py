@@ -75,15 +75,19 @@ def _run(cmd, timeout, **kw):
                 raise SystemExit(stopped)
             out, err = proc.communicate(timeout=timeout)
         except BaseException:  # the run has its own session: nothing else would stop it
+            running = False  # a TERM or HUP from here on does not cut this short
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGTERM)
             try:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.communicate(timeout=GRACE)
-            finally:  # a second signal does not skip it
+            finally:  # Ctrl-C does not skip it
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            with contextlib.suppress(subprocess.TimeoutExpired):  # a child that left the group may hold the pipes open
+                proc.communicate(timeout=GRACE)
+            if stopped:
+                raise SystemExit(stopped) from None
             raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
@@ -325,6 +329,7 @@ def took(lines, session):
     for line in lines:
         kind, parts = _parts(line)
         calls |= {i for i, given in _calls(kind, parts, "SendMessage") if given.get("to") == session}
-        if any(re.search(r'\\*"success\\*"\s*:\s*true', json.dumps(p.get("content"))) for p in _results(kind, parts, calls)):
+        if any(not p.get("is_error") and re.search(r'\\*"success\\*"\s*:\s*true', json.dumps(p.get("content")))
+               for p in _results(kind, parts, calls)):
             return True
     return False
