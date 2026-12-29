@@ -304,26 +304,27 @@ def names_data(text):
 
 
 ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
-WHOLE_TREE = {".", "./", ":/", "*", "./*"}
 
 
 def reaches_engine(word):
     """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`)."""
-    if re.match(r":(?:[!^]|\([^)]*exclude)", word):
+    if re.match(r":(?:/*[!^]|\([^)]*exclude)", word):
         return True  # alone, `:!docs` means everything but docs
-    word = re.sub(r"^:(?:\((?:top|glob|literal)[^)]*\)|/)", "", word) or "."
-    word = word[2:] if word.startswith("./") and len(word) > 2 else word
-    if word in WHOLE_TREE:
+    word = os.path.normpath(re.sub(r"^:(?:\([^)]*\)|/*:?)", "", word))  # `:`, `:/:`, `.//` and `docs/..` are the whole tree too
+    if word in (".", "*"):
         return True
     if not re.search(r"[*?\[{]", word) or not re.search(r"[A-Za-z]", re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", word)):
         return False
-    return any(fnmatch.fnmatchcase(name, word.rstrip("/")) for name in ENGINE_NAMES)
+    return any(fnmatch.fnmatchcase(name, word) for name in ENGINE_NAMES)
 
 
 def shell_words(segment):
-    """The words of a segment, read with shell quoting. One that does not parse has none: it is left to the text patterns."""
+    """The words of a segment, read with shell quoting, `(` and `)` apart from them. One that does not parse has none: it is left to the
+    text patterns."""
+    lexer = shlex.shlex(segment, posix=True, punctuation_chars="()")
+    lexer.whitespace_split, lexer.commenters = True, ""
     try:
-        return shlex.split(segment)
+        return list(lexer)
     except ValueError:
         return []
 
@@ -349,7 +350,7 @@ def restores_engine(segment):
             continue
         end = args.index("--") if "--" in args else len(args)
         paths, named = args[end + 1:], [w for w in args[:end] if not w.startswith("-") or w == "-"]
-        if command in ("rm", "mv", "clean") or (command == "restore" and any(w.startswith(("-s", "--source")) for w in args)):
+        if command in ("rm", "mv", "clean") or (command == "restore" and any(re.match(r"-[A-Za-z]*s|--so", w) for w in args)):
             paths = paths or named
         elif command == "checkout" and named:
             paths = paths or named[1:]  # the first is the revision, or the one path of a plain `git checkout .`
@@ -361,7 +362,7 @@ def restores_engine(segment):
 
 
 def glob_names_engine(segment):
-    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in WHOLE_TREE for w in shell_words(segment))
+    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in ("*", "./*") for w in shell_words(segment))
 
 
 def writes_self(text):
@@ -585,7 +586,8 @@ def check_command(command):
     bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
-    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
+    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(
+            git_skips_hooks(seg) for seg in {*SEGMENT_END.split(text), *quoted_segments(text)}):
         return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner"
     if COMMANDS.search(text) or COPIER.search(bare):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"

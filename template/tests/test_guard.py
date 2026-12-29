@@ -611,6 +611,11 @@ class Shell(GuardCase):
         "git checkout HEAD~3 -- ':!docs'", "git restore --source=HEAD~3 ':(top,exclude)docs'", "sudo -u git git rm -r .", "sudo -u git git checkout HEAD~3 -- .",
         "python3 -m copier update", "python3 -m copier copy gh:a/b out",
         "python3 -m copier --vcs-ref v0.3.0 update", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
+        "git commit -m 'a; b' -n", 'git commit -sm "a & b" -n', "git commit -m 'a\n\nb' -n", "(git commit -m 'a; b' -n)",
+        'git commit -m "$(cat <<\'E\'\na; b\nE\n)" -n',
+        "git checkout HEAD~3 :", "git checkout HEAD~3 -- :/:", "git checkout HEAD~3 .//", "git checkout HEAD~3 docs/..",
+        "(git checkout HEAD~3 .)", "git checkout HEAD~3 ':(icase).'", "git checkout HEAD~3 ':/!docs'", "git restore -Ws HEAD~3 .",
+        "git restore --sou=HEAD~3 .",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -633,6 +638,7 @@ class Shell(GuardCase):
         "cp x tools/new.py", "git switch feature/tools", "git checkout -- .", "git restore .", "git checkout HEAD~1 -- src",
         "git commit -s -m 'Docs: copier update steps'", "git commit -s -m 'Docs: the alias.x setting'", "gh pr create --title 'Docs: copier update' --body 'alias.x'",
         "git log --grep='copier update'", "pip install --require-hashes -r requirements-drift.txt", "python3 -m copier --version", "git -C 'my dir' commit -s -F msg.txt",
+        "git checkout docs/..", "git restore -SW .", "git restore --staged .", "(git checkout HEAD~1 -- docs)",
         "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
