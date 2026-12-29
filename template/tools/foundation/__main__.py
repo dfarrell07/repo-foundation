@@ -380,7 +380,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0
-    except seal.SealError as e:
+    except (seal.SealError, OSError) as e:  # OSError: a full disk, a folder that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
 

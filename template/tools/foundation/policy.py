@@ -43,7 +43,8 @@ def _match(pattern, path):
 
 
 def tracked(root):
-    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True,
+                         errors="surrogateescape").stdout  # a name need not be UTF-8
     return [p for p in out.split("\0") if p]
 
 

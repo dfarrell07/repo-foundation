@@ -121,7 +121,8 @@ def tracked_paths(root):
     if not (Path(root) / ".git").exists():
         return None
     try:
-        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30,
+                              errors="surrogateescape")  # a name need not be UTF-8
     except (OSError, subprocess.SubprocessError):
         return None
     return {p for p in done.stdout.split("\0") if p} if done.returncode == 0 else None

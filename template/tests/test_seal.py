@@ -427,6 +427,12 @@ class Bundles(unittest.TestCase):
                 seal.backup(self.tmp, dest)
             self.assertEqual(copy.read_bytes(), kept)
 
+    def test_a_full_disk_is_an_error_line_not_a_traceback(self):
+        shown = io.StringIO()
+        with mock.patch.object(cli, "cmd_check", side_effect=OSError(28, "No space left on device")), contextlib.redirect_stderr(shown):
+            self.assertEqual(cli.main(["check"]), 1)
+        self.assertIn("error: [Errno 28] No space left on device", shown.getvalue())
+
     def test_backup_refuses_the_repository_itself_and_an_empty_one(self):
         with self.assertRaisesRegex(seal.SealError, "outside the repository"):
             seal.backup(self.tmp, self.tmp)
@@ -2032,6 +2038,7 @@ class Pure(unittest.TestCase):
         for name in ("../x", "/etc/x", "a//b", "./a"):
             with self.assertRaises(seal.SealError):
                 seal.unpack(seal.pack({name: b"x"}))
+        self.assertFalse(seal.safe_name("photo-\udcff.jpg"))  # a byte that is not UTF-8, as Python names it
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as t:
             i = tarfile.TarInfo("l")

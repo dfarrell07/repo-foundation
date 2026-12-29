@@ -551,6 +551,14 @@ class CommitMessageHook(HookCase):
 class SealedFolderAndKeys(HookCase):
     """What the gate (`check`, run by CI) says about a pushed tree: plaintext or a key where only ciphertext may be."""
 
+    def test_a_file_name_that_is_not_utf8_is_judged_like_any_other(self):
+        blob = self.a.ok("rev-parse", "HEAD:policy.toml")
+        for name, said in ((b"notes/\xff.md", "check: 0 problem"), (b"notes/\xff.exe", "not allowed by policy")):
+            entry = f"100644,{blob},{os.fsdecode(name)}"
+            self.a.ok("update-index", "--add", "--cacheinfo", entry)  # only in the index: not every disk takes such a name
+            done = self.a.check()
+            self.assertIn(said, done.stdout + done.stderr)
+
     def checked(self, rel, content="x\n"):
         self.a.write(rel, content)
         self.a.ok("add", "-f", rel)
