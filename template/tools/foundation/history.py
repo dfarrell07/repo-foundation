@@ -50,7 +50,7 @@ def paths_of(root, sha):
 
 
 def message_of(root, sha):
-    return git(root, "log", "-n1", "--format=%B", sha)
+    return git(root, "log", "-n1", "--no-show-signature", "--format=%B", sha)
 
 
 def adds_secret_key(root, sha):

@@ -181,7 +181,7 @@ def ciphertext_from_main(repo, rel, path):
     old = _blob(repo, base, rel)
     if not old or old != _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip():
         return False
-    reached = _git(repo, "log", "-1", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
+    reached = _git(repo, "log", "-1", "--no-show-signature", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
     listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
     return Path(path).with_suffix(".sealed-to").read_text().split()[0] == hashlib.sha256(listed.encode()).hexdigest()
 
