@@ -9,13 +9,40 @@ The engine is shorter. What a project can notice:
 - `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
   a label, or the owner's key listed twice). If a write fails midway, run it again.
 - A bundle whose `.recipients` file is gone is a problem that `make check` names, not a crash.
-- The guard still runs when `[repo]` in `policy.toml` holds something that is not text; before, it stopped and let every call through.
+- The guard still runs when `[repo]` in `policy.toml` holds something that is not text; before, it crashed and blocked every call.
 - `make seal` and `make unlock` also refuse when a branch deleted an engine file that `main` still has.
 - An update target must descend from the pinned release, whatever its number says.
 - `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
 - The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
 - `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
 - `tests/test_guard.py` expects the `Bash(make add-inventory:*)` deny rule in `.claude/settings.json` (a hand-merge since v0.5.5).
+
+Sealing:
+- While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass; before, they failed. The removed key opens
+  the old text until `make seal`.
+- A push and CI refuse a bundle that is neither the one of `main` nor sealed to the listed keys: an edit sealed to the old keys and merged
+  over a key change, which a plain `git pull` can do.
+- `make lock` after `unlocked/<name>/` was deleted by hand forgets that copy, so `make seal` refuses a new folder without `FORCE=1`.
+- An ignored `.DS_Store` in `sealed/` no longer fails `make check`, and a leftover `human.age.*.tmp` is named as one to delete.
+
+Hooks and scans:
+- A private key block or an AWS, GitHub or Slack token in a tracked file fails `make check`, the commit hook and the push and CI scan, as an
+  age key did. A test or page that needs one builds it from parts.
+- A push is refused for a sealed word in a branch or tag name, and for a secret or a sealed word in the message of an annotated tag.
+- The push and CI scan reads the message lines that start with `#`, which the commit hook lets through, and finds a phrase that wraps.
+- The commit that removes a leaked key can be pushed.
+- A second push to `main` no longer cancels the scan of the first.
+- A global `core.hooksPath` from an included git config is run.
+- `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
+
+Guard:
+- Text that a command only carries (a commit message, a search pattern) is no longer refused for naming a sealed folder. The title, body and
+  notes that `gh` publishes still are.
+- Checked as what they do: a command wrapped with a backslash, `git checkout <rev> .` without `--`, `unzip`, `git apply` and `cp` over the
+  top of a worktree, file lists in a heredoc, and `file:` addresses given to other tools.
+- A heredoc saved in the project and followed by `git commit`, `push`, `merge` or `pull` in the same command is checked in full. Write the
+  file in a call of its own.
+- `.claude/settings.json` gained deny rules for `make approve-trust`, `remove-key`, `remove-owner` and `foundation-update`: take them over.
 
 ## v0.5.8 (from v0.5.7)
 

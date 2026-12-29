@@ -49,6 +49,8 @@ each one afterwards. `make check` fails when the two lists of keys differ.
 `make seal` refuses when the `.age` file changed since you unlocked (the other owner's commit arrived). Copy your edits out,
 `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply them, `make seal {{ unit_word | upper }}=<unit id> B=human`.
 After an interrupted seal, further edits make `make seal` refuse (nothing is overwritten); if they are your own edits, `make seal {{ unit_word | upper }}=<unit id> B=human FORCE=1`.
+If a push is refused because the bundle is not sealed to the listed keys, keep your edits aside, start again from `origin/main`,
+`make approve`, `make unlock`, re-apply them and `make seal`.
 
 ## A key is lost or retired
 
@@ -116,6 +118,8 @@ files. Review `git diff`, take over by hand what you want from that diff, run `m
 hand edits that a release needs.
 
 ## An owner leaves
+
+Have every sealed edit merged to `main` first: until this change is on `main`, `make seal` refuses.
 
 1. `make remove-owner NAME=<owner>` (type the name to confirm): it drops that owner's primary and spare keys from the
    bundles of every {{ unit_word }} (the offline recovery key stays) and the name from `policy.toml` `[keys] owners`.
