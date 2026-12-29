@@ -169,7 +169,8 @@ def ciphertext_from_main(repo, rel, path):
     there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
     branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only while main is the first
     parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared (stale_bundles)."""
-    base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD").stdout.strip()
+    merging = _git(repo, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").stdout.split()  # a merge under way: its commit's other parent
+    base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD", *merging).stdout.strip()  # one base for the commit it becomes
     old = _blob(repo, base, rel)
     if not old or old != _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip():
         return False

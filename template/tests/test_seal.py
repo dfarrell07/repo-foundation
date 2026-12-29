@@ -1140,6 +1140,16 @@ class Bundles(unittest.TestCase):
         git("merge", "-q", "--no-ff", "-m", "merge", "side")
         self.assertEqual(rec.read_text(), new)
         self.assertTrue(merged())
+        # a merge that waits for its commit (a conflict elsewhere) is judged as the merge it becomes, whichever side is main
+        for main, ours, theirs, refused in (("side", "changed", "side", False), ("changed", "side", "changed", True), ("changed", "changed", "side", True)):
+            git("push", "-q", "-f", "origin", f"{main}:main")
+            git("fetch", "-q", "origin")
+            git("checkout", "-q", "-B", "work", ours)
+            git("merge", "-q", "--no-ff", "--no-commit", theirs)
+            with self.subTest(main=main, ours=ours):
+                self.assertEqual(rec.read_text(), new)
+                self.assertEqual(any("not sealed to the current recipients" in p for p in gate()[0]), refused)
+            git("merge", "--abort")
         git("checkout", "-q", "-B", "main", "side")  # a bundle that main had before the key change is merged into it only waits
         git("merge", "-q", "--no-ff", "-m", "merge", "changed")
         self.assertEqual(rec.read_text(), new)
