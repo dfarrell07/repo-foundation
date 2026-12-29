@@ -3,8 +3,8 @@
 A project supplies its own prompts, its ALLOWED tool list, its schedule and the name of each person's standing session;
 this module runs `claude -p` safely and says truthfully whether an alert reached a phone. Lessons built in:
 
-- A run is told its tool limits up front (`limits_text`), because a Bash call must match one allowed entry exactly and
-  agents wrap allowed commands in loops and pipes, which are refused. Never fix that by widening the allow list.
+- A run is told its tool limits up front (`limits_text`), because agents wrap allowed commands in loops, pipes and
+  redirects, and one part that is not allowed refuses the whole call. Never fix that by widening the allow list.
 - An alert counts as delivered only when the receiving session's own transcript shows PushNotification answered
   "Mobile push requested" without an error. "The message was sent" proves nothing: a session without Remote Control
   swallowed alerts for weeks.
@@ -108,29 +108,30 @@ def run_result(out):
 
 
 def failed(out):
-    """Why a run's JSON result says it did not finish ("" when it did). A run cut short (its budget, an error) exits 0
-    too, so the exit status alone is not enough."""
+    """Why a run's JSON result says it did not finish ("" when it did). The exit status alone does not say why, and a run
+    that filled the disk exits 0."""
     if (got := run_result(out)) is None:
         return "no result"
     if re.search(r"No space left on device|ENOSPC", str(got.get("result") or "")):
         return "disk full"  # it ran, but what it wrote never reached the records
-    if not (got.get("is_error") or got.get("subtype", "success") != "success"):
-        return ""
-    return str(got.get("subtype") or "error")
+    subtype = got.get("subtype", "success")
+    if subtype == "success":  # a refused login or a rate limit (401, 429) is an error with this subtype
+        return "error" if got.get("is_error") else ""
+    return str(subtype or "error")
 
 
 def permission_denials(out):
-    """The tool calls a run was denied, as (tool name, short command) pairs: a run that was refused something it
-    needed is a prompt or an allow list to fix, not noise. Empty when the result is unreadable."""
+    """The tool calls a run was denied, as (tool name, short command, file or address) pairs: a run that was refused
+    something it needed is a prompt or an allow list to fix, not noise. Empty when the result is unreadable."""
     denied = (run_result(out) or {}).get("permission_denials")
     if not isinstance(denied, list):
         return []
     found = []
     for item in denied:
         if isinstance(item, dict):
-            given = item.get("tool_input")
-            command = given.get("command", "") if isinstance(given, dict) else ""
-            found.append((str(item.get("tool_name", "")), str(command)[:120]))
+            given = item.get("tool_input") if isinstance(item.get("tool_input"), dict) else {}
+            what = next((given[k] for k in ("command", "file_path", "notebook_path", "path", "url") if given.get(k)), "")
+            found.append((str(item.get("tool_name", "")), str(what)[:120]))
     return found
 
 

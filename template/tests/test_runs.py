@@ -159,6 +159,7 @@ class Runs(Base):
         self.assertEqual(write('{"is_error": false, "subtype": "success", "result": "done"}'), "")
         self.assertEqual(write('{"is_error": true, "subtype": "error_max_turns"}'), "error_max_turns")
         self.assertEqual(write('{"subtype": "error_max_budget_usd"}'), "error_max_budget_usd")
+        self.assertEqual(write('{"is_error": true, "subtype": "success", "result": "API Error: 401"}'), "error")
         self.assertEqual(write('{"result": "write failed: No space left on device"}'), "disk full")
         self.assertEqual(write("not json"), "no result")
         self.assertEqual(write("[1]"), "no result")
@@ -171,8 +172,8 @@ class Runs(Base):
 
         got = write(json.dumps({"permission_denials": [
             {"tool_name": "Bash", "tool_input": {"command": "for p in a b; do sh x $p; done"}},
-            {"tool_name": "Read"}, "odd"]}))
-        self.assertEqual(got, [("Bash", "for p in a b; do sh x $p; done"), ("Read", "")])
+            {"tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}}, {"tool_name": "Read", "tool_input": "odd"}, "odd"]}))
+        self.assertEqual(got, [("Bash", "for p in a b; do sh x $p; done"), ("Read", "/etc/hosts"), ("Read", "")])
         self.assertEqual(write('{"permission_denials": "x"}'), [])
         self.assertEqual(write("nope"), [])
 
