@@ -723,6 +723,19 @@ class Render(unittest.TestCase):
         self.assertIn("older than Python 3.12", done.stderr)
         self.assertFalse((dest / ".venv").exists())
 
+    def test_install_clears_a_venv_only_when_its_python_is_gone(self):
+        dest = self.copy("demo", project_name="demo")
+        log, new, linked = self.tmp / "log", self.tmp / "newpython", dest / ".venv" / "bin" / "python"
+        new.write_text(f"#!/bin/sh\necho \"$*\" >> '{log}'\n")
+        new.chmod(0o755)
+        linked.parent.mkdir(parents=True)
+        linked.symlink_to(self.tmp / "old")  # what a Homebrew upgrade leaves
+        sh(["make", "install", f"PYTHON={new}"], dest, check=False)  # it ends at pip, which is not there
+        self.assertEqual(log.read_text().splitlines()[-1], "-m venv --clear .venv")
+        (self.tmp / "old").symlink_to(sys.executable)
+        sh(["make", "install", f"PYTHON={new}"], dest, check=False)
+        self.assertEqual(log.read_text().splitlines()[-1], "-m venv .venv")
+
     def test_hooks_fail_closed_without_a_venv(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
