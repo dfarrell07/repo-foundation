@@ -20,9 +20,16 @@ The engine is shorter. What a project can notice:
 Sealing:
 - While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass; before, they failed. The removed key opens
   the old text until `make seal`.
-- A push and CI refuse a bundle that is neither the one of `main` nor sealed to the listed keys: an edit sealed to the old keys and merged
-  over a key change, which a plain `git pull` can do. Every commit they add is read, so a new seal on top is not enough: start again from
-  `main`. A first push, where there is no `main` to compare with, needs its key change sealed.
+- A push and CI refuse new sealed text that a removed key may open, in any commit they add: an edit sealed to the old keys and then merged
+  over a key change, with or without a conflict. A new seal on top is not enough, since the old text stays in the history: keep your edits
+  aside and start again from `origin/main` (`docs/keys-runbook.md`, section "Merge conflict on a `.age` file", which said otherwise).
+  An unpushed edit before a key removal of your own is refused as well; before a key that is only added, it is not. A first push, where there
+  is no `main` to compare with, needs its key change sealed.
+- `make seal`, `make check`, `make backup` and `make verify-backup` refuse when a folder cannot be read; before, they left it out without a
+  word, and `make lock` could then delete what was never sealed.
+- `make backup` refuses when a `.age` file is missing, empty or not the one that was sealed, and leaves the copy already there alone.
+- Only a typed `FORCE=1` or `DISCARD=1` counts: `FORCE=0` no longer forces, and a variable exported in the shell does nothing.
+- A file name that is not UTF-8 is refused in a bundle, and a full disk is one error line; both were tracebacks.
 - `make lock` after `unlocked/<name>/` was deleted by hand forgets that copy, so `make seal` refuses a new folder without `FORCE=1`.
 - An ignored `.DS_Store` in `sealed/` no longer fails `make check`, and a leftover `human.age.*.tmp` is named as one to delete.
 
@@ -34,7 +41,9 @@ Hooks and scans:
   over a line break. The commit hook finds such a phrase too.
 - The commit that removes a leaked key can be pushed. A merge that brings a published key into your branch is still refused:
   `git pull --rebase` instead.
-- `log.showRoot=false` in your git config no longer hides the first commit of a history from the scan, and a tag on a file is scanned.
+- `log.showRoot=false` in your git config no longer hides the first commit of a history from the scan.
+- A tag on a file or a folder, which no commit brings, cannot be pushed: put it on a commit.
+- `make drift` (so also the commit hook) fails when a hook is not executable, which git skips without a word: `make install-git`.
 - A second push to `main` no longer cancels the scan of the first.
 - A global `core.hooksPath` from an included git config is run.
 - `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
