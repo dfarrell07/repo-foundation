@@ -448,6 +448,8 @@ QUIET = re.compile(  # programs that run nothing they are given: their words sta
     r"|git (?:add|status|diff|show|switch|checkout|branch|stash|blame|rev-parse|ls-files|merge|restore|rm|mv|worktree)")
 RUNNER = re.compile(  # programs that run code of the project, but no text of this command, unless a file or a pipe brings it
     r"make(?: [\w./][\w=./-]*)*|(?:source|\.) \S+/activate|(?:\S*/)?python3?(?: -[IP])* (?:-m [\w.]+|[\w./][\w./-]*\.py)(?: .*)?", re.S)
+HOOKED = re.compile(r"git (?:-C .*? )?(?:commit|push|merge|pull)\b", re.S)  # these run the hooks, and so the project's own tools
+IN_PROJECT = re.compile(r" *>>?+ ?+(?!/tmp/[\w-][\w.-]*$)")  # a redirect to a file that such a tool may be, or may read
 READER = re.compile(  # commands with a name that can write, which here only read their arguments
     r"(?:\S*/)?python3?(?: -[IP])* (?:-m (?:ruff check|mypy|compileall)(?: (?:-q|[\w./][\w./-]*))*"
     r"|tools/foundation/launch\.py tools\.(?!(?i:foundation))\w+ (?:check|report))"
@@ -550,13 +552,15 @@ def said(command):
     plain = [" ".join(value for _, value in words) for _, words, _, _ in commands]
     copies = any(COPIES.match(line) and not READER.fullmatch(line) for line in plain) or LOSES.match(command)
     written = [spelled_out(words, copies) for _, words, _, _ in commands]
-    lean, runs, saves, heredoc = [], False, False, "$(" in command
-    for (before, words, _, body), texts, line in zip(commands, written, plain, strict=True):
+    lean, runs, saves, heredoc, planted = [], False, False, "$(" in command, False
+    for (before, words, into, body), texts, line in zip(commands, written, plain, strict=True):
         less = carried(words, texts) if words else []
         if less is None and before != "|" and body != "heredoc" and RUNNER.fullmatch(line):
             less, runs = texts, True
         elif body:
             saves = True
+        runs = runs or planted and bool(HOOKED.match(line))
+        planted = planted or body == "heredoc" and any(map(IN_PROJECT.match, into))
         heredoc = heredoc or body == "heredoc"
         lean.append(less)
     if runs and saves or None in lean and heredoc:  # what the command holds could be run or opened
