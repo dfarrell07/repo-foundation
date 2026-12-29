@@ -982,6 +982,16 @@ class Render(unittest.TestCase):
         lite = self.copy("litedemo", project_name="litedemo", with_engine="false")
         self.assertRegex((lite / "Makefile").read_text(), r"(?m)^gate: drift lint")
 
+    def test_only_a_typed_1_makes_seal_and_lock_give_up_data(self):
+        dest = self.copy("demo", project_name="demo")
+        for target, name in (("seal", "FORCE"), ("lock", "DISCARD")):
+            for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
+                with self.subTest(target=target, typed=typed, exported=exported):
+                    env = {k: v for k, v in os.environ.items() if k != name} | ({name: exported} if exported else {})
+                    plan = subprocess.run(["make", "-n", target, "B=human", *([] if typed is None else [f"{name}={typed}"])], cwd=dest, env=env,
+                                          capture_output=True, text=True, check=True).stdout
+                    self.assertEqual(f"--{name.lower()}" in plan, given, plan)
+
     def test_the_cli_entry_points_have_tests_in_every_project(self):
         dest = self.copy("demo", project_name="demo")
         self.assertIn("tests/test_cli.py", (dest / ".foundation-managed").read_text())
