@@ -274,7 +274,7 @@ SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
     rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
-    r"|(?<![\w.-])sed(?![\w.-])[^;&|\n]*\s-[A-Za-z]*i",
+    r"|(?<![\w.-])sed(?![\w.-])(?:(?!(?<![\w.-])sed\s)[^;&|\n])*\s-[A-Za-z]*i",  # up to the next `sed`: linear on a long line
     re.I,
 )
 WRITING = re.compile(
@@ -282,6 +282,11 @@ WRITING = re.compile(
     rf"|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
     re.I,
 )
+
+
+SED_WRITES = re.compile(  # the command `w file` of sed, and the same after `s/a/b/`
+    r"(?:(?:^|[\s;'\"{])w\s*['\"]?\S*|[^\w\s.-][gpiIme0-9]*w(?:\s+\S*)?)"
+    r"(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py|foundation\.mk|GNUmakefile|policy\.toml|tools/foundation)")
 
 
 def plain_system_path(word):
@@ -395,9 +400,7 @@ def writes_self(text):
             return True
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
             return True
-    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text)
-                and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py"
-                              r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
+    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text))
 
 
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
@@ -608,14 +611,36 @@ def said(command):
                    for (before, _, into, _, _), texts in zip(commands, lean, strict=True)).strip()
 
 
+QUOTED = re.compile(r"""  # a quote in a comment or in the body of a heredoc opens no quoted word
+    \\. | (?<![^\s;&|(])\#[^\n]*
+  | (?<!<)<<-?\ ?(?P<q>['"]?)(?P<mark>\w+)(?P=q)(?P<rest>(?:(?!<<)[^\n])*)\n(?:(?!\t*(?P=mark)(?:\n|$))[^\n]*\n)*+
+  | (?P<message>(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+))?(?P<word>'[^']*'|"(?:\\.|[^"\\])*+")
+""", re.S | re.X)
+
+
+def without_quoted_ends(command):
+    """The command with no `;`, `|` or `&` in a quoted word, for the checks split the text there (`sed -i 's|a|b|' policy.toml`). A message,
+    the body of a heredoc and what a quoted word of several lines says are left out: read as one line, they would name too much."""
+    def plainer(found):
+        if found["mark"]:
+            return f"<<{found['mark']}{without_quoted_ends(found['rest'])}\n"
+        if found["message"]:
+            return " "
+        return found[0] if not found["word"] else "''" if "\n" in found[0] else re.sub(r"[;|&]", "%", found[0])
+    return QUOTED.sub(plainer, command)
+
+
 def check_command(command):
-    """Refusal text for a shell command, or None."""
-    text = command
+    """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word."""
+    return next(filter(None, map(check_text, dict.fromkeys((command, without_quoted_ends(command))))), None)
+
+
+def check_text(text):
     bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
     if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(
-            git_skips_hooks(seg) for seg in {*SEGMENT_END.split(text), *quoted_segments(text)}):
+            git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
         return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner"
     if COMMANDS.search(text) or COPIER.search(bare):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
