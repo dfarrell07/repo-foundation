@@ -547,6 +547,11 @@ class Render(unittest.TestCase):
         ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
         self.assertNotEqual(ranged.returncode, 0)
         self.assertIn("approval store", ranged.stderr)
+        self.hermetic(["git", "reset", "-q", "--hard", base], dest)
+        self.assertEqual(self.commit(dest, "Docs: x\n\n# units/a/unlocked/x").returncode, 0)  # the hook cannot tell whether git drops the line
+        kept = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(kept.returncode, 0)  # git kept it, so it is in the commit
+        self.assertIn("message: line 3: a path into a folder of unsealed data", kept.stderr)
 
     def test_range_scan_finds_a_key_added_in_a_binary_or_no_diff_file_and_removed_again(self):
         dest = self.hook_project()
@@ -1381,6 +1386,7 @@ class HouseScanCompat(unittest.TestCase):
             self.assertEqual(scan(text, ["alarm"]), ["line 1: a project word"], text)
         for text in ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: Alarmist", "Docs: cityscapes"):
             self.assertEqual(scan(text, ["alarm", "city"]), [], text)
+        self.assertEqual(scan("Docs: x\n\nWe met on Elm\nStreet at noon", ["elm street"]), ["line 3: a project word"])  # a wrapped phrase
 
     def test_message_scan_leaves_the_file_scan_alone(self):
         self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])

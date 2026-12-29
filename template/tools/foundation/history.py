@@ -1,9 +1,10 @@
 """Scan of every commit in a range, for the pre-push hook and for CI (shared engine file: change it in repo-foundation).
 
 The pre-commit hook checks what is staged; a commit made with --no-verify, on another machine or by a tool that skips hooks
-reaches a push unchecked. This runs the same checks over each commit a push or a pull request adds: its message (as the
-commit-msg hook scans it), the paths it adds or changes (policy.toml [files], so a protected path that was added and removed
-again inside the range still counts) and its diff (an age secret key is a hard failure anywhere). Standard library only."""
+reaches a push unchecked. This scans each commit a push or a pull request adds: its message (as the commit-msg hook does, and also
+the lines that start with `#`, which are published), the paths it adds or changes (policy.toml [files], so a protected path that was
+added and removed again inside the range still counts) and its diff (an age secret key is a hard failure anywhere). It does not look
+at file sizes or into sealed/: `make check`, in the pre-commit hook and in CI, does that for the tip. Standard library only."""
 
 import re
 import subprocess
@@ -66,7 +67,7 @@ def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=Non
     problems = []
     for sha in commits(root, base, head, exclude_remote):
         short = sha[:10]
-        problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root)]
+        problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]
         if files_policy is not None:
             problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
         if adds_secret_key(root, sha):
