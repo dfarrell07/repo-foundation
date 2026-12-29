@@ -676,6 +676,7 @@ def web_command_ok(segment, policy):
     return not skip
 
 
+WRAPPED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # the end of a line that goes on in the next one
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 PUBLISHING = re.compile(
@@ -814,7 +815,14 @@ def decide(event, root=ROOT):
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command")
     text = command if tool == "PowerShell" else said(command)
-    return check_command(text) or check_outbound(tool, tool_input, text, root)
+    readings = [(command, text)]
+    if "\\\n" in text:  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
+        readings += [(WRAPPED.sub(rf"\1{glue}", command), WRAPPED.sub(rf"\1{glue}", text)) for glue in ("", " ")]
+    for whole, text in readings:
+        found = check_command(text) or check_outbound(tool, {"command": whole}, text, root)
+        if found:
+            return found
+    return None
 
 
 def main(stream=None, root=ROOT):

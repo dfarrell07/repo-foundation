@@ -638,6 +638,17 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_a_command_wrapped_over_two_lines_is_read_as_one(self):
+        for command in ("git commit \\\n -n -m x", "make \\\nunlock B=human", "sed -i s/a/b/ x \\\n  policy.toml", "make un\\\nlock",
+                        "git checkout HEAD~3 \\\n -- tools/foundation", "age -i k \\\n -d x.age", "gh \\\n gist create a.md",
+                        "# a note \\\nmake \\\n unlock", "cat <<'E'\nx\\\nE\nmake \\\nunlock\nE", "echo '\\\n'; make unlock"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        for command in ("make check \\\n B=1", "gh pr create --title x \\\n  --body 'a plain body' \\\n  --base main",
+                        "echo a\\\\\ngit status", "cat > docs/a.md <<'E'\nmake \\\n unlock\nE"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_a_message_the_shell_may_expand_is_refused_with_a_hint(self):
         for command in ('git commit -m "Docs: $X private/ folder"', "gh pr create --title t --body \"$X originals/ here\""):
             with self.subTest(command=command):
