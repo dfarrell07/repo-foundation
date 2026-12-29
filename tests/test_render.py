@@ -391,7 +391,8 @@ class Render(unittest.TestCase):
         hook.write_text("#!/bin/sh\necho global-refusal >&2\nexit 1\n")
         hook.chmod(0o755)
         config = self.tmp / "gitconfig"
-        config.write_text(f"[core]\n\thooksPath = {global_hooks}\n")
+        config.write_text("[include]\n\tpath = included\n")
+        (self.tmp / "included").write_text(f"[core]\n\thooksPath = {global_hooks}\n")
         done = self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)})
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("global-refusal", done.stderr)
