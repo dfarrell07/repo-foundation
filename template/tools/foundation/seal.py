@@ -198,11 +198,12 @@ def _texts_under_removed_keys(repo, main, commits, head):
     `head` does not list, or one that `main` dropped since the commit left it. A ciphertext that does not match its sidecar, or was sealed
     to a list that is nowhere in the range, may open with any key."""
     touched, at = [], ""
-    for line in _git_for_each(repo, commits, "diff-tree", "--stdin", "--root", "-r", "-m", "--name-only").decode().splitlines():
+    for line in _git_for_each(repo, commits, "diff-tree", "--stdin", "--root", "-r", "-m", "--name-only", "--",
+                              BUNDLE_FILES).decode().splitlines():
         found = BUNDLE_FILE.fullmatch(line)
         if found:
             touched.append((at, found[1]))
-        elif "/" not in line:  # the id of the next commit (a merge: once for each parent)
+        elif re.fullmatch(r"[0-9a-f]{40,64}", line):  # the id of the next commit (a merge: once for each parent)
             at = line
     if not touched:
         return
