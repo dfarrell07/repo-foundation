@@ -737,6 +737,7 @@ class Shell(GuardCase):
         "git commit -m x -- '-n'",
         'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
         "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
+        "gh pr create -t 'Fix the private method; see docs/a.md' -b 'public/private networks, locked/unlocked, item.key, the identity.'",
         "cd .claude/worktrees/x && unzip -l a.zip", "cd .claude/worktrees/x && git apply --check /tmp/x.patch",
         "git -C .claude/worktrees/x apply --check /tmp/x.patch", "git commit -m 'a; b' && head -n 5 x",
     )
@@ -857,6 +858,8 @@ class Shell(GuardCase):
         "cd ~/.claude/projects/foo && rm -rf memory", "truncate -s 0 ~/.claude/projects/foo/memory/MEMORY.md",
         'git commit -m "$(cat <<\'EOF\'\n1) Refuse `make unlock`\nEOF\n)"',
         'git commit -m "$(cat <<\'EOF\'\n1) Say "; make unlock; "\nEOF\n)"',
+        "gh pr create -t x -b 'the /private folder'", "gh pr create -t x -b 'houses/h/unlocked'", "gh pr create -t x -b 'notes/item.key'",
+        "gh pr create -t x -b 'identity-human.txt'",
         "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
     )
 
