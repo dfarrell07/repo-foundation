@@ -633,13 +633,13 @@ class Render(unittest.TestCase):
             self.assertNotIn(token, done.stderr)
         (dest / "notes.md").write_text(token)
         leak = self.hermetic(["git", "hash-object", "-w", "notes.md"], dest).stdout.strip()
-        for target, status in (("HEAD:policy.toml", 0), ("HEAD^{tree}", 0), (leak, 1)):  # a tag may name a file or a folder
+        for target in ("HEAD:policy.toml", "HEAD^{tree}", leak):  # a tag may name a file or a folder, which no commit brings
             for kind in ((), ("-a", "-m", "a clean message")):
                 self.hermetic(["git", "tag", "-f", *kind, "thing", target], dest)
                 sha = self.hermetic(["git", "rev-parse", "thing"], dest).stdout.strip()
                 done = self.scan_push(dest, f"thing {sha} refs/tags/v9 {zero}")
-                self.assertEqual(done.returncode, status, done.stderr)
-                self.assertNotIn(token, done.stderr)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("put it on a commit", done.stderr)
 
     def test_scan_push_skips_a_deletion_and_scans_a_new_branch_and_a_force_push_that_was_never_fetched(self):
         dest = self.hook_project()
