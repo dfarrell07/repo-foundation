@@ -7,6 +7,9 @@ history, a guard for agent sessions, and one gate that runs the same checks loca
 - Update a project: a person runs `make foundation-update V=vX.Y.Z` there, on a clean tree (see "Updating").
 - Work on the template: `make install`, then `make test` renders it and runs the generated project's gate.
 
+A generated project is a git repository of its own: `git init -b main` in `<dir>`, then `make install` (it sets the
+git hooks) and `make gate`.
+
 `with_engine=false` gives only the shared hook scripts and the drift manifest.
 
 ## Shared and project-owned files
@@ -17,7 +20,7 @@ edit there fails the drift check. What each check covers and where it runs is in
 The files under `_skip_if_exists` in [copier.yml](copier.yml) (`policy.toml`, `Makefile`, `.gitignore`, `requirements-dev.txt`,
 `.claude/settings.json` and others) are written once and belong to the project.
 
-A project that keeps a shared file elsewhere (say `tools/check/runs.py` for `tools/foundation/runs.py`) adds a `.foundation-paths` file with
+A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with
 one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks
 and tests cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
 the manifest too, so an edit of it shows as drift.
