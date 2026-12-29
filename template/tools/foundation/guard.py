@@ -37,10 +37,12 @@ PATH_FIELD = {
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SEARCH_TOOLS = {"Glob", "Grep"}
 SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
-# An unrecognised tool only reads when its name (the last part of `mcp__fs__read_file`) starts with one of these and holds no writing word.
-READING_TOOL_NAME = re.compile(r"(?:.*__)?(?:LSP|(?i:read|get|list|search|find|view|show|open|fetch|stat|describe|query)(?![a-z]))"
-                               r"(?i:(?!write|edit|save|create|delete|remove|move|rename|append|patch|put|update|copy|insert|replace|set).)*",
-                               re.S)
+# An unrecognised tool is named for writing by a piece of its name, the server's too (`mcp__text-editor__open`), or by a word of its last
+# part, and for reading by the first word there (`mcp__fs__read_file`, `git_diff`, `directory_tree`). With neither it counts as writing.
+WRITING_PIECE = re.compile(r"writ|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)
+WRITING_WORDS = {"apply", "change", "copy", "fix", "insert", "modify", "replace", "set", "touch", "truncate", "update"}
+READING_WORDS = {"analyze", "blame", "describe", "diff", "fetch", "find", "get", "inspect", "lint", "list", "lsp", "open", "query", "read",
+                 "search", "show", "stat", "status", "trace", "tree", "view"}
 
 DENIED_DIRS = {"unlocked", "private", "originals"}  # in any path, inside this project or outside it (another checkout)
 SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
@@ -788,6 +790,21 @@ def text_field(tool_input, key, required=True):
     return tool_input[key]
 
 
+def name_words(name):
+    """The words of a field or tool name in lower case: `sourceFile` and `source_file` are source, file."""
+    return re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).casefold())
+
+
+def named_for_writing(tool):
+    return bool(WRITING_PIECE.search(tool) or WRITING_WORDS & set(name_words(tool.rsplit("__", 1)[-1])))
+
+
+def named_for_reading(tool):
+    words = [w for w in name_words(tool.rsplit("__", 1)[-1]) if w not in ("git", "directory", "file")]
+    review = "comment" in words and bool({"review", "pull"} & set(words))  # a comment on GitHub names the file that it is about
+    return review or bool(READING_WORDS & set(words[:1]))
+
+
 PATH_KEY = re.compile(r"path", re.I)
 PATH_LIKE_LAST_WORD = {"file", "files", "source", "sources", "destination", "destinations", "uri", "uris", "target", "targets"}
 
@@ -801,7 +818,7 @@ def path_like(key):
     `target` as its last word (`file`, `sourceFile`, `dest_uri`, not `file_text` or `profile`)."""
     if PATH_KEY.search(key):
         return "path"
-    words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", key).casefold())
+    words = name_words(key)
     return "like" if words and words[-1] in PATH_LIKE_LAST_WORD else None
 
 
@@ -827,7 +844,7 @@ def check_unrecognised(tool, tool_input, cwd, root):
         return None  # nothing path-like to check
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
-    write = not READING_TOOL_NAME.fullmatch(tool)
+    write = named_for_writing(tool) or not named_for_reading(tool)
     for path in paths:
         found = check_path(path, cwd, write, root)
         if found:

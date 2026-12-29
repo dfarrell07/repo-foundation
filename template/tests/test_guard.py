@@ -278,14 +278,18 @@ class Files(GuardCase):
                                  ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__x", {"source": "https://x\n/../../private/a"}),
                                  ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"}),
                                  *((f"mcp__fs__{name}", {"path": path}) for path in (".claude/settings.json", "houses/h/sealed/x.age", "policy.toml")
-                                   for name in ("copy", "update", "insert", "x", "get_or_create", "readAndReplace", "readme", "chmod"))):
+                                   for name in ("copy", "update", "insert", "x", "get_or_create", "readAndReplace", "readme", "chmod",
+                                                "open_for_writing", "openOrTouch", "find_and_modify", "add_comment")),
+                                 ("mcp__text-editor__open", {"path": "houses/h/sealed/x.age"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_blocked(tool, tool_input)
         for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("mcp__gh__get", {"path": ""}), ("mcp__gh__list", {"path": None}),
                                  ("mcp__docs__get", {"uri": "https://x.example/private/a"}), ("Other", {"url": "https://x", "paths": []}),
                                  ("mcp__fs__x", {"file_text": "private/a is prose"}), ("mcp__fs__x", {"profile": "private"}),
                                  ("mcp__fs__x", {"source": {"type": "url"}, "target": 5}), ("LSP", {"filePath": "notes/a.md"}),
-                                 *((f"mcp__fs__{name}", {"path": "houses/h/sealed/x.age"}) for name in ("read", "readFile", "get_file_info", "list")),
+                                 *((f"mcp__fs__{name}", {"path": "houses/h/sealed/x.age"}) for name in (
+                                     "read", "readFile", "get_file_info", "list", "get_asset", "directory_tree", "trace_path", "analyze_file", "lint",
+                                     "git_diff", "add_comment_to_pending_review", "add_reply_to_pull_request_comment")),
                                  ("mcp__fs__copy", {"path": "notes/a.md"}), ("LSP", {"filePath": "tools/foundation/seal.py"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
