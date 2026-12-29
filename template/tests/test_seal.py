@@ -169,6 +169,15 @@ class Bundles(unittest.TestCase):
         self.assertIn("Do not seal it", str(caught.exception))
         self.assertTrue(seal.lock(self.house, "human", discard=True))
 
+    def test_a_working_copy_deleted_by_hand_leaves_nothing_that_vouches_for_the_next_one(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        shutil.rmtree(self.human())
+        self.assertFalse(seal.lock(self.house, "human"))
+        self.make("only this")  # a new folder, not the bundle's content
+        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+            seal.seal(self.house, "human", OWNERS)
+
     def test_unapproved_recipient_change_blocks_unlock(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)

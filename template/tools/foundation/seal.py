@@ -791,6 +791,7 @@ def lock(unit, name, discard=False):
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_symlinks(unit, plain)
     if not plain.exists():
+        stamp.unlink(missing_ok=True)  # the copy was deleted by hand: the stamp would vouch for the next folder, whatever it holds
         return False
     if not discard:
         refuse_unmerged(unit, name)  # DISCARD=1 is the way out of a conflict, so only the plain lock refuses
