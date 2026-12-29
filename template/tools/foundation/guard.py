@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -762,6 +762,9 @@ PATH_KEY = re.compile(r"path", re.I)
 PATH_LIKE_LAST_WORD = {"file", "files", "source", "sources", "destination", "destinations", "uri", "uris", "target", "targets"}
 
 
+FILE_URI = re.compile(r"file:(?://(?:localhost(?=/))?)?", re.I)
+
+
 def path_like(key):
     """Whether a field name says it holds a path: `path` anywhere in it, or `file`, `source`, `destination`, `uri` or
     `target` as its last word (`file`, `sourceFile`, `dest_uri`, not `file_text` or `profile`)."""
@@ -785,6 +788,9 @@ def check_unrecognised(tool, tool_input, cwd, root):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
                 paths.append(item)
+                if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
+                    named = FILE_URI.sub("", item)
+                    paths += [unquote(named), unquote(re.split(r"[?#]", named)[0])]
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")
     if not paths:
