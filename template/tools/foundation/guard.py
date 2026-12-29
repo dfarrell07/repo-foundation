@@ -254,7 +254,9 @@ COMMANDS = re.compile(
     re.I,
 )
 COPIER = re.compile(r"(?<![\w-])copier(?![\w-])[^;&|\n]*?(?<=\s)(?:update|copy|recopy)(?![\w-])", re.I)  # skips the downgrade check
-GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a value: -C dir, -c k=v), then the command
+# git, its options (some take a value: -C dir, -c k=v), then the command. A value that is `git` or ends in `/git` is left to the match that
+# starts there, so a long line is read once.
+GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
@@ -318,13 +320,16 @@ def reaches_engine(word):
     return any(fnmatch.fnmatchcase(name, word.rstrip("/")) for name in ENGINE_NAMES)
 
 
-def git_calls(segment):
-    """(command, its arguments) of every `git` in a segment, read with shell quoting: `git -C 'my dir' commit -n`. A segment that does not
-    parse is left to the text patterns."""
+def shell_words(segment):
+    """The words of a segment, read with shell quoting. One that does not parse has none: it is left to the text patterns."""
     try:
-        words = shlex.split(segment)
+        return shlex.split(segment)
     except ValueError:
-        return
+        return []
+
+
+def git_calls(words):
+    """(command, its arguments) of every `git` in the words of a segment: `git -C 'my dir' commit -n`."""
     for at, word in enumerate(words):
         if word.rsplit("/", 1)[-1] == "git":
             i = at + 1
@@ -337,7 +342,11 @@ def git_calls(segment):
 def restores_engine(segment):
     """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
     (`git checkout <rev> .`, `git restore --source=<rev> .`): either brings back an older guard."""
-    for command, args in git_calls(segment):
+    words = shell_words(segment)
+    reaching = {w for w in words if reaches_engine(w)}  # looked up once: a long line may hold many `git`
+    for command, args in git_calls(words) if reaching else ():
+        if command not in ("rm", "mv", "clean", "restore", "checkout"):
+            continue
         end = args.index("--") if "--" in args else len(args)
         paths, named = args[end + 1:], [w for w in args[:end] if not w.startswith("-") or w == "-"]
         if command in ("rm", "mv", "clean") or (command == "restore" and any(w.startswith(("-s", "--source")) for w in args)):
@@ -346,17 +355,13 @@ def restores_engine(segment):
             paths = paths or named[1:]  # the first is the revision, or the one path of a plain `git checkout .`
         else:
             continue
-        if any(reaches_engine(w) for w in paths):
+        if not reaching.isdisjoint(paths):
             return True
     return False
 
 
 def glob_names_engine(segment):
-    try:
-        words = shlex.split(segment)
-    except ValueError:
-        return False
-    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in WHOLE_TREE for w in words)
+    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in WHOLE_TREE for w in shell_words(segment))
 
 
 def writes_self(text):
@@ -391,9 +396,10 @@ GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--ex
 
 def git_skips_hooks(segment):
     """Whether a segment runs `git commit` with -n (also `-sn`)."""
-    for command, args in git_calls(segment):
-        options = args[:args.index("--")] if "--" in args else args
-        if command == "commit" and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v") for w in options):
+    words = shell_words(segment)
+    skipping = {w for w in words if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v")}
+    for command, args in git_calls(words) if skipping else ():
+        if command == "commit" and not skipping.isdisjoint(args[:args.index("--")] if "--" in args else args):
             return True
     return False
 

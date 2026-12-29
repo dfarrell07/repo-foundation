@@ -858,6 +858,13 @@ class Shell(GuardCase):
             start = time.monotonic()
             guard.said(command)
             self.assertLess(time.monotonic() - start, 3, command[:40])
+        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout "):
+            start = time.monotonic()
+            guard.check_command("$X " + command * (60000 // len(command)))
+            self.assertLess(time.monotonic() - start, 3, command)
+        for command in ("git -C git commit -n -m x", "git -C /x/git commit --no-verify",
+                        "git -c a=b git -C git checkout HEAD~3 -- .githooks"):
+            self.assert_blocked("Bash", {"command": command})
 
     def test_malformed_commands(self):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
