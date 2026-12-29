@@ -296,6 +296,11 @@ def names_denied_folder(text):
     return False
 
 
+def names_data(text):
+    """Whether the text names a denied folder, a key or identity file or the config folder."""
+    return bool(CONFIG_WORD.search(text) or KEY_WORD.search(text) or CD_WORD.search(text)) or names_denied_folder(text)
+
+
 ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
 WHOLE_TREE = {".", "./", ":/", "*", "./*"}
 
@@ -518,7 +523,9 @@ def carried(words, texts):
             out.append("TEXT" if last == at else raw)
             first = False
         elif re.fullmatch(text, option) and (given or name != "ls"):  # on a Mac, `ls notes --ignore x` lists x
-            out.append(f"{option} TEXT")
+            whole = raw if given else " ".join([raw, *texts[at:at + 1]])
+            shown = OPTIONS[name] is GH and names_data(whole)  # GitHub publishes it at once, and no scan reads it
+            out.append(whole if shown else f"{option} TEXT")
             at += not given
             last = at
         elif re.fullmatch(valued, option):
@@ -576,7 +583,7 @@ def check_command(command):
         return f"identity and key files are for a person ({READ_HINT})"
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
-                f"(a commit message or PR body that names it counts: put it in a file, `git commit -F file`; {READ_HINT})")
+                f"(a commit message that names it goes into a file, `git commit -F file`; a PR or issue text leaves it out; {READ_HINT})")
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
         return "sealed bundles change only through the seal commands, run by a person"
     if writes_self(text):
