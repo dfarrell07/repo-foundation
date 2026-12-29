@@ -74,10 +74,12 @@ def scan_words(root=ROOT):
     return words
 
 
-def report_range(base, head, remote=None):
+def report_range(base, head, main, remote=None):
+    """Scan the commits of base..head, and compare the bundles at `head` with those of `main`, where the range goes in the end."""
     try:
         problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
-    except history.HistoryError as e:
+        problems += seal.stale_bundles(ROOT, main, head)
+    except (history.HistoryError, seal.SealError) as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
         print("refused, a commit in the range would publish data that is not allowed:", file=sys.stderr)
@@ -101,7 +103,7 @@ def cmd_scan_push(args):
         _, local, ref, remote = fields
         if history.ZERO.fullmatch(local):
             continue  # a deletion pushes no commits
-        status |= report_range(remote, local, args.remote)
+        status |= report_range(remote, local, "refs/remotes/origin/main", args.remote)
         if scan.names_inventory_id(ref, ROOT):
             print("refused: the branch or tag name holds an inventory id (never printed). Rename it, then push.", file=sys.stderr)
             status = 1
@@ -110,7 +112,7 @@ def cmd_scan_push(args):
 
 def cmd_scan_range(args):
     """CI: the commits of a pull request or a push (base..head)."""
-    return report_range(args.base, args.head)
+    return report_range(args.base, args.head, args.base)  # not origin/main: after a push to main that is `head`
 
 
 def cmd_drift_rerender(_args):

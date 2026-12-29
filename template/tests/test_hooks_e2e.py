@@ -4,6 +4,7 @@ repo-foundation. All fixtures are invented and nothing here needs a key or `age`
 extensions come from this project's policy.toml, so a project that tunes its policy keeps a passing test (or a skip with
 the reason)."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -294,6 +295,50 @@ class PrePush(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("denied by policy", done.stderr)
         self.assertNotIn("topic", self.a.ok("--git-dir", str(self.origin), "branch", "--list", "topic"))
+
+    def bundle(self, repo, keys, text=None, sealed_to=None):
+        """Commit a bundle past the commit hook: the list of keys and, when `text` is given, a ciphertext sealed to `sealed_to`."""
+        repo.write(f"{SEALED}/human.recipients", keys)
+        if text is not None:
+            age = f"age-encryption.org/v1\n{text}\n".encode()
+            repo.write(f"{SEALED}/human.age", age)
+            repo.write(f"{SEALED}/human.sealed-to", " ".join(hashlib.sha256(b).hexdigest() for b in ((sealed_to or keys).encode(), age)) + "\n")
+        repo.ok("add", "-f", SEALED)
+        self.assertEqual(repo.commit("bundle", "--no-verify").returncode, 0)
+
+    def test_new_text_sealed_to_the_old_keys_and_merged_over_a_key_change_is_refused(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        b = self.clone("b")
+        self.bundle(self.a, "new keys\n")  # allowed: the text is the one main had, and the new seal needs this on main first
+        self.a.ok("push", "-q", "origin", "main")
+        change = self.origin_head()
+        self.bundle(b, "old keys\n", "new text")
+        b.ok("pull", "-q", "--no-rebase", "--no-edit")  # git runs no commit hook on a merge without a conflict
+        done = self.push(b)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{UNIT}/human: human.age", done.stderr)
+        self.assertEqual(self.origin_head(), change)
+        ranged = b.run([sys.executable, "-m", "tools.foundation", "scan-range", change, "HEAD"])  # CI, had the hook been skipped
+        self.assertIn(f"{UNIT}/human: human.age", ranged.stderr)
+        self.assertNotEqual(ranged.returncode, 0)
+        b.ok("reset", "-q", "--hard", "origin/main")  # what the refusal says: start again from main, seal the edit to its keys
+        self.bundle(b, "new keys\n", "new text")
+        done = self.push(b)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_edit_that_main_had_first_may_be_merged_into_a_waiting_key_change(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        b = self.clone("b")
+        b.ok("checkout", "-q", "-b", "change")
+        self.bundle(b, "new keys\n")
+        b.ok("push", "-q", "origin", "change")
+        self.bundle(self.a, "old keys\n", "new text")
+        self.a.ok("push", "-q", "origin", "main")
+        b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+        done = b.git("push", "-q", "origin", "change", "change:main")
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_deleting_a_branch_pushes_no_commits_and_is_not_blocked(self):
         self.a.ok("push", "-q", "origin", "HEAD:refs/heads/topic")

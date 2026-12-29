@@ -142,12 +142,35 @@ def reseal_pending(unit, name):
     return len(recorded) == 2 and recorded[1] == file_sha(age_path) and recorded[0] != recipients_hash(rec)
 
 
+def _blob(repo, commit, rel):
+    """The object id of a file at a commit, "" when there is none (or no commit: git reads `:path` as the index)."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{rel}").stdout.strip() if commit else ""
+
+
+def stale_bundles(repo, main, head):
+    """Problems for bundles at `head` whose ciphertext is not the one of the commit where `head` left `main` (main before the push or the
+    pull request) and is not sealed to the keys listed at `head`: new text that a removed key opens. git runs no commit hook on a merge
+    without a conflict, and once it is main's nothing tells it from text that main had before the key change."""
+    base, problems = _git(repo, "merge-base", main, head).stdout.strip(), []
+    for rel in _git_output(repo, "ls-tree", "-r", "--name-only", head).splitlines():
+        found = re.fullmatch(rf"[^/]+/([^/]+)/sealed/({'|'.join(BUNDLES)})\.age", rel)
+        if not found or _blob(repo, base, rel) == _blob(repo, head, rel):
+            continue
+        listed, sealed = (_git(repo, "show", f"{head}:{rel.removesuffix('.age')}{end}").stdout for end in (".recipients", ".sealed-to"))
+        if sealed.split()[:1] != [hashlib.sha256(listed.encode()).hexdigest()]:
+            problems.append(f"{found[1]}/{found[2]}: {found[2]}.age is not the one of main and not sealed to the listed keys, so a removed "
+                            "key may open it: keep your edits aside, start again from origin/main, make approve, make unlock, re-apply "
+                            "them, make seal")
+    return problems
+
+
 def ciphertext_from_main(repo, rel, path):
     """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main, and was sealed to the keys listed
     there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
-    branch that did not know the new keys, so the gate does not only warn, on main itself either."""
+    branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only while main is the first
+    parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared (stale_bundles)."""
     base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD").stdout.strip()
-    old = _git(repo, "rev-parse", "--verify", "--quiet", f"{base}:{rel}").stdout.strip() if base else ""
+    old = _blob(repo, base, rel)
     if not old or old != _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip():
         return False
     reached = _git(repo, "log", "-1", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
