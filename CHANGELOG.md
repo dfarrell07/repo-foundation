@@ -5,6 +5,8 @@ newest first. A release that changed no shared file says so, and needs no diff r
 
 ## Next release
 
+Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating").
+
 The engine is shorter. What a project can notice:
 - `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
   a label, or the owner's key listed twice). If a write fails midway, run it again.
