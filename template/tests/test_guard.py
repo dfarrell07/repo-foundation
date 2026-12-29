@@ -636,6 +636,12 @@ class Shell(GuardCase):
         *(f"git checkout HEAD~3 '{pattern}'" for pattern in ("**", ":/**", "./**", ":(top,glob)**", "*/*", "**/*", "?*", "[a-z]*", "[[:alpha:]]*",
                                                              ":(icase)T*", "\\t*", ".*", "p*", "*.mk")),
         "git restore -s HEAD~3 '**'", "git rm -r '**'",
+        # a separator in a quoted word does not end the command
+        *(command.format(name) for name in ("policy.toml", ".claude/settings.json", "tools/foundation/seal.py", ".githooks/pre-push")
+          for command in ("sed -i 's|a|b|' {}", "sed 's/a/b/;s/c/d/' -i {}", "sed -i 's|a|b|\ns|c|d|' {}", "sed 's|a|b|w {}' x", "cp \"a & b\" {}",
+                          "perl -pi -e 's|a|b|' {}", "awk -i inplace 'a;b' {}", "git checkout 'HEAD^{{/a;b}}' -- {}", "rm 'a;b' {}")),
+        "git checkout 'HEAD^{/a;b}' .", "make HOUSE='a;b' unlock", "age -i 'a;b' -d x.age", "copier -r 'a|b' update",
+        "ls # don't\nsed -i 's|a|b|' policy.toml", "cat > x.sh <<'E'\nit's\nE\nsed -i 's|a|b|' policy.toml", "git commit -m \"a\\\"b; c\" -n",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -658,6 +664,9 @@ class Shell(GuardCase):
         "cp x tools/new.py", "git switch feature/tools", "git checkout -- .", "git restore .", "git checkout HEAD~1 -- src",
         "git commit -s -m 'Docs: copier update steps'", "git commit -s -m 'Docs: the alias.x setting'", "gh pr create --title 'Docs: copier update' --body 'alias.x'",
         "git log --grep='copier update'", "pip install --require-hashes -r requirements-drift.txt", "python3 -m copier --version", "git -C 'my dir' commit -s -F msg.txt",
+        "sed -n 's|a|b|p' policy.toml", "sed -i 's|policy|b|' docs/a.md", "sed -n 1p x/w/policy.toml", "sed 's|private|x/y|' notes/a.md",
+        'gh pr create --title x --body "a; $X policy.toml; cp x"', 'git commit -m "Change $X policy.toml\n\nrun cp x"',
+        "cat > x.sh <<'E'\nit's policy.toml\ncp a b\nthat's\nE", "cat policy.toml | python3 -c 'import sys; print(1)'",
         "git checkout HEAD~3 '*.md'", "git checkout HEAD~3 'docs/[a-z]*'", "git restore '**'", "git checkout -- '**'", "git rm 'docs/*'",
         "git checkout docs/..", "git restore -SW .", "git restore --staged .", "(git checkout HEAD~1 -- docs)",
         "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
@@ -910,7 +919,7 @@ class Shell(GuardCase):
             start = time.monotonic()
             guard.said(command)
             self.assertLess(time.monotonic() - start, 3, command[:40])
-        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;"):
+        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;", "sed 's/x/w ", "<<E ", "<<'E'\n"):
             start = time.monotonic()
             guard.check_command("$X " + command * (60000 // len(command)))
             self.assertLess(time.monotonic() - start, 3, command)
