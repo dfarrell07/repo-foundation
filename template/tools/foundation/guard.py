@@ -253,7 +253,8 @@ COMMANDS = re.compile(
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
     re.I,
 )
-COPIER = re.compile(r"(?<![\w-])copier(?![\w-])[^;&|\n]*?(?<=\s)(?:update|copy|recopy)(?![\w-])", re.I)  # skips the downgrade check
+COPIER = re.compile(  # skips the downgrade check
+    r"(?<![\w-])copier(?![\w-])(?:(?!(?<![\w-])copier(?![\w-]))[^;&|\n])*?(?<=\s)(?:update|copy|recopy)(?![\w-])", re.I)
 # git, its options (some take a value: -C dir, -c k=v), then the command. A value that is `git` or ends in `/git` is left to the match that
 # starts there, so a long line is read once.
 GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
@@ -700,6 +701,7 @@ def web_command_ok(segment, policy):
 
 
 WRAPPED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # the end of a line that goes on in the next one
+WRAPPED_POWERSHELL = re.compile(WRAPPED.pattern + r"|`\r?\n")
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 PUBLISHING = re.compile(
@@ -844,9 +846,10 @@ def decide(event, root=ROOT):
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command")
     text = command if tool == "PowerShell" else said(command)
+    wrapped = WRAPPED_POWERSHELL if tool == "PowerShell" else WRAPPED
     readings = [(command, text)]
-    if "\\\n" in text:  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
-        readings += [(WRAPPED.sub(rf"\1{glue}", command), WRAPPED.sub(rf"\1{glue}", text)) for glue in ("", " ")]
+    if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
+        readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
     for whole, text in readings:
         found = check_command(text) or check_outbound(tool, {"command": whole}, text, root)
         if found:

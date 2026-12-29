@@ -79,8 +79,8 @@ The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the
 has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),
 a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
-the plain commands an agent writes by habit, also when a backslash wraps them over several lines. It does not stop a command that
-builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program,
+the plain commands an agent writes by habit, also when a backslash (in PowerShell a backtick) wraps them over several lines.
+It does not stop a command that builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program,
 or changes the directory first. A quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One
 more thing is skipped, narrowly:
 

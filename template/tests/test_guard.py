@@ -669,6 +669,11 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_a_command_wrapped_with_a_backtick_is_read_as_one_in_powershell(self):
+        for command in ("make `\n unlock", "git commit `\r\n -n -m x", "make un`\nlock"):
+            self.assert_blocked("PowerShell", {"command": command})
+        self.assert_allowed("PowerShell", {"command": "git log `\n -n 3"})
+
     def test_a_message_the_shell_may_expand_is_refused_with_a_hint(self):
         for command in ('git commit -m "Docs: $X private/ folder"', "gh pr create --title t --body \"$X originals/ here\""):
             with self.subTest(command=command):
@@ -868,7 +873,7 @@ class Shell(GuardCase):
             start = time.monotonic()
             guard.said(command)
             self.assertLess(time.monotonic() - start, 3, command[:40])
-        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout "):
+        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;"):
             start = time.monotonic()
             guard.check_command("$X " + command * (60000 // len(command)))
             self.assertLess(time.monotonic() - start, 3, command)
