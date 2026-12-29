@@ -10,7 +10,7 @@ drift: ## shared files still match foundation.manifest
 lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of gate)
 	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
 	$(PY) -m ruff check tools tests
-	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
+	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
 	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
 
 # In CI a missing tool is an error: a broken tool install must not turn the job green.

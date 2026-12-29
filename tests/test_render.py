@@ -267,7 +267,13 @@ class Render(unittest.TestCase):
 
     def test_make_lint_passes_and_lint_extra_skips_missing_tools(self):
         dest = self.copy("demo", project_name="demo")
-        sh(["make", "lint", f"PY={sys.executable}"], dest)
+        for project in (self.copy("lite", project_name="lite", with_engine="false"), dest):
+            sh(["make", "lint", f"PY={sys.executable}"], project)
+            script = project / "a b.sh"
+            for text, fine in (("unused=1\n", not shutil.which("shellcheck")), ("echo ok\n", True)):
+                script.write_text("#!/bin/sh\n" + text)
+                sh(["git", "add", "-f", script.name], project)
+                self.assertEqual(sh(["make", "lint", f"PY={sys.executable}"], project, check=False).returncode == 0, fine, text)
         bad = dest / "tools" / "demo" / "bad.py"
         bad.write_text("import os\n")
         self.assertNotEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode, 0)

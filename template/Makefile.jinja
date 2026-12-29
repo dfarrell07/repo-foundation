@@ -27,7 +27,7 @@ test: ## unit tests
 UNIT ?= $({{ unit_word | upper }})
 {% endif %}include foundation.mk
 {% else %}lint: ## shellcheck on the shell scripts (part of gate)
-	@if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning .githooks/* $$(git ls-files '*.sh'); \
+	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
 	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
 
 drift: ## shared files still match foundation.manifest
