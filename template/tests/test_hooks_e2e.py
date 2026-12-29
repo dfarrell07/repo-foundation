@@ -441,6 +441,12 @@ class PrePushHistoryShapes(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("denied by policy", done.stderr)
 
+    def test_a_key_added_by_a_commit_without_a_parent_is_refused(self):
+        self.a.ok("config", "log.showRoot", "false")
+        self.a.ok("checkout", "-q", "--orphan", "other")
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.assertIn("adds an age secret key", self.a.git("push", "-q", "origin", "other").stderr)
+
     def test_a_key_added_by_the_merge_commit_itself_is_refused(self):
         self.merged(evil=True)
         self.a.ok("config", "log.diffMerges", "off")  # how a person's git shows a merge must not hide it from the scan
