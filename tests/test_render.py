@@ -170,6 +170,8 @@ class Render(unittest.TestCase):
                     self.assertTrue((project / path).exists(), f"{doc}: {path}")
         runbook = (dest / "docs" / "keys-runbook.md").read_text()
         self.assertIn("PLOT=<unit id>", runbook)
+        # add-yubikey refuses a unit without a folder
+        self.assertLess(runbook.index("mkdir -p plots/first`"), runbook.index("make add-yubikey PLOT="))
         self.assertIn("plots/", runbook)
 
     def test_make_install_git_sets_fsync_and_hooks_path_idempotently(self):

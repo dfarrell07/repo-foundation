@@ -7,8 +7,11 @@ below is only an example id.
 
 ## First setup (once per unit)
 
-1. Install: `brew install age age-plugin-yubikey`, then `make install`.
-2. Stop every agent session on the computer (`unlock` of the human and inventory bundles refuses while `claude`, `codex` or `agy` runs).
+1. Install: `brew install age age-plugin-yubikey`, then `make install`. Name the owners in `policy.toml` (`[keys] owners`) and merge the
+   project with that list to `main` on its remote, then pull: `make add-yubikey` takes only these names, and `make seal` and `make unlock`
+   refuse while the engine files (`policy.toml` is one) differ from `origin/main`.
+2. Create the unit's folder, `mkdir -p {{ units_dir }}/first`: every key step below needs it. Stop every agent session on the
+   computer (`unlock` of the human and inventory bundles refuses while `claude`, `codex` or `agy` runs).
 3. Each owner enrolls their primary and then their spare, plugged in alone: `make add-yubikey {{ unit_word | upper }}=first OWNER=alpha
    KIND=primary` (PIN policy once, touch always). Compare the printed key's last 8 characters when asked.
 4. Recovery key, on a computer that is offline: `make recovery-key PY=python3 {{ unit_word | upper }}=first` in a copy of this checkout (Python 3.12 or
@@ -16,16 +19,19 @@ below is only an example id.
    places and the passphrase apart from it. Never store the recovery key in a password manager tier.
 5. Agent key: `make agent-key {{ unit_word | upper }}=first OUT=$HOME/agent.key`, move it into the agent tier of the vault
    (the agent tier of the password manager), delete the file.
-6. `make approve {{ unit_word | upper }}=first` on each computer, after checking the printed keys with the other owner (call or in
-   person; a Git author name is not proof).
+6. `make approve {{ unit_word | upper }}=first`, after checking the printed keys with the other owner (call or in person; a Git author
+   name is not proof).
 7. Create `{{ units_dir }}/first/unlocked/human/` with the sealed files, then `make seal {{ unit_word | upper }}=first B=human`, `make lock
-   {{ unit_word | upper }}=first B=human`, then the same for `B=agent` with what the agent may read (a note is enough to start). Commit each bundle's `.age`,
-   `.recipients` and `.sealed-to` files.
+   {{ unit_word | upper }}=first B=human`, then the same for `B=agent` with what the agent may read (a note is enough to start).
+   Commit the `.age`, `.recipients` and `.sealed-to` files of both bundles together: `make check` refuses recipients without an `.age` file.
+8. On every other computer, after pulling them: `make approve {{ unit_word | upper }}=first`, again after checking the keys, then the
+   identity files (next section).
 
 ## Everyday
 
 - Read or edit: `make unlock {{ unit_word | upper }}=<unit id> B=human`, edit, `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`. Commit the `.age` file.
 - Identity file for unlock: `age-plugin-yubikey --identity > ~/.config/{{ project_name }}/identity-human.txt` (public handle, not a secret).
+  For `B=agent`, put the agent key from the vault in `~/.config/{{ project_name }}/identity-agent.txt` (this one is a secret: `chmod 600`).
 - Back up: `make backup DEST=/Volumes/backup/{{ project_name }}`; test a restore yearly, offline, from the paper recovery key (`docs/restore-drill.md`).
 
 ## Inventory (optional)
@@ -114,6 +120,8 @@ rewrites `foundation.manifest` (its first line names the template release) and t
 from a fresh render of the new release: `policy.toml`, `Makefile`, `.claude/settings.json`, `AGENTS.md` and the other project-owned
 files. Review `git diff`, take over by hand what you want from that diff, run `make gate`, commit. The changelog of repo-foundation names the
 hand edits that a release needs.
+
+At v0.5.0 to v0.5.6, `make install` leaves the tree dirty (it makes two files executable): `git restore .githooks/manifest .githooks/pyfind`.
 
 ## An owner leaves
 
