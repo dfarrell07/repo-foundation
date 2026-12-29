@@ -5,10 +5,11 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
 
 ## Rules the module enforces
 
-1. A run is `claude -p` under `--permission-mode dontAsk` with a fixed `--allowedTools` list. A Bash call must match
-   one entry exactly: a loop, pipe, `&&`, `;` or redirect never matches. Do not fix a denial by widening the list
-   (loosening limits is the owner's decision). Tell the run its limits up front with `limits_text(examples)` through
-   `--append-system-prompt`, and name allowed commands as examples.
+1. A run is `claude -p` under `--permission-mode dontAsk` with a fixed `--allowedTools` list. Each command of a loop,
+   pipe, `&&` or `;` is matched on its own: the call passes when all are allowed, so an entry also allows combinations
+   of what is listed. One command that is not allowed, or a redirect to a file, refuses the whole call. Do not fix a
+   denial by widening the list (loosening limits is the owner's decision). Tell the run its limits up front with
+   `limits_text(examples)` through `--append-system-prompt`, and name allowed commands as examples.
 2. `run_claude` drops `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDECODE`, `CLAUDE_CONFIG_DIR` and `ENABLE_CLAUDEAI_MCP_SERVERS` from the environment (a
    run uses the login; pass `config=` for a non-default profile). It loads only `--setting-sources project,local`, and
    only the MCP servers of `mcp_config` (`--strict-mcp-config`): `ALLOWED` is fixed only when nothing else widens it.
@@ -19,8 +20,9 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
    so `ALLOWED` is then no longer fixed. Each is a loosening: the owner decides, and the project records why.
    The user's own settings do not load, so the project's `.claude/settings.json` must carry its deny rules and guard
    hook. At its time limit the whole process group ends (TERM, then KILL); the result file is mode 0600 and the status
-   is 124. It also ends when the runner gets Ctrl-C, TERM or HUP. A run cut short by its budget or an error still exits 0: check `failed(out)`.
-3. After every run, record `permission_denials(out)`. A denial is a prompt or allow list to fix, not noise.
+   is 124. It also ends when the runner gets Ctrl-C, TERM or HUP. A run cut short by its budget or an error exits 1:
+   `failed(out)` says why, and also finds a full disk, which exits 0.
+3. After every run, record `permission_denials(out)` (the tool, and the command, file or address). A denial is a prompt or allow list to fix, not noise.
 4. An alert is delivered only when `send()` returns `ok`: the receiving session's own transcript shows
    `PushNotification` answered "Mobile push requested" with no error. `reached` without `ok` means the message arrived
    but no phone push was confirmed: usually Remote Control is inactive in that session (`/remote-control`). The first push
