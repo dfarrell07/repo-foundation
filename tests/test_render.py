@@ -819,6 +819,7 @@ class Render(unittest.TestCase):
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
             self.assertRegex(monthly, rf"pip-audit [^\n]*--disable-pip -r {re.escape(pinned)} \|\|")  # alone: two files may differ in a pin
+        self.assertIn("fetch-depth: 0", monthly.split("  gate-macos:", 1)[1])  # make check reads the history of a bundle whose keys changed
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         job = ci.split("  drift-rerender:", 1)[1].split("\n  all-checks-pass:", 1)[0]
         self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
