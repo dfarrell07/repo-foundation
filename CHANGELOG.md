@@ -31,6 +31,7 @@ Hooks and scans:
 - A push is refused for a sealed word in a branch or tag name, and for a secret or a sealed word in the message of an annotated tag.
 - The push and CI scan reads the message lines that start with `#`, which the commit hook lets through, and finds a phrase that wraps.
 - The commit that removes a leaked key can be pushed.
+- `log.showRoot=false` in your git config no longer hides the first commit of a history from the scan.
 - A second push to `main` no longer cancels the scan of the first.
 - A global `core.hooksPath` from an included git config is run.
 - `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).

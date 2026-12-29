@@ -58,9 +58,10 @@ def message_of(root, sha):
 def added_text(root, sha):
     """The paths a commit adds or changes and the lines its diff adds. Not the removed lines: they are published already, and the
     commit that takes a leaked key out must reach the remote. --text and --no-textconv: a file with NUL bytes, or one that a
-    committed .gitattributes marks binary or -diff, would otherwise print only "Binary files differ". --no-color and --diff-merges:
-    the person's git config could put a color before the `+`, or show a merge in another form or not at all."""
-    shown = git(root, "show", "--format=", "--text", "--no-color", "--no-textconv", "--no-ext-diff", "-U0",
+    committed .gitattributes marks binary or -diff, would otherwise print only "Binary files differ". log.showRoot, --no-color and
+    --diff-merges: the person's git config could show nothing of a first commit, put a color before the `+`, or show a merge in another
+    form or not at all."""
+    shown = git(root, "-c", "log.showRoot=true", "show", "--format=", "--text", "--no-color", "--no-textconv", "--no-ext-diff", "-U0",
                 "--diff-merges=first-parent", sha)
     return "\n".join([*paths_of(root, sha), *(line for line in shown.split("\n") if line.startswith("+"))])
 
