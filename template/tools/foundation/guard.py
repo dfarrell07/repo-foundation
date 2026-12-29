@@ -37,7 +37,10 @@ PATH_FIELD = {
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SEARCH_TOOLS = {"Glob", "Grep"}
 SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
-WRITING_TOOL_NAME = re.compile(r"write|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)  # an unrecognised tool
+# An unrecognised tool only reads when its name (the last part of `mcp__fs__read_file`) starts with one of these and holds no writing word.
+READING_TOOL_NAME = re.compile(r"(?:.*__)?(?:LSP|(?i:read|get|list|search|find|view|show|open|fetch|stat|describe|query)(?![a-z]))"
+                               r"(?i:(?!write|edit|save|create|delete|remove|move|rename|append|patch|put|update|copy|insert|replace|set).)*",
+                               re.S)
 
 DENIED_DIRS = {"unlocked", "private", "originals"}  # in any path, inside this project or outside it (another checkout)
 SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
@@ -824,7 +827,7 @@ def check_unrecognised(tool, tool_input, cwd, root):
         return None  # nothing path-like to check
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
-    write = bool(WRITING_TOOL_NAME.search(tool))
+    write = not READING_TOOL_NAME.fullmatch(tool)
     for path in paths:
         found = check_path(path, cwd, write, root)
         if found:
