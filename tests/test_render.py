@@ -1411,6 +1411,8 @@ class HouseScanCompat(unittest.TestCase):
         for text in ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: Alarmist", "Docs: cityscapes"):
             self.assertEqual(scan(text, ["alarm", "city"]), [], text)
         self.assertEqual(scan("Docs: x\n\nWe met on Elm\nStreet at noon", ["elm street"]), ["line 3: a project word"])  # a wrapped phrase
+        for text in ("- elm\n- street sign", "Below the elm.\nStreet signs", "The elm\n\nStreet signs", "Elm\n---\nStreet signs"):
+            self.assertEqual(scan(f"Docs: x\n\n{text}", ["elm street"]), [], text)
 
     def test_message_scan_leaves_the_file_scan_alone(self):
         self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])

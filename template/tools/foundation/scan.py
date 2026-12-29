@@ -210,11 +210,16 @@ def scan_name(name, words=(), root=None):
     return kinds + (["an inventory id"] if keeps_inventory(root) and INVENTORY_ID.search(name) else [])
 
 
+# A phrase may wrap at the end of a line. It does not go on after a sentence, over a line without words, or into a list item: there the
+# line break gets a NUL, which word_pattern does not cross. The lazy `*?` stops at the first line break, also in many empty lines.
+NOT_WRAPPED = re.compile(r"(?<=\.)[^\S\n]*\n|\n(?=[-_.\s]*?(?:\n|-\s))")
+
+
 def scan_message(raw, words=(), root=None, published=False):
     """Findings for a commit message, as "line N: <kind>" (the matched text is never repeated). `root` is the repository: without it
     a path is judged by its shape alone and key files are not checked. `published`: see message_lines."""
     lines = message_lines(raw, published)
-    text = "\n".join(line if kept else "" for _, line, kept in lines)  # words are searched here: a phrase may wrap over two lines
+    text = NOT_WRAPPED.sub("\n\0", "\n".join(line if kept else "" for _, line, kept in lines))  # words are searched here
     hits = [hit.start() for w in words if w and w.strip() for hit in re.finditer(word_pattern(w), text, re.I)]
     word_lines = {text.count("\n", 0, start) + 1 for start in hits}
     tracked, units, store = None, None, None
