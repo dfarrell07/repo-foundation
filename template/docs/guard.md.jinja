@@ -80,8 +80,9 @@ has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part 
 a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
 the plain commands an agent writes by habit, also when a backslash wraps them over several lines. It does not stop a command that
-builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program, or changes the directory first. A
-quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One more thing is skipped, narrowly:
+builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program,
+or changes the directory first. A quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One
+more thing is skipped, narrowly:
 
 - Absolute paths under `/tmp`, `/var`, `/usr`, `/opt`, `/etc` and the macOS system paths: only a plain one, with no `..`
   part, brace, `*`, `?`, `[`, `$`, `~`, backtick, backslash or quote character.
@@ -101,9 +102,10 @@ comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and n
   `git commit`, `push`, `merge` or `pull` (they run the hooks) after a heredoc saved outside `/tmp`, and the whole command is checked as it
   is written.
 
-`[scan]` and `[identifiers]` words are looked for in all of it. A message that is refused goes into a file: `git commit -F file`, or
-`gh ... --body-file file`. Read-only commands over `.claude` that use a writing
-program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose output is redirected, and the like) may be refused too: read the file with Read.
+`[scan]` and `[identifiers]` words are looked for in all of it: leave such a word out, do not move it to a file. A commit message that is
+refused for another reason goes into a file (`git commit -F file`, which the commit hook scans); a `gh` text leaves out the name of the
+folder or key file. Read-only commands over `.claude` that use a writing program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose
+output is redirected, and the like) may be refused too: read the file with Read.
 
 Reading the guard and the settings is allowed (`cat`, `sed -n`, `git diff`, `python3 -I tools/foundation/guard.py <
 event.json`); a redirect into them, `cp`, `mv`, `tee`, `sed -i` and the like in a command that names them (`.claude`
