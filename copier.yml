@@ -12,6 +12,7 @@ _exclude:
   - requirements-drift.in  # only this repository compiles requirements-drift.txt
   - "{% if not with_engine %}tools{% endif %}"
   - "{% if not with_engine %}tests{% endif %}"
+  - "{% if not with_engine %}policy.toml{% endif %}"  # only the engine reads it
   - "{% if not with_engine %}docs/runs.md{% endif %}"
   - "{% if not with_engine %}docs/keys-runbook.md{% endif %}"
   - "{% if not with_engine %}docs/guard.md{% endif %}"
@@ -25,6 +26,7 @@ _exclude:
   - "{% if not with_engine %}.githooks/pre-push{% endif %}"
   - "{% if not with_engine %}.githooks/prepare-commit-msg{% endif %}"
   - "{% if not with_engine %}ruff.toml{% endif %}"
+  - "{% if not with_engine %}requirements-drift.txt{% endif %}"
   - "{% if not with_engine %}SECURITY.md{% endif %}"
   - "{% if not with_engine %}requirements-lint.in{% endif %}"
   - "{% if not with_engine %}requirements-lint.txt{% endif %}"
