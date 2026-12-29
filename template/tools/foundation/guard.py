@@ -8,8 +8,8 @@ It decides by path and by tool class, and exits 2 (block) or 0 (allow):
   `sealed/` are refused too (reading ciphertext is fine), and so are writes to this guard and to `.claude/`.
 - Glob, Grep: the search path and the glob text are checked the same way. A search whose path (or the fixed start of a glob) is
   another checkout's folder holding a protected folder, or is at or above a protected folder, is refused too.
-- Any other tool: each field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or `target`, is
-  checked like a file path (a `path` field that is not text is refused).
+- Any other tool: each field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or `target`, or that holds
+  a `file:` address, is checked like a file path (a `path` field that is not text is refused).
 - Bash, Monitor, PowerShell: a coarse text check of the command (see `check_command`). Bash is a SOFT boundary: no shell parsing is
   claimed, so a determined command can slip past. The hard limits are file permissions, the OS and the unlock refusals.
 - Malformed input (not JSON, wrong types, a missing field of a checked tool) is refused, and so is a crash.
@@ -770,7 +770,8 @@ PATH_KEY = re.compile(r"path", re.I)
 PATH_LIKE_LAST_WORD = {"file", "files", "source", "sources", "destination", "destinations", "uri", "uris", "target", "targets"}
 
 
-FILE_URI = re.compile(r"file:(?://(?:localhost(?=/))?)?", re.I)
+FILE_URI = re.compile(r"\s*file:(?://(?:localhost(?=/))?)?", re.I)
+FILE_ADDRESS = re.compile(r"\s*file:(?:/|\S+\s*$)", re.I)  # in a field of any name; prose may start with `file: ` or `file:line of`
 
 
 def path_like(key):
@@ -787,18 +788,17 @@ def check_unrecognised(tool, tool_input, cwd, root):
     field with `path` in its name that is not text (or a list of text) is refused; for the other names, other types are skipped."""
     paths = []
     for key, value in tool_input.items():
-        kind = path_like(key)
-        if not kind:
-            continue
+        named = path_like(key)
         values = value if isinstance(value, list) else [value]
         for item in values:
-            if item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
+            kind = named or ("like" if isinstance(item, str) and FILE_ADDRESS.match(item) else None)
+            if not kind or item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
                 paths.append(item)
                 if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
-                    named = FILE_URI.sub("", item)
-                    paths += [unquote(named), unquote(re.split(r"[?#]", named)[0])]
+                    file = FILE_URI.sub("", item)
+                    paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")
     if not paths:
