@@ -85,8 +85,8 @@ def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=Non
     for short, name, message in tags_of(root, head):
         problems += [f"tag {short} name: {kind}" for kind in scan.scan_name(name, words, root)]
         problems += [f"tag {short} message: {f}" for f in scan.scan_message(message, words, root, published=True)]
-    if git(root, "cat-file", "-t", f"{head}^{{}}").strip() == "blob":  # a tag on a file, which no commit below brings
-        problems += [f"tag {head[:10]}: holds {kind}" for kind in scan.secret_kinds(git(root, "cat-file", "blob", head))]
+    if git(root, "cat-file", "-t", f"{head}^{{}}").strip() != "commit":  # what it brings is in no commit below
+        raise HistoryError("a tag on a file or a folder is not scanned: put it on a commit")
     for sha in commits(root, base, head, exclude_remote):
         short = sha[:10]
         problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]
