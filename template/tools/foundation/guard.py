@@ -299,9 +299,14 @@ def names_denied_folder(text):
     return False
 
 
+PUBLISHED = re.compile(  # in prose `private` and `public/private` are plain words, and `item.key` is code
+    rf"(?<![\w-])(?:{NAME})/|(?<![\s'\"(]public)(?<![\s'\"(]locked)/(?:{NAME})(?![\w-])|(?<![\w-])identity[-._]\w|/identity"
+    r"|(?<![\w-])(?!(?<!/)(?:item|entry|event|node|row|self)\.key)[\w-]+\.(?:key|pem)(?![\w-])", re.I)
+
+
 def names_data(text):
-    """Whether the text names a denied folder, a key or identity file or the config folder."""
-    return bool(CONFIG_WORD.search(text) or KEY_WORD.search(text) or CD_WORD.search(text)) or names_denied_folder(text)
+    """Whether a text for GitHub names a denied folder as a folder, a key or identity file or the config folder."""
+    return bool(CONFIG_WORD.search(text) or PUBLISHED.search(text))
 
 
 ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
