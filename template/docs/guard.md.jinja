@@ -97,10 +97,21 @@ comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and n
 - When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python
   module and the like), these are text and are not checked: the message of `git commit` and `git tag`, a text of `gh pr|issue|release` that
   names no denied folder, key file or config folder (GitHub publishes it at once, and no scan reads it), `git log --grep`, the pattern of a
-  search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. One
-  program or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, or
-  `git commit`, `push`, `merge` or `pull` (they run the hooks) after a heredoc saved outside `/tmp`, and the whole command is checked as it
-  is written.
+  search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. In a text
+  for `gh` a folder counts when it is written as one (`private/`, `/private`), not the bare word.
+
+The whole command is checked as it is written when one of these holds:
+
+- A program or option is not listed (`sh`, `xargs`, `grep -e`).
+- A make target or python module follows a command that saved a file.
+- A heredoc, or any redirect after it, fills a file that may be run later: every file but a page (`.md`, `.txt`, `.rst`) and a message
+  directly in `/tmp` that the same command gives to `git commit -F` or `gh ... --body-file`.
+- A heredoc, or any redirect after it, fills a file outside `/tmp`, and `git commit`, `push`, `merge` or `pull` follows (they run the hooks).
+- `gh` reads a text from a file (`-F`, `--body-file`, `--notes-file`), and a heredoc in the command names a folder or file as above. A file
+  written in an earlier call is not read.
+
+When only the text of a heredoc is refused, write that file in a call of its own with the Write tool. That tool checks the path, not the
+text, so this check stops a habit and is not a boundary.
 
 `[scan]` and `[identifiers]` words are looked for in all of it: leave such a word out, do not move it to a file. A commit message that is
 refused for another reason goes into a file (`git commit -F file`, which the commit hook scans); a `gh` text leaves out the name of the

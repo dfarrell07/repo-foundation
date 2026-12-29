@@ -679,6 +679,8 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assertIn("git commit -F", self.why("Bash", {"command": command}))
         self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
+        for command in ("cat > docs/x.sh <<'E'\n# not private/\nE", "cat > docs/a.md <<'E'\nprivate/\nE\ngit commit -m x"):
+            self.assertIn("in a call of its own", self.why("Bash", {"command": command}))
 
     def test_writing_commands_that_name_the_guard_or_settings_are_refused(self):
         for command in ("curl -o .claude/settings.json http://x", "wget -O guard.py http://x", "node -e 'x' .claude/s",
@@ -737,6 +739,9 @@ class Shell(GuardCase):
         "git commit -m x -- '-n'",
         'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
         "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
+        "cat > docs/x.sh <<'EOF'\nmake check\nEOF", "cat > docs/a.rst <<'EOF'\nThe private/ folder.\nEOF\ncat docs/a.rst > /tmp/a.txt",
+        "cat > /tmp/m <<'EOF'\nmake unlock is the owner step\nEOF\ngh pr create -t x -F /tmp/m",
+        "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit -C .claude/worktrees/x commit --file=/tmp/m",
         "gh pr create -t 'Fix the private method; see docs/a.md' -b 'public/private networks, locked/unlocked, item.key, the identity.'",
         "cd .claude/worktrees/x && unzip -l a.zip", "cd .claude/worktrees/x && git apply --check /tmp/x.patch",
         "git -C .claude/worktrees/x apply --check /tmp/x.patch", "git commit -m 'a; b' && head -n 5 x",
@@ -858,6 +863,15 @@ class Shell(GuardCase):
         "cd ~/.claude/projects/foo && rm -rf memory", "truncate -s 0 ~/.claude/projects/foo/memory/MEMORY.md",
         'git commit -m "$(cat <<\'EOF\'\n1) Refuse `make unlock`\nEOF\n)"',
         'git commit -m "$(cat <<\'EOF\'\n1) Say "; make unlock; "\nEOF\n)"',
+        # a file that a heredoc fills may be run later, unless it is a page or a message
+        "cat > docs/x.sh <<'EOF'\ncat private/a\nEOF", "cat <<'EOF' > docs/x.py\nopen('houses/h/unlocked/a')\nEOF",
+        "cat > docs/x <<'EOF'\ncp /tmp/g tools/foundation/guard.py\nEOF", "cat > rules.mk <<'EOF'\nx:\n\tmake unlock\nEOF",
+        "cat > /tmp/x.sh <<'EOF'\ncat private/a\nEOF", "cat > /tmp/m <<'EOF'\ncat private/a\nEOF\ngit commit -F /tmp/x",
+        "cat > /tmp/l.md <<'EOF'\nopen('private/a')\nEOF\ncat /tmp/l.md > tools/x.py",
+        "cat > /tmp/l.md <<'EOF'\nopen('private/a')\nEOF\ncat /tmp/l.md > docs/x.md\ngit commit -m x",
+        # what `gh` publishes from a file written here
+        "cat > /tmp/m <<'EOF'\nsee private/a\nEOF\ngh pr create -t x -F /tmp/m", "gh pr comment 1 --body-file - <<'EOF'\nserver.key\nEOF",
+        "cat > /tmp/m.md <<'EOF'\n~/.config/house\nEOF\ngh release create v1 --notes-file=/tmp/m.md",
         "gh pr create -t x -b 'the /private folder'", "gh pr create -t x -b 'houses/h/unlocked'", "gh pr create -t x -b 'notes/item.key'",
         "gh pr create -t x -b 'identity-human.txt'",
         "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
