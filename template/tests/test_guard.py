@@ -229,6 +229,12 @@ class Files(GuardCase):
                         self.assertIsNotNone(self.nested_why(tool, wt / rel, wt, cwd))
         self.assertIsNotNone(self.nested_why("Write", self.root / ".claude/settings.json", wt, wt))
         self.assertIsNotNone(self.nested_why("Write", self.root / "tools/foundation/guard.py", wt, wt))
+        for tool, path in (("EnterWorktree", ".claude/worktrees/wt"), ("mcp__git__git_status", wt), ("mcp__git__git_commit", f"{wt}/")):
+            self.assert_allowed(tool, {"path": str(path)})
+        for tool, path in (("EnterWorktree", ".claude"), ("mcp__git__git_add", wt / ".claude"), ("mcp__fs__x", wt / "tools/foundation/guard.py"),
+                           ("mcp__fs__x", ".claude/worktrees"), ("mcp__fs__delete", wt), ("mcp__fs__copy", wt)):
+            with self.subTest(tool=tool, path=path):
+                self.assert_blocked(tool, {"path": str(path)})
 
     def nested_why(self, tool, path, root, cwd):
         return guard.decide({"tool_name": tool, "tool_input": {KEY_FIELD[tool]: str(path)}, "cwd": str(cwd)}, root)

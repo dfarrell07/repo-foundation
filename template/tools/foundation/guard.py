@@ -844,9 +844,12 @@ def check_unrecognised(tool, tool_input, cwd, root):
         return None  # nothing path-like to check
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
-    write = named_for_writing(tool) or not named_for_reading(tool)
+    changes = named_for_writing(tool)
+    write = changes or not named_for_reading(tool)
     for path in paths:
-        found = check_path(path, cwd, write, root)
+        # EnterWorktree and the git tools are given the folder of a checkout, which for a worktree is below .claude
+        names_checkout = write and not changes and os.path.realpath(os.path.join(cwd, path)) in checkouts(root)
+        found = check_path(path, cwd, write and not names_checkout, root)
         if found:
             return found
     return None
