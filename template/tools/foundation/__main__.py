@@ -55,7 +55,7 @@ def check_all(root):
                 else:
                     said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal. Where they refuse "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
-                            "keep it aside and put main's bundle back: git checkout $(git merge-base origin/main HEAD) -- "
+                            f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")
                 found.append(f"{d.name}/{name}: {age.name} {said}")
             problems += found

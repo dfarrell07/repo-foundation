@@ -1148,9 +1148,13 @@ class Bundles(unittest.TestCase):
         rec.write_text(new)
         self.assertTrue(any("not sealed to the current recipients" in p for p in gate()[0]))
         stale = {p.name: p.read_bytes() for p in rec.parent.iterdir()}
-        way_out = re.search(r"git checkout \$.*", gate()[0][0]).group()  # for an owner's leaving, when seal refuses until it is on main
-        subprocess.run(["sh", "-c", way_out], cwd=self.tmp, check=True, capture_output=True)
-        self.assertEqual(gate()[0], [])
+
+        def take_the_way_out():  # for an owner's leaving, when seal refuses until it is on main
+            way_out = re.search(r"git checkout [0-9a-f]{12} -- .*", gate()[0][0]).group()
+            subprocess.run(["sh", "-c", way_out], cwd=self.tmp, check=True, capture_output=True)
+            self.assertEqual(gate()[0], [])
+
+        take_the_way_out()
 
         # and it still fails once that is merged, on main itself, whether as a merge commit or as a commit on top
         def commit(message, *args):
@@ -1193,6 +1197,22 @@ class Bundles(unittest.TestCase):
                 self.assertEqual(rec.read_text(), new)
                 self.assertEqual(any("not sealed to the current recipients" in p for p in gate()[0]), refused)
             git("merge", "--abort")
+        # main's text changed too, before its key change: the way out of the conflict puts main's newest text back, not the older common one
+        git("checkout", "-q", "-B", "main", "changed~1")
+        (self.human() / "codes.yml").write_text("main's content")
+        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
+        commit("main's edit")
+        rec.write_text(new)
+        commit("key change")
+        git("push", "-q", "-f", "origin", "main")
+        git("fetch", "-q", "origin")
+        git("checkout", "-q", "-B", "work", "side")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("merge", "-q", "main")
+        git("checkout", "--ours", UNITS)
+        git("add", "-A")
+        take_the_way_out()
+        git("reset", "-q", "--hard")
         git("checkout", "-q", "-B", "main", "side")  # a bundle that main had before the key change is merged into it only waits
         git("merge", "-q", "--no-ff", "-m", "merge", "changed")
         self.assertEqual(rec.read_text(), new)
