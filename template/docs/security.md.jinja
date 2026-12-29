@@ -37,7 +37,7 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 
 | Check | What it catches | Where it runs |
 | --- | --- | --- |
-| `make drift` (`.githooks/manifest check`) | a shared file edited in this repository | gate, pre-commit hook, CI `Gate` |
+| `make drift` (`.githooks/manifest check`) | a shared file edited in this repository, a hook that git skips because it is not executable | gate, pre-commit hook, CI `Gate` |
 | `make check` (`tools.<package> check`) | a tracked file that policy.toml does not allow, a private key or a token (age, AWS, GitHub, Slack) in any tracked file (the next scan looks for them in every diff), a sealed bundle that is stale or sealed to the wrong keys (a warning while a key change waits for its seal) | gate, pre-commit hook (on the staged files), CI `Gate` |
 | `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI `Gate` (shellcheck is skipped locally when not installed) |
 | `make test` | the unit tests, including the sealed-bundle and guard tests | gate, CI `Gate` |
