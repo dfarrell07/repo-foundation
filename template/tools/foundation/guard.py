@@ -331,13 +331,15 @@ def git_calls(segment):
 
 def restores_engine(segment):
     """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
-    (`git checkout <rev> -- .`, `git restore --source=<rev> .`): either brings back an older guard."""
+    (`git checkout <rev> .`, `git restore --source=<rev> .`): either brings back an older guard."""
     for command, args in git_calls(segment):
         end = args.index("--") if "--" in args else len(args)
-        paths = args[end + 1:]
+        paths, named = args[end + 1:], [w for w in args[:end] if not w.startswith("-") or w == "-"]
         if command in ("rm", "mv", "clean") or (command == "restore" and any(w.startswith(("-s", "--source")) for w in args)):
-            paths = paths or [w for w in args if not w.startswith("-")]
-        elif command != "checkout" or all(w.startswith("-") for w in args[:end]):
+            paths = paths or named
+        elif command == "checkout" and named:
+            paths = paths or named[1:]  # the first is the revision, or the one path of a plain `git checkout .`
+        else:
             continue
         if any(reaches_engine(w) for w in paths):
             return True

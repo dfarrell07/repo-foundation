@@ -596,6 +596,8 @@ class Shell(GuardCase):
         "python3 -m copier -r v0.3.0 update", "python3 -m copier --vcs-ref v0.3.0 update --trust", "copier -q recopy",
         # restoring the whole tree, or a pattern that reaches the engine, brings back an old guard
         "git checkout HEAD~3 -- .", "git restore --source=HEAD~3 .", "git restore -s HEAD~3 .", "git checkout v0.1.0 -- :/", "git checkout HEAD~3 -- ./",
+        "git checkout HEAD~3 .", "git checkout HEAD~3 :/", "git checkout HEAD~3 '*'", "git checkout -f HEAD~3 .", "git checkout main ./",
+        "git checkout - .", "git checkout - -- .",
         "git restore --source=X -- ':(top)'", "git checkout HEAD~3 -- 't*/foundation'", "git checkout HEAD~3 -- 'tools/f*'", "git restore --source=X 't*'",
         "rm -r 't*/foundation'", "rm -rf ./tools", "git rm -r ./tools/",
         "git checkout HEAD~3 -- ':!docs'", "git restore --source=HEAD~3 ':(top,exclude)docs'", "sudo -u git git rm -r .", "sudo -u git git checkout HEAD~3 -- .",
@@ -842,7 +844,9 @@ class Shell(GuardCase):
         for command in ("cd .claude && echo x > settings.json", "cd tools/foundation; echo x >> notes"):
             self.assert_blocked("Bash", {"command": command})
         for command in ("cd .claude && ls 2>/dev/null", "cd .githooks && ls 2>&1", "cat t*/foundation", "ls tools/*",
-                        "git checkout main", "git checkout main -- docs", "git restore docs/a.md", "git clean -n docs"):
+                        "git checkout main", "git checkout main -- docs", "git checkout .", "git checkout -f .",
+                        "git checkout main docs", "git checkout --theirs .", "git checkout -b x main", "git checkout -",
+                        "git restore docs/a.md", "git clean -n docs"):
             self.assert_allowed("Bash", {"command": command})
 
     def test_quoting_does_not_hide_a_skipped_hook_or_a_protected_word(self):
