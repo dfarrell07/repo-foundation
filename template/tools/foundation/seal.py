@@ -164,6 +164,13 @@ def stale_bundles(repo, main, head):
     return problems
 
 
+def missing_history(repo):
+    """Whether this clone cannot tell where a ciphertext came from: no origin/main, or a shallow clone, whose oldest commit seems to add
+    every file."""
+    return (_git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main").returncode != 0
+            or _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true")
+
+
 def ciphertext_from_main(repo, rel, path):
     """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main, and was sealed to the keys listed
     there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
