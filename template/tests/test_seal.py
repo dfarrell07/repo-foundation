@@ -1070,6 +1070,23 @@ class Bundles(unittest.TestCase):
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
+    def test_an_ignored_ds_store_in_sealed_is_skipped_and_a_leftover_write_is_named(self):
+        git = self.git_checkout()
+        store, left = self.house / "sealed" / ".DS_Store", self.house / "sealed" / "human.age.a_1b2c3d.tmp"
+        store.write_text("Finder")
+        self.assertIn(".DS_Store: only", "\n".join(seal.check_sealed_folder(self.house)))
+        (self.tmp / ".gitignore").write_text(".DS_Store\n*.tmp\n")
+        self.assertEqual(seal.check_sealed_folder(self.house), [])
+        git("add", "-f", str(store))  # tracked, it is no longer ignored
+        self.assertIn(".DS_Store: only", "\n".join(seal.check_sealed_folder(self.house)))
+        git("rm", "-q", "--cached", str(store))
+        left.write_text("half")
+        (left.parent / "notes.tmp").write_text("plain")
+        found = seal.check_sealed_folder(self.house)
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("left by a write that was cut short: delete it", found[0])
+        self.assertIn("notes.tmp: only", found[1])
+
     def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
         fake = "AGE-SECRET-KEY-1" + "Q" * 20
         (self.tmp / "notes").mkdir()

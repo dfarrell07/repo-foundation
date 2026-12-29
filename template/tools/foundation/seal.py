@@ -212,7 +212,8 @@ SEALED_SUFFIXES = (".age", ".recipients", ".sealed-to")
 
 def check_sealed_folder(unit):
     """Only ciphertext and its public sidecars may sit in a sealed/ folder: `*.age` (starting with the age header),
-    `*.recipients`, `*.sealed-to` and the untracked seal markers. Anything else there may be plaintext."""
+    `*.recipients`, `*.sealed-to` and the untracked seal markers. Anything else there may be plaintext, but for the `.DS_Store` that
+    Finder writes, which is skipped only while git ignores it (not once it is tracked, nor in the export that the hook checks)."""
     sealed = Path(unit) / "sealed"
     if not sealed.is_dir():
         return []
@@ -225,6 +226,10 @@ def check_sealed_folder(unit):
             problems.append(f"{where}/sealed/{rel}: a link or special file is not allowed in sealed/")
         elif re.fullmatch(r"\.[a-z]+\.sealing", p.name) and p.parent == sealed:
             continue
+        elif p.name == ".DS_Store" and in_git_checkout(unit) and _git(sealed, "check-ignore", "-q", str(p.absolute())).returncode == 0:
+            continue
+        elif re.fullmatch(rf"\.?({'|'.join(BUNDLES)})\.(age|recipients|sealed-to|sealing)\.\w+\.tmp", p.name):  # the names _stage gives
+            problems.append(f"{where}/sealed/{rel}: left by a write that was cut short: delete it")
         elif not p.name.endswith(SEALED_SUFFIXES):
             problems.append(f"{where}/sealed/{rel}: only *.age, *.recipients and *.sealed-to belong in sealed/ (plaintext?)")
         elif p.name.endswith(".age") and not p.read_bytes().startswith(MAGIC):
