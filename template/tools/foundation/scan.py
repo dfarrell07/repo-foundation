@@ -210,9 +210,9 @@ def scan_name(name, words=(), root=None):
     return kinds + (["an inventory id"] if keeps_inventory(root) and INVENTORY_ID.search(name) else [])
 
 
-# A phrase may wrap at the end of a line. It does not go on after a sentence, over a line without words, or into a list item: there the
-# line break gets a NUL, which word_pattern does not cross. The lazy `*?` stops at the first line break, also in many empty lines.
-NOT_WRAPPED = re.compile(r"(?<=\.)[^\S\n]*\n|\n(?=[-_.\s]*?(?:\n|-\s))")
+# A phrase may wrap at the end of a line, also after a period (`Dr.`). It does not go on over a line without words or into a list item:
+# there the line break gets a NUL, which word_pattern does not cross. The lazy `*?` stops at the first line break, also in many empty lines.
+NOT_WRAPPED = re.compile(r"\n(?=[-_.\s]*?(?:\n|-\s))")
 
 
 def scan_message(raw, words=(), root=None, published=False):
