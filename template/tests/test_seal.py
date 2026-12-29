@@ -178,6 +178,20 @@ class Bundles(unittest.TestCase):
         with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
             seal.seal(self.house, "human", OWNERS)
 
+    def test_an_unlock_cut_short_after_a_copy_was_deleted_by_hand_is_not_sealed(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        shutil.rmtree(self.human())
+
+        def half(folder, files):
+            folder.mkdir()
+            raise KeyboardInterrupt
+
+        with mock.patch.object(seal, "write_tree", side_effect=half), self.assertRaises(KeyboardInterrupt):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
+        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+            seal.seal(self.house, "human", OWNERS)
+
     def test_unapproved_recipient_change_blocks_unlock(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -1306,6 +1320,22 @@ class Bundles(unittest.TestCase):
                 seal.remove_owner(self.tmp, "beta")
         self.assertEqual([p.read_bytes() for p in files], before)
         self.assertEqual([p for p in self.tmp.rglob("*.tmp")], [])
+
+    def test_a_remove_owner_cut_short_can_be_run_again(self):
+        self.second_house()
+        self.policy_with_owners()
+        real, renames = os.replace, []
+
+        def second_fails(src, dst):
+            renames.append(dst)
+            if len(renames) == 2:
+                raise OSError("disk full")
+            real(src, dst)
+
+        with mock.patch.object(seal.os, "replace", side_effect=second_fails), self.assertRaises(OSError):
+            seal.remove_owner(self.tmp, "beta")
+        self.assertEqual([unit for unit, *_ in seal.remove_owner(self.tmp, "beta")], ["y"])  # policy.toml still named the owner: it is last
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
 
     def test_remove_owner_reads_either_kind_of_quotes_and_leaves_other_files_alone(self):
         other = self.second_house()
