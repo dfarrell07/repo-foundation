@@ -3,10 +3,10 @@
 Two parts that share this module:
 - `scan_text(text)` and `scan_files(root, paths)`: advisory scan of committed plain text for values that look like secrets or
   personal numbers; it only guesses from shape and its callers warn, never fail.
-- `scan_message(raw, words, root)`: the commit-msg hook's scan of a commit message, which is published with the history. It refuses
-  a secret-shaped value on any line, and a sealed word on the kept lines (a path into a folder of unsealed data (by shape), the
-  approval store, a path to an identity or key file, a word from policy.toml `[scan] words` or the untracked
-  .git/info/scan-words). Findings name the kind and the line, never the matched text.
+- `scan_message(raw, words, root)`: the scan of a commit message, which is published with the history: by the commit-msg hook and, as
+  `published`, by the push and CI scan. It refuses a secret-shaped value on any line, and a sealed word on the kept lines (a path
+  into a folder of unsealed data (by shape), the approval store, a path to an identity or key file, a word from policy.toml `[scan]
+  words` or the untracked .git/info/scan-words). Findings name the kind and the line, never the matched text.
 Standard library only."""
 
 import re
@@ -90,14 +90,15 @@ MESSAGE_SHAPES = (
 TRAILING = ".,;:!?)]}>\"'`"
 
 
-def message_lines(raw):
+def message_lines(raw, published=False):
     """(number, text, kept) for every line: `kept` is false for comment lines and for everything after a scissors line, which git
-    drops only with an editor or --cleanup=strip. Words and paths are checked on kept lines only; secret shapes on all lines."""
+    drops only with an editor or --cleanup=strip. Words and paths are checked on kept lines only; secret shapes on all lines.
+    A message that is already in a commit is `published`: what git dropped is gone, so every line that is there is kept."""
     scissored = False
     out = []
     for number, line in enumerate(raw.splitlines(), 1):
         scissored = scissored or line.startswith("# ------------------------ >8")
-        out.append((number, line, not scissored and not line.startswith("#")))
+        out.append((number, line, published or (not scissored and not line.startswith("#"))))
     return out
 
 
@@ -191,24 +192,28 @@ def names_inventory_id(text, root=None):
     return keeps_inventory(root) and INVENTORY_ID.search(text) is not None
 
 
-def scan_message(raw, words=(), root=None):
-    """Findings for a commit message file's text, as "line N: <kind>" (the matched text is never repeated). `root` is the
-    repository: without it a path is judged by its shape alone and key files are not checked."""
-    extra = [re.compile(word_pattern(w), re.I) for w in words if w and w.strip()]
+def scan_message(raw, words=(), root=None, published=False):
+    """Findings for a commit message, as "line N: <kind>" (the matched text is never repeated). `root` is the repository: without it
+    a path is judged by its shape alone and key files are not checked. `published`: see message_lines."""
+    lines = message_lines(raw, published)
+    text = "\n".join(line if kept else "" for _, line, kept in lines)  # words are searched here: a phrase may wrap over two lines
+    hits = [hit.start() for w in words if w and w.strip() for hit in re.finditer(word_pattern(w), text, re.I)]
+    word_lines = {text.count("\n", 0, start) + 1 for start in hits}
     tracked, units, store = None, None, None
     if root is not None:
         tracked, (units, project) = tracked_paths(root), repo_names(root)
         store = re.compile(rf"(?<![\w.-])\.config/{re.escape(project)}(?:/|\b)")
     inventory = keeps_inventory(root)
     found = []
-    for number, line, kept in message_lines(raw):
+    for number, line, kept in lines:
         kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
         if kept:
             kinds += path_findings(line, root, tracked, units)
             if store is not None and store.search(line):
                 kinds.append("a path into the approval store")
-            kinds += ["a project word" for pattern in extra if pattern.search(line)]
             if inventory and INVENTORY_ID.search(line):
                 kinds.append("an inventory id")
+        if number in word_lines:
+            kinds.append("a project word")
         found += [f"line {number}: {kind}" for kind in dict.fromkeys(kinds)]
     return found
