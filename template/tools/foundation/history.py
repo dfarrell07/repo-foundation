@@ -3,8 +3,9 @@
 The pre-commit hook checks what is staged; a commit made with --no-verify, on another machine or by a tool that skips hooks
 reaches a push unchecked. This scans each commit a push or a pull request adds: its message (as the commit-msg hook does, and also
 the lines that start with `#`, which are published), the paths it adds or changes (policy.toml [files], so a protected path that was
-added and removed again inside the range still counts) and its diff (an age secret key is a hard failure anywhere). It does not look
-at file sizes or into sealed/: `make check`, in the pre-commit hook and in CI, does that for the tip. Standard library only."""
+added and removed again inside the range still counts) and its diff (an age secret key is a hard failure anywhere). The name and
+message of a pushed tag are scanned as well. Not here: the size of a file and what is in sealed/, which `make check` looks at (the
+pre-commit hook for what is staged, CI for the tip). Standard library only."""
 
 import re
 import subprocess
@@ -61,10 +62,24 @@ def adds_secret_key(root, sha):
     return scan.AGE_SECRET.search(shown) is not None
 
 
+def tags_of(root, rev):
+    """(id, name, message) of the annotated tag `rev`, and of each tag it points to; nothing when `rev` is a commit."""
+    out = []
+    while git(root, "cat-file", "-t", rev).strip() == "tag":
+        header, _, message = git(root, "cat-file", "tag", rev).partition("\n\n")
+        fields = dict(line.partition(" ")[::2] for line in header.splitlines())
+        out.append((rev[:10], fields["tag"], message))
+        rev = fields["object"]
+    return out
+
+
 def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=None):
-    """Problems (one line each, never the matched value) for every commit in base..head."""
+    """Problems (one line each, never the matched value) for every commit in base..head, and for `head` itself when it is a tag."""
     root = Path(root)
     problems = []
+    for short, name, message in tags_of(root, head):
+        problems += [f"tag {short} name: {kind}" for kind in scan.scan_name(name, words, root)]
+        problems += [f"tag {short} message: {f}" for f in scan.scan_message(message, words, root, published=True)]
     for sha in commits(root, base, head, exclude_remote):
         short = sha[:10]
         problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]

@@ -13,7 +13,9 @@ import re
 import subprocess
 from pathlib import Path
 
-from .guard import DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_pattern  # noqa: F401  (WORD_*: a project may use them)
+from .guard import (  # noqa: F401  (WORD_*: a project may use them)
+    DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_hit, word_pattern,
+)
 from .seal import BUNDLES
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{8,}")  # an age secret key, as age-keygen prints it
@@ -188,8 +190,10 @@ def keeps_inventory(root):
     return root is None or any((Path(root) / repo_names(root)[0]).glob("*/sealed/inventory.*"))
 
 
-def names_inventory_id(text, root=None):
-    return keeps_inventory(root) and INVENTORY_ID.search(text) is not None
+def scan_name(name, words=(), root=None):
+    """The kinds of sealed word in a branch or tag name. A name with a folder in it (`private/topic`) is ordinary, not a path."""
+    kinds = ["a project word"] if word_hit(name, words) else []
+    return kinds + (["an inventory id"] if keeps_inventory(root) and INVENTORY_ID.search(name) else [])
 
 
 def scan_message(raw, words=(), root=None, published=False):

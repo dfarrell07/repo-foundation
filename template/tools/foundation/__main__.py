@@ -89,9 +89,9 @@ def report_range(base, head, main, remote=None):
     except (history.HistoryError, seal.SealError) as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
-        print("refused, a commit in the range would publish data that is not allowed:", file=sys.stderr)
+        print("refused, a commit or tag in the range would publish data that is not allowed:", file=sys.stderr)
         print("\n".join(f"  {p}" for p in problems), file=sys.stderr)
-        print("Fix it in the history (rebase or amend), not with a new commit on top: the old commit would still be pushed.",
+        print("Fix it in the history (rebase or amend; make a tag again), not with a new commit on top: the old one would still be pushed.",
               file=sys.stderr)
     return 1 if problems else 0
 
@@ -111,8 +111,8 @@ def cmd_scan_push(args):
         if history.ZERO.fullmatch(local):
             continue  # a deletion pushes no commits
         status |= report_range(remote, local, "refs/remotes/origin/main", args.remote)
-        if scan.names_inventory_id(ref, ROOT):
-            print("refused: the branch or tag name holds an inventory id (never printed). Rename it, then push.", file=sys.stderr)
+        for kind in scan.scan_name(ref.split("/", 2)[-1], scan_words(), ROOT):  # the name after refs/heads/ or refs/tags/
+            print(f"refused: the branch or tag name holds {kind} (never printed). Rename it, then push.", file=sys.stderr)
             status = 1
     return status
 
