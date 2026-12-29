@@ -175,6 +175,8 @@ def stale_bundles(repo, main, commits, head):
     without a conflict, and once it is main's nothing tells it from text that main had before the key change. `commits` are those of the
     range that touch a bundle: a new seal on top leaves such a text in the history. Without a common history only `head` is judged,
     since an older commit whose key change waited for its seal looks the same."""
+    if _git_output(repo, "cat-file", "-t", f"{head}^{{}}").strip() == "blob":
+        return []  # a tag on a file
     first = {}  # each problem once, with the first commit that has it
     for commit in [*(commits if merge_bases(repo, main, head) else ()), head]:
         for rel in _not_sealed_to_listed(repo, commit):
