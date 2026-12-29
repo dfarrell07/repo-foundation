@@ -21,7 +21,8 @@ Sealing:
 - While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass; before, they failed. The removed key opens
   the old text until `make seal`.
 - A push and CI refuse a bundle that is neither the one of `main` nor sealed to the listed keys: an edit sealed to the old keys and merged
-  over a key change, which a plain `git pull` can do.
+  over a key change, which a plain `git pull` can do. Every commit they add is read, so a new seal on top is not enough: start again from
+  `main`. A first push, where there is no `main` to compare with, needs its key change sealed.
 - `make lock` after `unlocked/<name>/` was deleted by hand forgets that copy, so `make seal` refuses a new folder without `FORCE=1`.
 - An ignored `.DS_Store` in `sealed/` no longer fails `make check`, and a leftover `human.age.*.tmp` is named as one to delete.
 

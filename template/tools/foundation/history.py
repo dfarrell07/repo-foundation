@@ -31,8 +31,9 @@ def git(root, *args):
     return done.stdout.decode(errors="replace")
 
 
-def commits(root, base, head, exclude_remote=None):
-    """The commits `head` adds over `base`, oldest first. A base that is empty or all zeros (a new branch) means everything
+def commits(root, base, head, exclude_remote=None, *paths):
+    """The commits `head` adds over `base`, oldest first; with `paths`, those that touch one of them. --full-history: a merge that takes
+    one file of a bundle from each parent touches it. A base that is empty or all zeros (a new branch) means everything
     `head` reaches that no remote-tracking branch of `exclude_remote` already has. The same for a base commit this clone does
     not have (a force push over a tip that was never fetched): more is scanned, never less. Without `exclude_remote` (CI) that would fail
     open, since a full checkout has the head on a remote-tracking ref: the whole history of `head` is scanned."""
@@ -42,7 +43,7 @@ def commits(root, base, head, exclude_remote=None):
         spec = [f"{base}..{head}"]
     else:  # a new branch, or the remote's old tip is not here (a force push over a commit never fetched): scan what no remote has
         spec = [head, "--not", f"--remotes={exclude_remote}"] if exclude_remote else [head]
-    return git(root, "rev-list", "--reverse", *spec).split()
+    return git(root, "rev-list", "--reverse", "--full-history", *spec, "--", *paths).split()
 
 
 def paths_of(root, sha):

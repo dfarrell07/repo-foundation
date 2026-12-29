@@ -348,10 +348,16 @@ class PrePush(HookCase):
         done = self.push(b)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(f"{UNIT}/human: human.age", done.stderr)
+        merge = b.ok("rev-parse", "HEAD")[:10]
+        self.bundle(b, "new keys\n", "new text")  # a new seal on top leaves the text of the merge in the history
+        for drop in (False, True):
+            if drop:  # so does a merge that takes nothing of it
+                b.ok("checkout", "-q", "-B", "main", "origin/main")
+                b.ok("merge", "-q", "--no-edit", "-s", "ours", merge)
+            for done in (self.push(b), b.run([sys.executable, "-m", "tools.foundation", "scan-range", change, "HEAD"])):  # and CI
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(f"{merge} {UNIT}/human: human.age", done.stderr)
         self.assertEqual(self.origin_head(), change)
-        ranged = b.run([sys.executable, "-m", "tools.foundation", "scan-range", change, "HEAD"])  # CI, had the hook been skipped
-        self.assertIn(f"{UNIT}/human: human.age", ranged.stderr)
-        self.assertNotEqual(ranged.returncode, 0)
         b.ok("reset", "-q", "--hard", "origin/main")  # what the refusal says: start again from main, seal the edit to its keys
         self.bundle(b, "new keys\n", "new text")
         done = self.push(b)
@@ -368,6 +374,41 @@ class PrePush(HookCase):
         self.a.ok("push", "-q", "origin", "main")
         b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
         done = b.git("push", "-q", "origin", "change", "change:main")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_key_change_merged_both_ways_with_main_is_judged_by_either_merge_base(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        b = self.clone("b")
+        b.env["GIT_COMMITTER_DATE"] = "2037-01-01T00:00:00Z"  # git names the newest base first: the one with the older text
+        b.ok("checkout", "-q", "-b", "change")
+        self.bundle(b, "new keys\n")
+        b.ok("push", "-q", "origin", "change")
+        self.bundle(self.a, "old keys\n", "new text")
+        self.a.ok("push", "-q", "origin", "main")
+        b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+        self.a.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "change")
+        self.a.ok("push", "-q", "origin", "main")
+        b.ok("fetch", "-q", "origin")
+        self.assertEqual(len(b.ok("merge-base", "--all", "origin/main", "HEAD").split()), 2)
+        done = b.git("push", "-q", "origin", "change")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        gate = b.check()
+        self.assertNotIn("not sealed to the current", gate.stdout + gate.stderr)
+
+    def test_a_first_push_with_a_key_change_that_waits_names_the_missing_history(self):
+        empty = self.tmp / "empty.git"
+        self.a.ok("init", "-q", "--bare", str(empty))
+        self.a.ok("remote", "set-url", "origin", str(empty))
+        self.a.ok("update-ref", "-d", "refs/remotes/origin/main")
+        self.bundle(self.a, "old keys\n", "text")
+        self.bundle(self.a, "new keys\n")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("lacks origin/main or part of its history", done.stderr)
+        self.assertNotIn("start again from origin/main", done.stderr)
+        self.bundle(self.a, "new keys\n", "text")
+        done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_deleting_a_branch_pushes_no_commits_and_is_not_blocked(self):

@@ -51,8 +51,7 @@ def check_all(root):
             # ROOT: the hook checks an export of the index, which has no .git
             if seal.reseal_pending(d, name) and not seal.ciphertext_from_main(ROOT, rel, age):
                 if seal.missing_history(ROOT):
-                    said = ("is not sealed to the current recipients, and this clone lacks origin/main or part of its history, which would "
-                            "show whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone)")
+                    said = seal.NO_HISTORY
                 else:
                     said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal. Where they refuse "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
@@ -82,10 +81,11 @@ def scan_words(root=ROOT):
 
 
 def report_range(base, head, main, remote=None):
-    """Scan the commits of base..head, and compare the bundles at `head` with those of `main`, where the range goes in the end."""
+    """Scan the commits of base..head, and compare their bundles with those of `main`, where the range goes in the end."""
     try:
         problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
-        problems += seal.stale_bundles(ROOT, main, head)
+        touched = history.commits(ROOT, base, head, remote, seal.BUNDLE_FILES)
+        problems += seal.stale_bundles(ROOT, main, touched, head)
     except (history.HistoryError, seal.SealError) as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
