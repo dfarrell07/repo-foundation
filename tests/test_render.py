@@ -234,6 +234,7 @@ class Render(unittest.TestCase):
         self.assertIn("needs: [gate, lint-extra, drift-rerender]", ci)
         self.assertIn("if: always()", ci)
         self.assertIn("cancel-in-progress: true", ci)
+        self.assertIn("github.event_name == 'pull_request' && github.ref || github.sha }}\n", ci)  # a push to main is never cancelled
         self.assertIn("make lint-extra", ci)
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for needle in ("schedule:", "workflow_dispatch:", "pip-audit", "macos-latest", "make gate"):
