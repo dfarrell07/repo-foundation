@@ -910,8 +910,9 @@ class Render(unittest.TestCase):
         (dest / ".venv" / "bin" / "python3").symlink_to(sys.executable)
         sh(["git", "add", "-A"], dest)
         sh(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "init"], dest)
-        wt = self.tmp / "wt"
+        wt = dest / ".claude" / "worktrees" / "wt"  # where an agent program puts them
         sh(["git", "worktree", "add", "-q", str(wt)], dest)
+        self.assertEqual(sh(["git", "status", "--porcelain"], dest).stdout, "")
         self.assertFalse((wt / ".venv").exists())
         (wt / "notes.md").write_text("a plain note\n")
         sh(["git", "add", "notes.md"], wt)

@@ -4,6 +4,7 @@ __pycache__/
 **/private/
 **/originals/
 .claude/settings.local.json
+.claude/worktrees/
 .DS_Store
 **/sealed/.*.sealing
 **/sealed/*.tmp
