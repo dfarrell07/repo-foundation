@@ -17,6 +17,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -40,12 +41,38 @@ def clean_env(env=None):
     return {k: v for k, v in (os.environ if env is None else env).items() if not DROP_ENV.match(k)}
 
 
+@contextlib.contextmanager
+def _on_stop(handler):
+    """Give TERM and HUP (a stopped timer job, a closed terminal) to `handler`: by default they end this process at once, which would leave
+    claude running without a time limit. One that the caller handles or ignores (nohup) stays as it is."""
+    main = threading.current_thread() is threading.main_thread()  # Python lets no other thread set a handler
+    ours = [s for s in (signal.SIGTERM, signal.SIGHUP) if main and signal.getsignal(s) == signal.SIG_DFL]
+    try:
+        for s in ours:
+            signal.signal(s, handler)
+        yield
+    finally:
+        for s in ours:
+            signal.signal(s, signal.SIG_DFL)
+
+
 def _run(cmd, timeout, **kw):
-    """subprocess.run that, on the time limit (or Ctrl-C), ends the whole process group (claude's children too): TERM, a short
-    grace, then KILL even when the leader already exited (a child may ignore TERM). Raises TimeoutExpired as run
-    does."""
-    with subprocess.Popen(cmd, start_new_session=True, **kw) as proc:
+    """subprocess.run that, on the time limit (or when this process is told to stop), ends the whole process group (claude's children
+    too): TERM, a short grace, then KILL even when the leader already exited (a child may ignore TERM). Raises TimeoutExpired as run
+    does, and SystemExit after TERM or HUP."""
+    stopped, running = 0, False
+
+    def stop(signum, _frame):
+        nonlocal stopped
+        stopped = 128 + signum
+        if running:  # else it is still starting: there is no process group to end yet
+            raise SystemExit(stopped)
+
+    with _on_stop(stop), subprocess.Popen(cmd, start_new_session=True, **kw) as proc:
         try:
+            running = True
+            if stopped:
+                raise SystemExit(stopped)
             out, err = proc.communicate(timeout=timeout)
         except BaseException:  # the run has its own session: nothing else would stop it
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -53,7 +80,7 @@ def _run(cmd, timeout, **kw):
             try:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.communicate(timeout=GRACE)
-            finally:  # a second Ctrl-C does not skip it
+            finally:  # a second signal does not skip it
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
