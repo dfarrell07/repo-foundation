@@ -95,8 +95,9 @@ comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and n
   module and the like), these are text and are not checked: the message of `git commit` and `git tag`, a text of `gh pr|issue|release` that
   names no denied folder, key file or config folder (GitHub publishes it at once, and no scan reads it), `git log --grep`, the pattern of a
   search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. One
-  program or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, and
-  the whole command is checked as it is written.
+  program or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, or
+  `git commit`, `push`, `merge` or `pull` (they run the hooks) after a heredoc saved outside `/tmp`, and the whole command is checked as it
+  is written.
 
 `[scan]` and `[identifiers]` words are looked for in all of it. A message that is refused goes into a file: `git commit -F file`, or
 `gh ... --body-file file`. Read-only commands over `.claude` that use a writing
