@@ -381,6 +381,52 @@ class Bundles(unittest.TestCase):
         seal.add_recipient(self.house, ["human"], "alpha", "spare", "age1" + "q" * 30)
         self.assertEqual(len(seal.parse_recipients(rec.read_text())), 4)
 
+    def test_what_cannot_be_read_is_never_left_out_without_a_word(self):
+        self.make()
+        (self.human() / "scans").mkdir()
+        (self.human() / "scans" / "passport.txt").write_text("page one")
+        (self.house / "sealed" / "old").mkdir()
+        folders = [self.human() / "scans", self.house / "sealed" / "old", self.house / "sealed"]
+        real = {name: getattr(os, name) for name in ("scandir", "listdir")}  # patched, not chmod: root reads everything
+
+        def unreadable(name, blocked):
+            def look(path="."):
+                if Path(path) == blocked:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real[name](path)
+            return mock.patch.object(os, name, look)
+
+        def when_blocked(folder, call):
+            with unreadable("scandir", folder), unreadable("listdir", folder):
+                return call()
+
+        with self.assertRaises(PermissionError):
+            when_blocked(folders[0], lambda: seal.seal(self.house, "human", OWNERS))
+        self.assertFalse((self.house / "sealed" / "human.age").exists())
+        seal.seal(self.house, "human", OWNERS)
+        self.assertIn("cannot be read", when_blocked(folders[1], lambda: seal.check_sealed_folder(self.house))[0])
+        dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest)
+        seal.backup(self.tmp, dest)
+        for call in (lambda: seal.backup(self.tmp, dest), lambda: seal.verify_backup(dest, self.tmp)):
+            with self.assertRaises(PermissionError):
+                when_blocked(folders[2], call)
+
+    def test_a_lost_or_empty_ciphertext_is_not_backed_up_over_the_good_copy(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest)
+        seal.backup(self.tmp, dest)
+        age = self.house / "sealed" / "human.age"
+        copy = dest / age.relative_to(self.tmp)
+        kept = copy.read_bytes()
+        for damage in (lambda: age.write_bytes(b""), age.unlink):
+            damage()
+            with self.assertRaisesRegex(seal.SealError, "is missing or is not the one that was sealed"):
+                seal.backup(self.tmp, dest)
+            self.assertEqual(copy.read_bytes(), kept)
+
     def test_backup_refuses_the_repository_itself_and_an_empty_one(self):
         with self.assertRaisesRegex(seal.SealError, "outside the repository"):
             seal.backup(self.tmp, self.tmp)
