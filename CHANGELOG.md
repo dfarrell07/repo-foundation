@@ -54,10 +54,13 @@ Guard:
 - The title, body and notes that `gh` publishes are still refused for naming a sealed folder (`private/`), a key file or the config
   folder, also when they come from a file that the same command writes. The bare word `private` is fine.
 - Newly refused: a sealing or hook-skipping command wrapped over two lines, `git commit -m 'a; b' -n`, a restore of the whole tree from a
-  revision in more spellings (`git checkout <rev> .` without `--`, `docs/..`, `:`, in brackets), and a `file:` address of a protected file
-  given to another tool in any field.
+  revision in more spellings (`git checkout <rev> .` without `--`, `docs/..`, `:`, in brackets) or with a pattern that can match a protected
+  file (`'**'`, `'[a-z]*'`, `'p*'`), and a `file:` address of a protected file given to another tool in any field.
+- A `;`, `|` or `&` in a quoted word no longer hides the rest of a command: `sed -i 's|a|b|' policy.toml` is refused. So is reading such a file
+  with `python3 -c 'import x; ...'` or `awk -F';'`: use `cat` or the Read tool.
+- The words in `.git/info/scan-words` count for the guard as well: in a web request, a commit message, a branch name and a text for `gh`.
 - A tool that the guard does not know counts as writing unless its name says that it reads, so `mcp__fs__copy` or `mcp__fs__update` no
-  longer reaches the settings, the engine or a sealed bundle.
+  longer reaches the settings, the engine or a sealed bundle. It may be given the folder of a worktree (`EnterWorktree`).
 - A refused heredoc says what to do: write the file in a call of its own with the Write tool.
 - `.claude/settings.json` gained deny rules for `make approve-trust`, `remove-key`, `remove-owner` and `foundation-update`: take them over.
 

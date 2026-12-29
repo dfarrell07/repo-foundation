@@ -137,7 +137,8 @@ with or without a slash, `guard.py`) or that follows a `cd` into them are refuse
 
 - Whether Glob and Grep skip git-ignored folders by default is not verified here, so do not rely on a search from the
   project root missing `unlocked/`; the guard checks the search path and glob, not the files a search would find.
-- MCP and other tools that take no path field and no `file:` address are not looked at.
+- MCP and other tools that take no path field and no `file:` address are not looked at. Nor is a `file:` address in a nested object, a
+  `view-source:file:` one, or a plain absolute path in a field whose name does not say that it holds a path.
 - Between the check and the use, a path can change (a race). Settings and the guard are plain files in the project; a
   person reviews changes to them.
 - A bare unquoted word such as `private` in prose (`echo private`) is refused too, as is a shell command that names
