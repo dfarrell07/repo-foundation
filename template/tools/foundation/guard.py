@@ -315,15 +315,20 @@ def names_data(text):
 
 
 ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
+PROTECTED_NAMES = (*ENGINE_NAMES, ".claude/settings.json", ".githooks/pre-commit", "policy.toml", "foundation.mk", "GNUmakefile")
 
 
-def reaches_engine(word):
-    """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`)."""
+def reaches_engine(word, restoring=False):
+    """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`). In a restore any
+    pattern counts that can match a protected file, also one that matches nearly everything (`**`, `?*`, `[a-z]*`)."""
     if re.match(r":(?:/*[!^]|\([^)]*exclude)", word):
         return True  # alone, `:!docs` means everything but docs
     word = os.path.normpath(re.sub(r"^:(?:\([^)]*\)|/*:?)", "", word))  # `:`, `:/:`, `.//` and `docs/..` are the whole tree too
     if word in (".", "*"):
         return True
+    if restoring:  # read broadly: `[...]` is any character, and `\t` a t
+        word = re.sub(r"\[(?:\[:\w+:\]|[^\]])+\]", "?", word.replace("\\", "")).casefold()
+        return bool(re.search(r"[*?]", word)) and any(fnmatch.fnmatchcase(name.casefold(), word) for name in PROTECTED_NAMES)
     if not re.search(r"[*?\[{]", word) or not re.search(r"[A-Za-z]", re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", word)):
         return False
     return any(fnmatch.fnmatchcase(name, word) for name in ENGINE_NAMES)
@@ -355,7 +360,7 @@ def restores_engine(segment):
     """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
     (`git checkout <rev> .`, `git restore --source=<rev> .`): either brings back an older guard."""
     words = shell_words(segment)
-    reaching = {w for w in words if reaches_engine(w)}  # looked up once: a long line may hold many `git`
+    reaching = {w for w in words if reaches_engine(w, restoring=True)}  # looked up once: a long line may hold many `git`
     for command, args in git_calls(words) if reaching else ():
         if command not in ("rm", "mv", "clean", "restore", "checkout"):
             continue
