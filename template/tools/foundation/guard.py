@@ -470,6 +470,7 @@ SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re
 
 COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies below a worktree
     r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/\.?\w[\w./-]*$)"
+    r"(?!(?:unzip -l|git(?: -C \S+)? apply --check) [\w./][\w./-]*$)"  # these two only read
     rf"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|unzip|tee|dd|patch|{GIT}apply|rm(?=.*\.claude/))(?!\S)", re.S)
 LOSES = re.compile(r"(?=.*\.claude/projects/).*?(?<![\w-])(?:rm|truncate|unlink|shred)(?!\S)", re.S)
 

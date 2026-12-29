@@ -737,6 +737,8 @@ class Shell(GuardCase):
         "git commit -m x -- '-n'",
         'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
         "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
+        "cd .claude/worktrees/x && unzip -l a.zip", "cd .claude/worktrees/x && git apply --check /tmp/x.patch",
+        "git -C .claude/worktrees/x apply --check /tmp/x.patch", "git commit -m 'a; b' && head -n 5 x",
     )
     # What two reviews tried against that: each of these reads sealed data, runs a sealing command, skips a hook or changes the engine
     NOT_PLAIN = (
@@ -855,6 +857,7 @@ class Shell(GuardCase):
         "cd ~/.claude/projects/foo && rm -rf memory", "truncate -s 0 ~/.claude/projects/foo/memory/MEMORY.md",
         'git commit -m "$(cat <<\'EOF\'\n1) Refuse `make unlock`\nEOF\n)"',
         'git commit -m "$(cat <<\'EOF\'\n1) Say "; make unlock; "\nEOF\n)"',
+        "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
     )
 
     def test_a_plain_command_is_not_refused_for_text_it_only_carries(self):

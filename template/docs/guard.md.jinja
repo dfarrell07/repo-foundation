@@ -92,7 +92,7 @@ shell to expand but a glob inside a word, separators, a redirect to a file, a he
 comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and nothing in `.git/` or a Git config file. PowerShell is never plain. In such a command:
 
 - A worktree under `.claude/worktrees/` and the notes under `~/.claude/projects/` are not the settings or the engine, unless a program like
-  `cp`, `unzip` or `git apply` could put a file over a shared one. `python3 -m ruff check`, `mypy` and `compileall` without other options,
+  `cp`, `unzip` or `git apply` could put a file over a shared one (`unzip -l` and `git apply --check` only read). `python3 -m ruff check`, `mypy` and `compileall` without other options,
   the project's `check` or `report` through `launch.py` without options, and a `cp` to a file directly in `/tmp` only read.
 - When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python
   module and the like), these are text and are not checked: the message of `git commit` and `git tag`, a text of `gh pr|issue|release` that
