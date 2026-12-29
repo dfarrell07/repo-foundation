@@ -618,6 +618,12 @@ QUOTED = re.compile(r"""  # a quote in a comment or in the body of a heredoc ope
 """, re.S | re.X)
 
 
+# A message given as `"$(cat <<'EOF' ...)"` is one word. The bash of a Mac (3.2) also reads the quotes and brackets in it, so it is taken
+# for one only when these come in pairs and nothing else in it means something to a shell.
+MESSAGE_DOC = re.compile(r"""\"\$\(cat\ <<'(\w+)'\n(?P<text>(?:(?!\1\n)[^`$'\\\n]*\n)*+)\1\n[ \t]*\)\"""", re.X)
+PAIRED = re.compile(r"""(?: [^()"\#] | (?<=\S)\# | "[^"]*+" | \((?: [^()"\#] | (?<=\S)\# | "[^"]*+" )*+\) )*+""", re.X)
+
+
 def without_quoted_ends(command):
     """The command with no `;`, `|` or `&` in a quoted word, for the checks split the text there (`sed -i 's|a|b|' policy.toml`). A message,
     the body of a heredoc and what a quoted word of several lines says are left out: read as one line, they would name too much."""
@@ -627,7 +633,7 @@ def without_quoted_ends(command):
         if found["message"]:
             return " "
         return found[0] if not found["word"] else "''" if "\n" in found[0] else re.sub(r"[;|&]", "%", found[0])
-    return QUOTED.sub(plainer, command)
+    return QUOTED.sub(plainer, MESSAGE_DOC.sub(lambda m: "''" if PAIRED.fullmatch(m["text"]) else m[0], command))
 
 
 def check_command(command):
@@ -641,7 +647,8 @@ def check_text(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
     if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(
             git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
-        return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner"
+        return ("the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner "
+                "(a commit message that names one goes into a file, `git commit -F file`)")
     if COMMANDS.search(text) or COPIER.search(bare):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):

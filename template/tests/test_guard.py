@@ -642,6 +642,8 @@ class Shell(GuardCase):
                           "perl -pi -e 's|a|b|' {}", "awk -i inplace 'a;b' {}", "git checkout 'HEAD^{{/a;b}}' -- {}", "rm 'a;b' {}")),
         "git checkout 'HEAD^{/a;b}' .", "make HOUSE='a;b' unlock", "age -i 'a;b' -d x.age", "copier -r 'a|b' update",
         "ls # don't\nsed -i 's|a|b|' policy.toml", "cat > x.sh <<'E'\nit's\nE\nsed -i 's|a|b|' policy.toml", "git commit -m \"a\\\"b; c\" -n",
+        *(f'git commit -m "$(cat <<\'E\'\n{text}\nE\n)"{end}' for text, end in (
+            ('Read "head -n 5" (fast)', " -n"), ('Read ) " -n "x', ""), ('Read # ( "a"\n) " -n "x', ""), ('Say "x" (`a` -n b)', " -n"))),
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -705,6 +707,7 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assertIn("git commit -F", self.why("Bash", {"command": command}))
         self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
+        self.assertIn("git commit -F", self.why("Bash", {"command": 'git commit -m "$(cat <<\'E\'\nDon\'t "head -n 5" (`x`)\nE\n)"'}))
         for command in ("cat > docs/x.sh <<'E'\n# not private/\nE", "cat > docs/a.md <<'E'\nprivate/\nE\ngit commit -m x"):
             self.assertIn("in a call of its own", self.why("Bash", {"command": command}))
 
@@ -768,6 +771,7 @@ class Shell(GuardCase):
         "cat > docs/x.sh <<'EOF'\nmake check\nEOF", "cat > docs/a.rst <<'EOF'\nThe private/ folder.\nEOF\ncat docs/a.rst > /tmp/a.txt",
         "cat > /tmp/m <<'EOF'\nmake unlock is the owner step\nEOF\ngh pr create -t x -F /tmp/m",
         "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit -C .claude/worktrees/x commit --file=/tmp/m",
+        'git commit -m "$(cat <<\'EOF\'\nRead "head -n 5" (fast, "tail -n 5") (#12)\nEOF\n)"',
         "gh pr create -t 'Fix the private method; see docs/a.md' -b 'public/private networks, locked/unlocked, item.key, the identity.'",
         "cd .claude/worktrees/x && unzip -l a.zip", "cd .claude/worktrees/x && git apply --check /tmp/x.patch",
         "git -C .claude/worktrees/x apply --check /tmp/x.patch", "git commit -m 'a; b' && head -n 5 x",
