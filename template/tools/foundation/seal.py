@@ -336,7 +336,8 @@ def pack(files):
 
 
 def safe_name(name):
-    return all(part not in ("", ".", "..") for part in name.split("/")) and "\0" not in name
+    """A relative path without tricks, in valid UTF-8 (Python shows any other byte as a surrogate)."""
+    return all(part not in ("", ".", "..") for part in name.split("/")) and not re.search("[\0\ud800-\udfff]", name)
 
 
 def unpack(blob):
