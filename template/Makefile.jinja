@@ -9,7 +9,8 @@ PYTHON ?= python3
 
 install: ## create .venv from the pinned requirements and install the git hooks
 	@$(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "install: $(PYTHON) is older than Python 3.12 (tomllib needs 3.11 at least, and the checks are written for 3.12): install a newer one, then: make install PYTHON=python3.12" >&2; exit 1; }
-	$(PYTHON) -m venv .venv
+	@# --clear only where its Python is gone (a Homebrew upgrade removes it): a venv that works is kept, so this also runs offline
+	$(PYTHON) -m venv $$(.venv/bin/python -c '' 2>/dev/null || echo --clear) .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
 {% if with_engine %}	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
