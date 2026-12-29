@@ -218,13 +218,29 @@ def kept_file_diffs(root, fresh):
     return out
 
 
+def clone_url(src):
+    return f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
+
+
+def newest_release(src):
+    """The highest tag vX.Y.Z of the template repository, which copier takes when no release is named."""
+    try:
+        done = subprocess.run(["git", "ls-remote", "--tags", "--refs", "--", clone_url(src)], capture_output=True, text=True, check=True,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError) as err:
+        raise SealError(f"foundation-update: cannot read the releases of {src} ({type(err).__name__})") from None
+    tags = re.findall(r"\trefs/tags/v(\d+)\.(\d+)\.(\d+)$", done.stdout, re.MULTILINE)
+    if not tags:
+        raise SealError(f"foundation-update: {src} has no release tag vX.Y.Z")
+    return "v" + ".".join(max(tags, key=lambda tag: tuple(map(int, tag))))
+
+
 def descends(src, old, new):
     """Whether `new` is `old` or a descendant of it in the template repository (a clone of `src`). False also when that cannot be shown
     (no network, an unknown ref)."""
-    url = f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            for cmd in (["clone", "--quiet", "--bare", "--filter=blob:none", "--", url, tmp],
+            for cmd in (["clone", "--quiet", "--bare", "--filter=blob:none", "--", clone_url(src), tmp],
                         ["--git-dir", tmp, "merge-base", "--is-ancestor", old, new]):
                 subprocess.run(["git", *cmd], capture_output=True, check=True, timeout=300)
         except (OSError, subprocess.SubprocessError):
@@ -233,8 +249,9 @@ def descends(src, old, new):
 
 
 def update(root, ref=None):
-    """`copier update` on a clean tree (conflicts marked inline), then the diff of the files copier keeps against a fresh render of the
-    new release. Returns the diff lines. The update changes the working tree only: review it and commit it yourself."""
+    """`copier update` to `ref`, or to the newest release, on a clean tree (conflicts marked inline), then the diff of the files copier
+    keeps against a fresh render of that release. Returns the diff lines. The update changes the working tree only: review it and commit it
+    yourself."""
     answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
     src, pinned = answers.get("_src_path"), answers.get("_commit")
     check_source(src, pinned)
@@ -244,12 +261,11 @@ def update(root, ref=None):
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")
-    if ref and not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
+    ref = ref or newest_release(src)
+    if not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
         raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
                         "must be reachable); refusing a possible downgrade of the guard and the engine")
-    cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline"]
-    if ref:
-        cmd += ["--vcs-ref", ref]
+    cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref]
     done = subprocess.run(cmd, cwd=root, check=False)
     if done.returncode:
         raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
