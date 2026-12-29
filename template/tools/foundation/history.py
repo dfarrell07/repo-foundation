@@ -3,7 +3,7 @@
 The pre-commit hook checks what is staged; a commit made with --no-verify, on another machine or by a tool that skips hooks
 reaches a push unchecked. This scans each commit a push or a pull request adds: its message (as the commit-msg hook does, and also
 the lines that start with `#`, which are published), the paths it adds or changes (policy.toml [files], so a protected path that was
-added and removed again inside the range still counts) and the lines its diff adds (an age secret key is a hard failure
+added and removed again inside the range still counts) and the lines its diff adds (a private key or a token is a hard failure
 anywhere). The name and message of a pushed tag are scanned as well. Not here: the size of a file and what is in sealed/, which
 `make check` looks at (the pre-commit hook for what is staged, CI for the tip). Standard library only."""
 
@@ -88,6 +88,5 @@ def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=Non
         problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]
         if files_policy is not None:
             problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
-        if scan.AGE_SECRET.search(added_text(root, sha)):
-            problems.append(f"{short}: adds an age secret key")
+        problems += [f"{short}: adds {kind}" for kind in scan.secret_kinds(added_text(root, sha))]
     return problems
