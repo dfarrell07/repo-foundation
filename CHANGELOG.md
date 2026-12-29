@@ -33,8 +33,8 @@ Sealing:
 - A push and CI refuse new sealed text that a removed key may open, in any commit they add: an edit sealed to the old keys and then merged
   over a key change, with or without a conflict. A new seal on top is not enough, since the old text stays in the history: keep your edits
   aside and start again from `origin/main` (`docs/keys-runbook.md`, section "Merge conflict on a `.age` file", which said otherwise).
-  An unpushed edit before a key removal of your own is refused as well; before a key that is only added, it is not. A first push, where there
-  is no `main` to compare with, needs its key change sealed.
+  An unpushed edit before a key removal of your own is refused as well; before a key that is only added, only if you
+  rebase it over that change (merge instead). A first push, where there is no `main` to compare with, needs its key change sealed.
 - `make seal`, `make check`, `make backup` and `make verify-backup` refuse when a folder cannot be read; before, they left it out without a
   word, and `make lock` could then delete what was never sealed.
 - `make backup` refuses when a `.age` file is missing, empty or not the one that was sealed, and leaves the copy already there alone.

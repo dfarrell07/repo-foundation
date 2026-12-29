@@ -353,6 +353,9 @@ class PrePush(HookCase):
         self.a.ok("push", "-q", "origin", "main")
         change = self.origin_head()
         self.bundle(b, "old keys\n", "new text")
+        (b.path / "README.md").write_text("an edit of other files too\n")
+        b.ok("add", "README.md")
+        b.ok("commit", "-q", "--amend", "--no-edit", "--no-verify")
         edit = b.ok("rev-parse", "HEAD")
         b.ok("fetch", "-q", "origin")
         self.assertIn(f"{edit[:10]} {UNIT}/human: human.age", self.scan(b, change).stderr)  # a pull request before the merge
