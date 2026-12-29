@@ -66,7 +66,8 @@ for a person. Neither replaces file permissions.
   `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: ask the owner to
   extend the list); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
 - Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
-  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.`, spaces and a
+  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml`, or from the untracked `.git/info/scan-words` (one on a
+  line, shared by all worktrees; a file that cannot be read blocks the call), as a whole part (`_`, `-`, `.`, spaces and a
   camelCase step separate parts, and a plural `s` counts, so `alarm_panel`, `alarmPanel` and `alarms` hit and `alarmist` does not). The refusal never
   repeats the word. The default lists are empty: the owner fills `[scan] words` (words about the sealed data) and `[identifiers] words` (names that must not leave).
 
@@ -120,7 +121,7 @@ text, so this check stops a habit and is not a boundary.
 A message in `-m "$(cat <<'EOF' ...)"` that quotes an option such as `"head -n 5"` is text when its quotes and brackets come in pairs and it
 holds no `'`, `$`, backslash or backtick. Otherwise the refusal names `git commit -F file`: an older bash (3.2, on a Mac) could end the text early.
 
-`[scan]` and `[identifiers]` words are looked for in all of it: leave such a word out, do not move it to a file. A commit message that is
+Protected words are looked for in all of it: leave such a word out, do not move it to a file. A commit message that is
 refused for another reason goes into a file (`git commit -F file`, which the commit hook scans); a `gh` text leaves out the name of the
 folder or key file. Read-only commands over `.claude` that use a writing program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose
 output is redirected, and the like) may be refused too: read the file with Read.

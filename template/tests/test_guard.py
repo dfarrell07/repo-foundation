@@ -563,6 +563,33 @@ class Shell(GuardCase):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
 
+    def test_the_words_a_person_keeps_in_the_git_folder_are_refused_too(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                           cwd=self.root, check=True, capture_output=True, env=GIT_ENV)
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-qm", "t", "--allow-empty")
+        git("worktree", "add", "-q", str(self.outside / "wt"), "-b", "other")
+        for root in (self.root, self.outside / "wt"):
+            (root / "policy.toml").write_text('[net]\nallow = ["websearch"]\n')
+        words = self.root / ".git/info/scan-words"
+        words.parent.mkdir(exist_ok=True)
+        words.write_text("# not this\n  Elm Street \n\n")
+        calls = [("WebSearch", {"query": "elm street"}),
+                 *(("Bash", {"command": command}) for command in ("git checkout -b fix/elm-street", "git commit -m 'on Elm Street'"))]
+        for root in (self.root, self.outside / "wt"):
+            for tool, tool_input in calls:
+                why = guard.decide({"tool_name": tool, "tool_input": tool_input, "cwd": str(root)}, root)
+                with self.subTest(tool=tool, tool_input=tool_input, root=root.name):
+                    self.assertIsNotNone(why)
+                    self.assertNotIn("elm", why.lower())
+        self.assert_allowed("Bash", {"command": "git commit -m 'not this, elms'"})
+        words.write_bytes(b"Elm Street \xff")
+        with self.assertRaisesRegex(ValueError, "scan-words cannot be read"):  # which blocks
+            self.why(*calls[0])
+        self.assert_allowed("Bash", {"command": "ls notes"})
+
     BLOCKED = (
         "cat private/a.pdf", "ls houses/h/unlocked", "cat ./houses/h/unlocked/human/a.txt", "cat ../private/a.pdf",
         "cd private && cat a.pdf", "cd 'originals'", "grep -r x originals/", "cp notes/a.md private/a.md",
