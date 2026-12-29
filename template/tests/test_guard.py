@@ -286,6 +286,14 @@ class Files(GuardCase):
                                  ("mcp__fs__read", {"path": "houses/h/sealed/x.age"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
+        for uri, tool in ((f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),
+                          (f"file://{self.home}/.config/house/x", "read"), ("file:notes/%2e%2e/private%2Fa", "read"),
+                          (f"file://{self.root}/notes/server.key?x#y", "read"), (f"file://{self.root}/.claude/settings.json", "write"),
+                          (f"file://{self.root}/policy%2Etoml", "write"), ("file:///$NOT_SET_ANYWHERE/x", "read")):
+            with self.subTest(uri=uri):
+                self.assert_blocked(f"mcp__fs__{tool}", {"uri": uri})
+        for tool in ("read", "write"):
+            self.assert_allowed(f"mcp__fs__{tool}", {"uri": f"file://{self.root}/notes/a%20b.md#L3"})
         with self.assertRaises(ValueError):
             self.why("LSP", {})
 
