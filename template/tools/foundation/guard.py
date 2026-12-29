@@ -458,9 +458,9 @@ NESTED = re.compile(rf"(?:~/|/)?(?:(?!(?:{NAME})/)[\w.-]+/)*\.claude/(?:worktree
 IN_GIT = re.compile(r"(?:^|[/=])\.git(?:/(?!\*)|$)", re.I)  # Git's own files hold messages, settings and hooks
 SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re.I)  # a redirect out of the folder or into such settings
 
-COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies into a worktree
-    r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/[\w./-]+$)"
-    r"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|tee|dd|patch|rm(?=.*\.claude/))(?!\S)", re.S)
+COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies below a worktree
+    r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/\.?\w[\w./-]*$)"
+    rf"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|unzip|tee|dd|patch|{GIT}apply|rm(?=.*\.claude/))(?!\S)", re.S)
 LOSES = re.compile(r"(?=.*\.claude/projects/).*?(?<![\w-])(?:rm|truncate|unlink|shred)(?!\S)", re.S)
 
 
