@@ -116,7 +116,10 @@ def message_lines(raw, published=False):
 
 
 def tracked_paths(root):
-    """Repo-relative paths git tracks, staged ones included (None when root is not a git work tree)."""
+    """Repo-relative paths git tracks, staged ones included (None when root is not the top of a git work tree: the hook's export may
+    lie inside another repository, whose git would answer with an empty list)."""
+    if not (Path(root) / ".git").exists():
+        return None
     try:
         done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):

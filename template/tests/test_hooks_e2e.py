@@ -189,7 +189,11 @@ class CommitHook(HookCase):
         self.a.ok("add", "notes/a.md")
         self.assertEqual(self.a.commit().returncode, 0)
 
-    def test_a_secret_in_a_staged_file_is_refused(self):
+    def test_a_secret_is_refused_also_when_the_temporary_folder_lies_in_another_repository(self):
+        outer = Repo(self.tmp / "outer", self.tmp / "home")
+        outer.path.mkdir()
+        outer.ok("init", "-q")
+        self.a.env["TMPDIR"] = str(outer.path)  # the hook's export of the index goes there
         for kind, secret in SECRETS.items():
             with self.subTest(kind=kind):
                 self.a.write("notes/a.md", f"{secret}\n")
