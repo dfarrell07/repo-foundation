@@ -3,9 +3,9 @@
 The pre-commit hook checks what is staged; a commit made with --no-verify, on another machine or by a tool that skips hooks
 reaches a push unchecked. This scans each commit a push or a pull request adds: its message (as the commit-msg hook does, and also
 the lines that start with `#`, which are published), the paths it adds or changes (policy.toml [files], so a protected path that was
-added and removed again inside the range still counts) and its diff (an age secret key is a hard failure anywhere). The name and
-message of a pushed tag are scanned as well. Not here: the size of a file and what is in sealed/, which `make check` looks at (the
-pre-commit hook for what is staged, CI for the tip). Standard library only."""
+added and removed again inside the range still counts) and the lines its diff adds (an age secret key is a hard failure
+anywhere). The name and message of a pushed tag are scanned as well. Not here: the size of a file and what is in sealed/, which
+`make check` looks at (the pre-commit hook for what is staged, CI for the tip). Standard library only."""
 
 import re
 import subprocess
@@ -22,13 +22,13 @@ class HistoryError(Exception):
 
 def git(root, *args):
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=120, check=False)  # a sealed .age blob is binary: undecodable bytes become U+FFFD
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=120, check=False)
     except (OSError, subprocess.SubprocessError) as e:
         raise HistoryError(f"git {args[0]} could not run: {e}") from e
     if done.returncode:
-        raise HistoryError(f"git {' '.join(args[:2])} failed: {done.stderr.strip()[:200]}")
-    return done.stdout
+        raise HistoryError(f"git {' '.join(args[:2])} failed: {done.stderr.decode(errors='replace').strip()[:200]}")
+    # a sealed .age blob is binary: undecodable bytes become U+FFFD. Not text=True: it would break a line of a diff at a lone CR
+    return done.stdout.decode(errors="replace")
 
 
 def commits(root, base, head, exclude_remote=None):
@@ -55,11 +55,14 @@ def message_of(root, sha):
     return git(root, "log", "-n1", "--no-show-signature", "--format=%B", sha)
 
 
-def adds_secret_key(root, sha):
-    """True when the commit's diff adds an age secret key. --text and --no-textconv: a file with NUL bytes, or one that a
-    committed .gitattributes marks binary or -diff, would otherwise print only "Binary files differ"."""
-    shown = git(root, "show", "--format=", "--text", "--no-textconv", "--no-ext-diff", "-U0", "-m", "--first-parent", sha)
-    return scan.AGE_SECRET.search(shown) is not None
+def added_text(root, sha):
+    """The paths a commit adds or changes and the lines its diff adds. Not the removed lines: they are published already, and the
+    commit that takes a leaked key out must reach the remote. --text and --no-textconv: a file with NUL bytes, or one that a
+    committed .gitattributes marks binary or -diff, would otherwise print only "Binary files differ". --no-color and --diff-merges:
+    the person's git config could put a color before the `+`, or show a merge in another form or not at all."""
+    shown = git(root, "show", "--format=", "--text", "--no-color", "--no-textconv", "--no-ext-diff", "-U0",
+                "--diff-merges=first-parent", sha)
+    return "\n".join([*paths_of(root, sha), *(line for line in shown.split("\n") if line.startswith("+"))])
 
 
 def tags_of(root, rev):
@@ -85,6 +88,6 @@ def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=Non
         problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]
         if files_policy is not None:
             problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
-        if adds_secret_key(root, sha):
+        if scan.AGE_SECRET.search(added_text(root, sha)):
             problems.append(f"{short}: adds an age secret key")
     return problems

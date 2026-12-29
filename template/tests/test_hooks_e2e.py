@@ -276,11 +276,24 @@ class PrePush(HookCase):
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
     def test_a_secret_key_in_an_allowed_file_is_refused(self):
-        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.past_the_hooks("notes/a.md", f"old\r{KEY}\n")  # a lone CR ends no line of a diff
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("age secret key", done.stderr)
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
+
+    def test_a_secret_key_in_the_name_of_an_empty_file_is_refused(self):
+        self.past_the_hooks(f"notes/{KEY}.md", "")
+        self.assertIn("adds an age secret key", self.push().stderr)
+
+    def test_the_commit_that_removes_a_published_key_can_be_pushed(self):
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.assertEqual(self.push(None, "--no-verify").returncode, 0)  # the leak
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.assertEqual(self.a.commit().returncode, 0)
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_secret_key_in_a_file_with_nul_bytes_is_refused(self):
         self.past_the_hooks("notes/a.md", b"\0\0" + KEY.encode() + b"\0\n")  # git would print only "Binary files differ"
@@ -413,6 +426,8 @@ class PrePushHistoryShapes(HookCase):
 
     def test_a_key_added_by_the_merge_commit_itself_is_refused(self):
         self.merged(evil=True)
+        self.a.ok("config", "log.diffMerges", "off")  # how a person's git shows a merge must not hide it from the scan
+        self.a.ok("config", "color.ui", "always")
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("age secret key", done.stderr)
