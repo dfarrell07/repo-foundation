@@ -50,12 +50,14 @@ Hooks and scans:
 - `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
 
 Guard:
-- Text that a command only carries (a commit message, a search pattern) is no longer refused for naming a sealed folder. The title, body and
-  notes that `gh` publishes still are.
-- Checked as what they do: a command wrapped with a backslash, `git checkout <rev> .` without `--`, `unzip`, `git apply` and `cp` over the
-  top of a worktree, file lists in a heredoc, and `file:` addresses given to other tools.
-- A heredoc saved in the project and followed by `git commit`, `push`, `merge` or `pull` in the same command is checked in full. Write the
-  file in a call of its own.
+- Text that a plain command only carries is no longer refused for what it names: a commit message, a search pattern, a page (`.md`, `.txt`,
+  `.rst`) written with a heredoc. Ordinary work in a worktree under `.claude/worktrees/` is allowed too.
+- The title, body and notes that `gh` publishes are still refused for naming a sealed folder (`private/`), a key file or the config
+  folder, also when they come from a file that the same command writes. The bare word `private` is fine.
+- Newly refused: a sealing or hook-skipping command wrapped over two lines, `git commit -m 'a; b' -n`, a restore of the whole tree from a
+  revision in more spellings (`git checkout <rev> .` without `--`, `docs/..`, `:`, in brackets), and a `file:` address of a protected file
+  given to another tool in any field.
+- A refused heredoc says what to do: write the file in a call of its own with the Write tool.
 - `.claude/settings.json` gained deny rules for `make approve-trust`, `remove-key`, `remove-owner` and `foundation-update`: take them over.
 
 ## v0.5.8 (from v0.5.7)
