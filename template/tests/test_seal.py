@@ -2151,6 +2151,13 @@ class Drift(unittest.TestCase):
             ran, raised = self.run_update("v0.4.0")
             self.assertEqual(ran, [])
             self.assertIn("is not shown to be newer than the pinned", raised)
+            ran, raised = self.run_update()  # the newest release is held to the same rule: here v0.5.0, older than the pin
+            self.assertEqual(ran, [])
+            self.assertIn("v0.5.0 is not shown to be newer than the pinned", raised)
+            for tag in ("v0.10.0", "v1.0.0rc1", "other"):
+                self.git("tag", tag, at=repo)
+            ran, raised = self.run_update()
+            self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "v0.10.0"]], raised)
             (self.root / "unsaved").write_text("x\n")
             ran, raised = self.run_update("main")
             self.assertEqual(ran, [])
