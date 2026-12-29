@@ -152,15 +152,17 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
 
     def test_the_docs_name_only_make_targets_and_files_that_exist(self):
+        lite = self.copy("lite", project_name="lite", with_engine="false")
         dest = self.copy("demo", project_name="demo", units_dir="plots", unit_word="plot")
-        rules = (dest / "Makefile").read_text() + (dest / "foundation.mk").read_text()
-        targets = set(re.findall(r"^([a-z][a-z-]*):", rules, re.MULTILINE)) | {"approve-trust"}  # a project's own; the guard knows it
-        for doc in (*(dest / "docs").glob("*.md"), dest / "AGENTS.md", dest / "SECURITY.md", dest / "README.md"):
-            text = " ".join(doc.read_text().split())
-            for names in re.findall(r"`make ([a-z][a-z|-]*)", text):
-                self.assertLessEqual(set(names.split("|")), targets, f"{doc.name}: make {names}")
-            for path in re.findall(r"`((?:docs|tools/foundation|tests|\.githooks|\.github)/[\w./-]+\w)`", text):
-                self.assertTrue((dest / path).exists(), f"{doc.name}: {path}")
+        for project in (lite, dest):
+            rules = "".join(p.read_text() for p in (project / "Makefile", project / "foundation.mk") if p.exists())
+            targets = set(re.findall(r"^([a-z][a-z-]*):", rules, re.MULTILINE)) | {"approve-trust"}  # a project's own; the guard knows it
+            for doc in (*(project / "docs").glob("*.md"), *project.glob("*.md")):
+                text = " ".join(doc.read_text().split())
+                for names in re.findall(r"`make ([a-z][a-z|-]*)", text):
+                    self.assertLessEqual(set(names.split("|")), targets, f"{doc}: make {names}")
+                for path in re.findall(r"\b((?:docs|tools/foundation|tests|\.githooks|\.github)/[\w./-]+\w)", text):
+                    self.assertTrue((project / path).exists(), f"{doc}: {path}")
         runbook = (dest / "docs" / "keys-runbook.md").read_text()
         self.assertIn("PLOT=<unit id>", runbook)
         self.assertIn("plots/", runbook)
@@ -256,7 +258,8 @@ class Render(unittest.TestCase):
 
     def test_lite_project_has_the_light_quality_files_only(self):
         lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt", "docs/security.md", "docs/restore-drill.md"):
+        for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt", "requirements-drift.txt",
+                     "policy.toml", "docs/security.md", "docs/restore-drill.md"):
             self.assertFalse((lite / name).exists(), name)
         self.assertTrue((lite / ".gitattributes").is_file())
         make = (lite / "Makefile").read_text()
