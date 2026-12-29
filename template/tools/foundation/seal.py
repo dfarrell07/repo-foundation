@@ -697,7 +697,9 @@ def in_git_checkout(unit):
 
 def _git(top, *args):
     try:
-        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=30)
+        # explicit: files committed in a unit folder that look like a bare repository are not taken for this one
+        return subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-C", str(top), *args],
+                              capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         raise SealError(f"cannot run git ({e}); refusing") from e
 

@@ -1318,6 +1318,19 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
         self.assertIn("differ from HEAD", str(caught.exception))
+        # committed files of a unit that look like a repository of their own, one without any engine, do not answer for this one
+        at = [f"--git-dir={self.house}"]
+        git("init", "-q", "--bare", str(self.house))
+        empty = seal._git(self.tmp, *at, "hash-object", "-w", "-t", "tree", os.devnull).stdout.strip()
+        commit = seal._git(self.tmp, *at, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", "-m", "x", empty).stdout.strip()
+        for ref in ("HEAD", "refs/remotes/origin/main"):
+            git(*at, "update-ref", ref, commit)
+        git(*at, "config", "core.bare", "false")
+        git(*at, "config", "core.worktree", ".")
+        with self.assertRaises(seal.SealError):
+            seal.refuse_unreviewed_engine(self.house)
+        for name in ("HEAD", "config"):
+            (self.house / name).unlink()
         git("add", "tools")
         git("commit", "-q", "-m", "change the engine on a branch")
         with self.assertRaises(seal.SealError) as caught:

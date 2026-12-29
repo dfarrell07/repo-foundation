@@ -319,7 +319,8 @@ def cmd_approve(args):
 
 
 def cmd_check(_args):
-    problems = check_all(ROOT)
+    """What must hold whatever the project's own check does (CI runs this one first)."""
+    problems = policy.violations(policy.tracked(ROOT), policy.load(ROOT / "policy.toml")["files"], ROOT) + check_all(ROOT)
     if problems:
         print("\n".join(problems))
     return 1 if problems else 0

@@ -25,6 +25,9 @@ The engine is shorter. What a project can notice:
 - `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
 - The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
 - `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
+- CI checks the shared files, the tracked paths, the sealed bundles and the commits with the engine alone, before anything the project owns runs.
+- `launch.py` finds only the `tools` folder of the repository, no other file at its top (a project that imports one from there moves it under
+  `tools/`), and no longer runs `tools/__init__.py`. Code that starts Python processes with `multiprocessing` needs the `fork` method there. A tracked `.venv/` is refused. make never rebuilds the `Makefile` from a `Makefile.sh`.
 - `tests/test_guard.py` expects the `Bash(make add-inventory:*)` deny rule in `.claude/settings.json` (a hand-merge since v0.5.5).
 
 Sealing:

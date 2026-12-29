@@ -84,3 +84,6 @@ verify-backup: ## DEST=  check a backup folder against its checksums
 
 agent-key: ## UNIT= OUT=  make the agent bundle's key (file mode 600) for the agent tier of the vault
 	$(F) agent-key --out "$(OUT)"
+
+# make has a built-in rule that makes any file from the same name with `.sh`: a Makefile.sh would replace the Makefile before `make seal` runs
+$(sort Makefile $(firstword $(MAKEFILE_LIST)) $(lastword $(MAKEFILE_LIST))): ;

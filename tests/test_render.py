@@ -517,6 +517,16 @@ class Render(unittest.TestCase):
         self.assertEqual(pushed.returncode, 0, pushed.stderr)
         self.assertEqual(sorted(set(log.read_text().split())), ["commit-msg", "pre-commit", "pre-push", "prepare-commit-msg"])
 
+    def test_make_never_rebuilds_its_own_files_from_a_script_next_to_them(self):
+        dest = self.copy("demo", project_name="demo")
+        for name in ("Makefile", "foundation.mk"):
+            before = (dest / name).read_text()
+            (dest / f"{name}.sh").write_text("planted:\n")
+            os.utime(dest / name, (1, 1))  # as after a pull: the new file is the newer one
+            self.hermetic(["make", "-f", str(dest / "Makefile"), "-n", "drift"], dest)
+            self.hermetic(["make", "-n", "drift"], dest)
+            self.assertEqual((dest / name).read_text(), before, name)
+
     def test_pre_push_scans_every_commit_not_only_the_tip(self):
         dest = self.hook_project()
         self.remote_for(dest)
@@ -722,7 +732,9 @@ class Render(unittest.TestCase):
     def test_ci_runs_the_range_scan_on_full_history(self):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("make scan-range", ci)
+        # the engine alone, and before `make gate` or an install runs anything that an agent may merge
+        order = [ci.index(x) for x in ("manifest check", "launch.py tools.foundation check", "launch.py tools.foundation scan-range", "pip install", "make gate")]
+        self.assertEqual(order, sorted(order))
         self.assertIn("fetch-depth: 0", ci.split("lint-extra:")[0])
 
     def test_a_planted_standard_module_is_never_imported_by_make_or_the_hooks(self):

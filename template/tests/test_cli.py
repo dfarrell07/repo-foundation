@@ -3,6 +3,7 @@ Shared file: change it in repo-foundation. Nothing here needs a key or `age`."""
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,17 @@ class Entry(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", "-P", str(LAUNCH)], capture_output=True, text=True, check=False, timeout=TIMEOUT)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("usage: launch.py MODULE", done.stderr)
+
+    def test_the_launcher_runs_nothing_at_the_top_of_the_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launch = Path(tmp) / "tools" / "foundation" / "launch.py"
+            shutil.copytree(ROOT / "tools", launch.parents[1], ignore=shutil.ignore_patterns("__pycache__"))
+            for name in ("tools.py", "msvcrt.py", "_winapi.py", "subprocess.py"):  # msvcrt: the standard library tries it on every system
+                (Path(tmp) / name).write_text("print('planted')")
+            done = subprocess.run([sys.executable, "-I", "-P", str(launch), "tools.foundation", "--help"], capture_output=True, text=True,
+                                  check=False, timeout=TIMEOUT)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertNotIn("planted", done.stdout + done.stderr)
 
     def test_help_lists_every_command_and_each_command_takes_help(self):
         listing = run("tools.foundation", "--help")
