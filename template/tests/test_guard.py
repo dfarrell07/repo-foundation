@@ -706,6 +706,8 @@ class Shell(GuardCase):
         "git add -A && git commit -s -m 'Docs: explain make unlock' && git push -u origin HEAD",
         "make gate && git commit -m 'Docs: make unlock'", "cat units/h/sealed/a.age 2>err.txt", "cat units/h/sealed/a.age 2>/dev/null",
         "git commit -m 'Docs: the private/ folder' 2>&1 | tail -3", "cp a .claude/worktrees/x/docs/a.md",
+        "cp -r docs/x .claude/worktrees/x/docs/", "cp a .claude/worktrees/x/.github/a.yml",
+        "cd .claude/worktrees/x && git commit -m 'Docs: apply it'",
         "cd .claude/worktrees/x && git status && git commit -m 'Docs: the private/ folder'",
         "make gate > /tmp/log 2>&1 && git commit -m 'Docs: the private/ folder'", "git -C .claude/worktrees/x diff --stat",
         "git commit -m x -- '-n'",
@@ -715,6 +717,9 @@ class Shell(GuardCase):
     # What two reviews tried against that: each of these reads sealed data, runs a sealing command, skips a hook or changes the engine
     NOT_PLAIN = (
         "python3 -I -P tools/foundation/launch.py tools.check seal human", "cp -r tools/. .claude/worktrees/w/tools/",
+        "cp -r x/. .claude/worktrees/w/.", "cp -r x .claude/worktrees/w//", "cp -r x .claude/worktrees/w/./",
+        "unzip x.zip -d .claude/worktrees/w", "cd .claude/worktrees/w && unzip x.zip", "git -C .claude/worktrees/w apply x.patch",
+        "cd .claude/worktrees/w && git apply x.patch",
         "chmod -R a-w .claude/worktrees/w/tools", "shred -u ~/.claude/projects/p/memory/MEMORY.md",
         "git commit --allow-empty -m 'make unlock' && python3 x.py --config=.git/COMMIT_EDITMSG",
         "git commit --allow-empty -m <(cat<private/a>/tmp/o)", "git commit -m x>private/a", "gh pr comment 1 --body x<private/a",
