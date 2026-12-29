@@ -182,6 +182,9 @@ PROJECT_OWNED = ("policy.toml", "Makefile", ".claude/settings.json", ".gitignore
                  "requirements-audit.in", "requirements-audit.txt")
 
 
+COPIER = [sys.executable, "-P", "-m", "copier"]  # -P: not a copier.py or yaml.py at the top of the repository
+
+
 def fresh_render(root, tmp):
     """Render the template at the commit now named in .copier-answers.yml, with tasks skipped, into `tmp`; returns that folder."""
     answers = read_answers(root)
@@ -191,7 +194,7 @@ def fresh_render(root, tmp):
     check_source(src, commit)
     check_source_unchanged(root, src, commit)
     fresh = Path(tmp) / "fresh"
-    cmd = [sys.executable, "-m", "copier", "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
+    cmd = [*COPIER, "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=600)
@@ -244,7 +247,7 @@ def update(root, ref=None):
     if ref and not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
         raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
                         "must be reachable); refusing a possible downgrade of the guard and the engine")
-    cmd = [sys.executable, "-m", "copier", "update", "--trust", "--defaults", "--conflict", "inline"]
+    cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline"]
     if ref:
         cmd += ["--vcs-ref", ref]
     done = subprocess.run(cmd, cwd=root, check=False)
