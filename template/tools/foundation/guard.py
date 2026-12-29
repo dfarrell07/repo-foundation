@@ -446,6 +446,8 @@ ONLY_NAMES = {"which", "type", "command -v", "git check-ignore"}
 QUIET = re.compile(  # programs that run nothing they are given: their words stay, and are checked
     r"cd|cat|head|tail|wc|uniq|cut|echo|printf|true|pwd|diff|test|mkdir|touch|sha256sum"
     r"|git (?:add|status|diff|show|switch|checkout|branch|stash|blame|rev-parse|ls-files|merge|restore|rm|mv|worktree)")
+LISTED = re.compile(  # their options that read a list of files to open, or write a file
+    r"(?:git )?[\w-]+ --(?:o|stdin|pathspec-f)|sha256sum -(?:-|\w*)c|wc --f")
 RUNNER = re.compile(  # programs that run code of the project, but no text of this command, unless a file or a pipe brings it
     r"make(?: [\w./][\w=./-]*)*|(?:source|\.) \S+/activate|(?:\S*/)?python3?(?: -[IP])* (?:-m [\w.]+|[\w./][\w./-]*\.py)(?: .*)?", re.S)
 HOOKED = re.compile(r"git (?:-C .*? )?(?:commit|push|merge|pull)\b", re.S)  # these run the hooks, and so the project's own tools
@@ -505,8 +507,8 @@ def carried(words, texts):
     skip += 2
     if name not in OPTIONS and not QUIET.fullmatch(name):
         name, skip = values[0], 1
-    if name not in OPTIONS:  # of these, some options take a list of files, or write one
-        return texts if QUIET.fullmatch(name) and not any(re.match(r"--(?:o|stdin|pathspec-f)", value) for value in values) else None
+    if name not in OPTIONS:
+        return texts if QUIET.fullmatch(name) and not any(LISTED.match(f"{name} {value}") for value in values) else None
     text, valued, flags = OPTIONS[name]
     out, first, options, at, last = texts[:skip], name in FIRST_IS_TEXT, True, skip, 0
     while at < len(words):
