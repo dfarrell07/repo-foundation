@@ -11,7 +11,15 @@ The engine is shorter. What a project can notice:
 - A bundle whose `.recipients` file is gone is a problem that `make check` names, not a crash.
 - The guard still runs when `[repo]` in `policy.toml` holds something that is not text; before, it stopped and let every call through.
 - `make seal` and `make unlock` also refuse when a branch deleted an engine file that `main` still has.
-- An update target must descend from the pinned release, whatever its number says.
+- An update target must descend from the pinned release, whatever its number says, also without `V=`.
+- `make gate` passes on macOS.
+- `make drift-rerender` and `make foundation-update` ignore a `copier.py` or `yaml.py` at the top of the repository.
+- `tools/foundation/runs.py`: TERM or HUP to a runner ends its run too (exit status 143 or 129); a refused login or a rate limit is reported as
+  "error", not "success"; a refused Read names its file.
+- `make lint` reads script names with spaces. Without the engine, take over the `lint` recipe in `Makefile` by hand.
+- Take over by hand: `.claude/worktrees/` in `.gitignore`, and the `install` recipe in `Makefile`, which now replaces a `.venv` whose Python is
+  gone.
+- A new project without the engine gets no `policy.toml` and no `requirements-drift.txt`; an existing one keeps them.
 - `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
 - The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
 - `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
