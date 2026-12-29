@@ -53,7 +53,8 @@ def check_all(root):
                 if seal.missing_history(ROOT):
                     said = seal.NO_HISTORY
                 else:
-                    said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal. Where they refuse "
+                    said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal (after a merge: "
+                            "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where they refuse "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
                             f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")

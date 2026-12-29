@@ -341,6 +341,10 @@ class PrePush(HookCase):
         repo.ok("add", "-f", SEALED)
         self.assertEqual(repo.commit("bundle", "--no-verify").returncode, 0)
 
+    def scan(self, repo, base, head="HEAD"):
+        """The scan that CI runs."""
+        return repo.run([sys.executable, "-m", "tools.foundation", "scan-range", base, head])
+
     def test_new_text_sealed_to_the_old_keys_and_merged_over_a_key_change_is_refused(self):
         self.bundle(self.a, "old keys\n", "text")
         self.a.ok("push", "-q", "origin", "main")
@@ -349,23 +353,56 @@ class PrePush(HookCase):
         self.a.ok("push", "-q", "origin", "main")
         change = self.origin_head()
         self.bundle(b, "old keys\n", "new text")
+        edit = b.ok("rev-parse", "HEAD")
+        b.ok("fetch", "-q", "origin")
+        self.assertIn(f"{edit[:10]} {UNIT}/human: human.age", self.scan(b, change).stderr)  # a pull request before the merge
         b.ok("pull", "-q", "--no-rebase", "--no-edit")  # git runs no commit hook on a merge without a conflict
         done = self.push(b)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(f"{UNIT}/human: human.age", done.stderr)
         merge = b.ok("rev-parse", "HEAD")[:10]
-        self.bundle(b, "new keys\n", "new text")  # a new seal on top leaves the text of the merge in the history
-        for drop in (False, True):
-            if drop:  # so does a merge that takes nothing of it
+        self.bundle(b, "new keys\n", "new text")  # a new seal on top leaves the text in the history
+        for merged in (None, merge, edit):  # so does a merge that takes nothing of it, or that resolves a conflict with a new seal
+            if merged:
                 b.ok("checkout", "-q", "-B", "main", "origin/main")
-                b.ok("merge", "-q", "--no-edit", "-s", "ours", merge)
-            for done in (self.push(b), b.run([sys.executable, "-m", "tools.foundation", "scan-range", change, "HEAD"])):  # and CI
+                b.ok("merge", "-q", "--no-edit", "--no-ff", "-s", "ours", merged)
+            for done in (self.push(b), self.scan(b, change)):
                 self.assertNotEqual(done.returncode, 0)
-                self.assertIn(f"{merge} {UNIT}/human: human.age", done.stderr)
+                self.assertIn(f"{edit[:10]} {UNIT}/human: human.age", done.stderr)
         self.assertEqual(self.origin_head(), change)
         b.ok("reset", "-q", "--hard", "origin/main")  # what the refusal says: start again from main, seal the edit to its keys
         self.bundle(b, "new keys\n", "new text")
         done = self.push(b)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_text_is_refused_only_when_a_key_that_opens_it_was_removed(self):
+        self.bundle(self.a, "old key\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        for name, steps, refused in (
+            ("a key added after an edit", [("old key\n", "edit"), ("old key\nnew key\n",), ("old key\nnew key\n", "sealed")], False),
+            ("a key removed after an edit", [("old key\n", "edit"), ("new key\n",), ("new key\n", "sealed")], True),
+            ("a key removed and sealed in one commit after an edit", [("old key\n", "edit"), ("new key\n", "sealed")], True),
+        ):
+            with self.subTest(name):
+                self.a.ok("checkout", "-q", "-B", "work", "origin/main")
+                for step in steps:
+                    self.bundle(self.a, *step)
+                for done in (self.a.git("push", "-q", "-f", "--dry-run", "origin", "work"), self.scan(self.a, "origin/main")):
+                    self.assertEqual(done.returncode != 0, refused, done.stderr)
+        self.a.ok("checkout", "-q", "-B", "work", "origin/main")
+        self.bundle(self.a, "old key\n", "edit")
+        side = self.a.path / SEALED / "human.sealed-to"
+        side.write_text(f"{side.read_text().split()[0]} {'0' * 64}\n")  # it does not say what the ciphertext beside it opens with
+        self.a.ok("add", "-f", SEALED)
+        self.a.ok("commit", "-q", "--amend", "--no-edit", "--no-verify")
+        self.bundle(self.a, "old key\n", "sealed")
+        self.assertIn("may open with a removed key", self.scan(self.a, "origin/main").stderr)
+        self.a.ok("checkout", "-q", "-B", "main", "origin/main")
+        self.bundle(self.a, "new key\n", "sealed")
+        self.a.ok("push", "-q", "origin", "main")
+        self.bundle(self.a, "new key\n", "text", "old key\n")  # the seal, then its key change, taken back: main had this text
+        self.bundle(self.a, "old key\n")
+        done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_an_edit_that_main_had_first_may_be_merged_into_a_waiting_key_change(self):
