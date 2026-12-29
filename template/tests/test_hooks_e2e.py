@@ -189,6 +189,14 @@ class CommitHook(HookCase):
         self.a.ok("add", "notes/a.md")
         self.assertEqual(self.a.commit().returncode, 0)
 
+    def test_a_secret_in_a_staged_file_is_refused(self):
+        for kind, secret in SECRETS.items():
+            with self.subTest(kind=kind):
+                self.a.write("notes/a.md", f"{secret}\n")
+                self.a.ok("add", "notes/a.md")
+                done = self.refused(self.a, f"notes/a.md: holds {kind}")
+                self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
+
     def test_a_clone_without_the_dev_environment_fails_closed(self):
         bare = self.clone("novenv", venv=False)
         bare.write("notes/a.md", "# a\n")
@@ -223,6 +231,10 @@ class BackstopWhenTheHookIsSkipped(HookCase):
 
 
 KEY = "AGE-SECRET-KEY-1" + "QQQQQQQQQQQQQQQQQQQQQQQQ"  # shaped like an age secret key; invented and not a real key
+SECRETS = {  # invented, and built from parts: this file must not hold one
+    "an age secret key": KEY, "a private key block": "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "an AWS access key id": "AKIA" + "Q7" * 8,
+    "a GitHub token": "ghp_" + "a1B2c3D4" * 5, "a Slack token": "xoxb-" + "1234567890-abc",
+}
 SEALED = f"{UNITS}/{UNIT}/sealed"
 
 
@@ -275,12 +287,13 @@ class PrePush(HookCase):
         self.assertRegex(done.stderr, r"[0-9a-f]{10} message: ")
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
-    def test_a_secret_key_in_an_allowed_file_is_refused(self):
-        self.past_the_hooks("notes/a.md", f"old\r{KEY}\n")  # a lone CR ends no line of a diff
+    def test_a_secret_in_an_allowed_file_is_refused(self):
+        self.past_the_hooks("notes/a.md", "".join(f"old\r{secret}\n" for secret in SECRETS.values()))  # a lone CR ends no line of a diff
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("age secret key", done.stderr)
-        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
+        for kind, secret in SECRETS.items():
+            self.assertIn(f"adds {kind}", done.stderr)
+            self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
 
     def test_a_secret_key_in_the_name_of_an_empty_file_is_refused(self):
         self.past_the_hooks(f"notes/{KEY}.md", "")

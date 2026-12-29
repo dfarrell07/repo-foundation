@@ -40,7 +40,7 @@ def unit_dir(root, unit):
 def check_all(root):
     """Problems in every unit's bundles (the gate)."""
     own = owners(root)
-    problems = [f"{p}: holds an age secret key (remove it from git history and replace the key)" for p in scan.secret_key_files(root)]
+    problems = [f"{p}: holds {kind} (remove it from git history and replace it)" for p, kind in scan.secret_files(root)]
     for d in sorted((Path(root) / seal.units_dir(root)).glob("*/")):
         problems += seal.check_sealed_folder(d)
         for name in seal.BUNDLES:
