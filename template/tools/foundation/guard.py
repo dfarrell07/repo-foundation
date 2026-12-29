@@ -686,6 +686,23 @@ def protected_words(policy):
     return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
 
 
+def words_kept_here(root):
+    """The words of .git/info/scan-words, which a person keeps out of the published policy.toml (in a worktree `.git` is a file, and
+    the info folder is that of the main checkout). A file that cannot be read raises, which blocks the call."""
+    git = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=False,
+                         stdin=subprocess.DEVNULL).stdout.strip()
+    try:
+        lines = (Path(root) / (git or ".git") / "info" / "scan-words").read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        raise ValueError(".git/info/scan-words cannot be read as text") from None
+    return [line.strip() for line in lines if not line.startswith("#")]
+
+
+HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or .git/info/scan-words)"
+
+
 def host_allowed(host, policy):
     host = (host or "").casefold().rstrip(".")
     allow = [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]
@@ -794,14 +811,13 @@ def check_outbound(tool, tool_input, command, root):
     """Refusal text when a web tool or a command would send text out: to a host not in policy.toml [net] allow, or carrying a
     protected word (a search query, a commit message, a branch name). The words are never echoed."""
     policy = load_policy(root)
-    words = protected_words(policy)
     if tool in ("WebFetch", "WebSearch"):
         if tool == "WebFetch" and not host_allowed(url_host(text_field(tool_input, "url")), policy):
             return "fetching a page sends text out: list its host under [net] allow in policy.toml (a person edits it)"
         if tool == "WebSearch" and "websearch" not in [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]:
             return "a web search sends text out: list \"websearch\" under [net] allow in policy.toml (a person edits it)"
-        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
-            return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
+        if word_hit(" ".join(str(v) for v in tool_input.values()), protected_words(policy) + words_kept_here(root)):
+            return f"the request holds {HOLDS_WORD}"
         return None
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
@@ -810,9 +826,9 @@ def check_outbound(tool, tool_input, command, root):
         if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
             return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
                     "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
-    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(tool_input["command"], words):
-        return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
-                "web request or PR text: leave it out")
+    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(
+            tool_input["command"], protected_words(policy) + words_kept_here(root)):
+        return f"the command holds {HOLDS_WORD} in a commit message, branch name, web request or PR text: leave it out"
     return None
 
 
