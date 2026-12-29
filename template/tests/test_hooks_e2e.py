@@ -138,7 +138,7 @@ class CommitHook(HookCase):
 
     def test_every_denied_path_is_denied_by_policy(self):
         for rel in ("a/private/x.md", "a/originals/x.md", "k/identity.md", "k/identity-backup.md", "A/UNLOCKED/x.md",
-                    "a/Private/x.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md"):
+                    "a/Private/x.md", "a/private/x\ny.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md"):
             with self.subTest(rel=rel):
                 self.a.write(rel)
                 self.a.ok("add", "-f", rel)

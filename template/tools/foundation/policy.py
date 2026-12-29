@@ -39,7 +39,7 @@ def _match(pattern, path):
         else:
             out += re.escape(pattern[i])
             i += 1
-    return re.fullmatch(out, path) is not None
+    return re.fullmatch(out, path, re.S) is not None  # re.S: a file name may hold a newline
 
 
 def tracked(root):
