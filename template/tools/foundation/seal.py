@@ -143,47 +143,78 @@ def reseal_pending(unit, name):
 
 
 def _blob(repo, commit, rel):
-    """The object id of a file at a commit, "" when there is none (or no commit: git reads `:path` as the index)."""
-    return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{rel}").stdout.strip() if commit else ""
+    """The object id of a file at a commit, "" when there is none."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{rel}").stdout.strip()
 
 
-def stale_bundles(repo, main, head):
-    """Problems for bundles at `head` whose ciphertext is not the one of the commit where `head` left `main` (main before the push or the
-    pull request) and is not sealed to the keys listed at `head`: new text that a removed key opens. git runs no commit hook on a merge
-    without a conflict, and once it is main's nothing tells it from text that main had before the key change."""
-    base, problems = _git(repo, "merge-base", main, head).stdout.strip(), []
-    for rel in _git_output(repo, "ls-tree", "-r", "--name-only", head).splitlines():
-        found = re.fullmatch(rf"[^/]+/([^/]+)/sealed/({'|'.join(BUNDLES)})\.age", rel)
-        if not found or _blob(repo, base, rel) == _blob(repo, head, rel):
-            continue
-        listed, sealed = (_git(repo, "show", f"{head}:{rel.removesuffix('.age')}{end}").stdout for end in (".recipients", ".sealed-to"))
-        if sealed.split()[:1] != [hashlib.sha256(listed.encode()).hexdigest()]:
-            problems.append(f"{found[1]}/{found[2]}: {found[2]}.age is not the one of main and not sealed to the listed keys, so a removed "
-                            "key may open it: keep your edits aside, start again from origin/main, make approve, make unlock, re-apply "
-                            "them, make seal")
-    return problems
+ORIGIN_MAIN = "refs/remotes/origin/main"
+BUNDLE_FILES = ":(glob)*/*/sealed/*"  # git's pattern for the files of every bundle, whatever the units folder is called
+NO_HISTORY = ("is not sealed to the current recipients, and this clone lacks origin/main or part of its history, which would show "
+              "whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone). Before the first push of "
+              "main there is none: make seal")
+
+
+def merge_bases(repo, main, *heads):
+    """The commits where `heads` (more than one: the merge of them) left `main`: several after merges in both directions, none without a
+    common history."""
+    return _git(repo, "merge-base", "--all", main, *heads).stdout.split()
+
+
+def _not_sealed_to_listed(repo, commit):
+    """The ciphertexts at a commit that are not sealed to the keys listed beside them."""
+    for rel in _git_output(repo, "ls-tree", "-r", "--name-only", commit).splitlines():
+        if re.fullmatch(rf"[^/]+/[^/]+/sealed/({'|'.join(BUNDLES)})\.age", rel):
+            listed, sealed = (_git(repo, "show", f"{commit}:{rel.removesuffix('age')}{end}").stdout for end in ("recipients", "sealed-to"))
+            if sealed.split()[:1] != [hashlib.sha256(listed.encode()).hexdigest()]:
+                yield rel
+
+
+def stale_bundles(repo, main, commits, head):
+    """Problems for bundles whose ciphertext is not the one of the commit where their commit left `main` (main before the push or the
+    pull request) and is not sealed to the keys listed beside it: new text that a removed key opens. git runs no commit hook on a merge
+    without a conflict, and once it is main's nothing tells it from text that main had before the key change. `commits` are those of the
+    range that touch a bundle: a new seal on top leaves such a text in the history. Without a common history only `head` is judged,
+    since an older commit whose key change waited for its seal looks the same."""
+    first = {}  # each problem once, with the first commit that has it
+    for commit in [*(commits if merge_bases(repo, main, head) else ()), head]:
+        for rel in _not_sealed_to_listed(repo, commit):
+            bases = merge_bases(repo, main, commit)
+            if _blob(repo, commit, rel) in [_blob(repo, base, rel) for base in bases]:
+                continue
+            _, unit, _, age_name = rel.split("/")
+            why = ("is not the one of main and not sealed to the listed keys, so a removed key may open it: keep your edits aside, start "
+                   "again from origin/main, make approve, make unlock, re-apply them, make seal") if bases else NO_HISTORY
+            first.setdefault(f"{unit}/{age_name.removesuffix('.age')}: {age_name} {why}", commit[:10])
+    return [f"{commit} {problem}" for problem, commit in first.items()]
+
+
+def branch_bases(repo):
+    """The commits where this branch left origin/main. During a merge: where the merge that it becomes left it."""
+    merging = _git(repo, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").stdout.split()
+    return merge_bases(repo, ORIGIN_MAIN, "HEAD", *merging)
 
 
 def missing_history(repo):
-    """Whether this clone cannot tell where a ciphertext came from: no origin/main, or a shallow clone, whose oldest commit seems to add
-    every file."""
-    return (_git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main").returncode != 0
-            or _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true")
+    """Whether this clone cannot tell where a ciphertext came from: no origin/main (or one with nothing in common), or a shallow clone,
+    whose oldest commit seems to add every file."""
+    return not branch_bases(repo) or _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
 
 
 def ciphertext_from_main(repo, rel, path):
-    """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main, and was sealed to the keys listed
+    """Whether the ciphertext at `path` is the one of a commit where this branch left origin/main, and was sealed to the keys listed
     there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
     branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only while main is the first
     parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared (stale_bundles)."""
-    merging = _git(repo, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").stdout.split()  # a merge under way: its commit's other parent
-    base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD", *merging).stdout.strip()  # one base for the commit it becomes
-    old = _blob(repo, base, rel)
-    if not old or old != _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip():
-        return False
-    reached = _git(repo, "log", "-1", "--no-show-signature", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
-    listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
-    return Path(path).with_suffix(".sealed-to").read_text().split()[0] == hashlib.sha256(listed.encode()).hexdigest()
+    ours = _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip()
+    sealed = Path(path).with_suffix(".sealed-to").read_text().split()[0]
+    for base in branch_bases(repo):
+        if not ours or _blob(repo, base, rel) != ours:
+            continue
+        reached = _git(repo, "log", "-1", "--no-show-signature", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
+        listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
+        if sealed == hashlib.sha256(listed.encode()).hexdigest():
+            return True
+    return False
 
 
 def bundle_warnings(unit, name):
