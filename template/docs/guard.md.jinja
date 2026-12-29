@@ -117,6 +117,9 @@ The whole command is checked as it is written when one of these holds:
 When only the text of a heredoc is refused, write that file in a call of its own with the Write tool. That tool checks the path, not the
 text, so this check stops a habit and is not a boundary.
 
+A message in `-m "$(cat <<'EOF' ...)"` that quotes an option such as `"head -n 5"` is text when its quotes and brackets come in pairs and it
+holds no `'`, `$`, backslash or backtick. Otherwise the refusal names `git commit -F file`: an older bash (3.2, on a Mac) could end the text early.
+
 `[scan]` and `[identifiers]` words are looked for in all of it: leave such a word out, do not move it to a file. A commit message that is
 refused for another reason goes into a file (`git commit -F file`, which the commit hook scans); a `gh` text leaves out the name of the
 folder or key file. Read-only commands over `.claude` that use a writing program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose
