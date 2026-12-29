@@ -120,7 +120,12 @@ class HookCase(unittest.TestCase):
 class CommitHook(HookCase):
     def test_the_hook_is_executable_or_git_ignores_it_silently(self):
         self.assertTrue(os.access(ROOT / ".githooks" / "pre-commit", os.X_OK), "run: chmod +x .githooks/pre-commit and git add it")
-        self.assertTrue(os.access(self.a.path / ".githooks" / "pre-commit", os.X_OK))
+        push = self.a.path / ".githooks" / "pre-push"
+        self.assertTrue(os.access(push, os.X_OK))
+        check = ["sh", ".githooks/manifest", "check"]
+        self.assertEqual(self.a.run(check).returncode, 0)
+        push.chmod(0o644)
+        self.assertIn(".githooks/pre-push is not executable", self.a.run(check).stderr)
 
     def test_an_allowed_file_commits(self):
         self.a.write("notes/a.md", "# a\n")
