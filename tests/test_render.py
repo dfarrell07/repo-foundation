@@ -68,7 +68,10 @@ class Render(unittest.TestCase):
 
     def test_engine_project_passes_its_own_gate(self):
         dest = self.copy("demo", project_name="demo")
-        sh(["make", "gate", f"PY={sys.executable}"], dest)
+        (self.tmp / "real").mkdir()
+        (self.tmp / "link").symlink_to("real")
+        with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "link")}):  # as on macOS
+            sh(["make", "gate", f"PY={sys.executable}"], dest)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
     def test_unit_dir_is_a_question_and_the_project_passes_with_it(self):

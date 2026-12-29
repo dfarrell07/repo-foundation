@@ -69,7 +69,7 @@ class Bundles(unittest.TestCase):
             raise AssertionError("age is required to run the sealed-bundle tests: install age (brew install age, apt install age)")
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp()).resolve()  # macOS keeps its temporary folders behind a symlink; the engine's ROOT has none
         self.addCleanup(shutil.rmtree, self.tmp)
         (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n')
         self.house = self.tmp / UNITS / "x"
