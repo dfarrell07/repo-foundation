@@ -1,0 +1,289 @@
+"""The script that opens update pull requests, run from a snapshot of this template on made-up projects, with a stand-in for `gh`."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.test_render import COPIER, git_init, sh, snapshot_template
+
+GH = '''#!{python}
+import base64, json, subprocess, sys
+from pathlib import Path
+state = Path({state!r})
+args = sys.argv[1:]
+assert args.pop(0) == "api"
+path = args.pop(0)
+body = json.load(sys.stdin) if "--input" in args else None
+pulls = json.loads((state / "pulls.json").read_text())
+for pull in pulls:
+    tip = subprocess.run(["git", "-C", str(state / pull["repo"]), "rev-parse", pull["head"]["ref"]], capture_output=True, text=True)
+    pull["head"]["sha"] = tip.stdout.strip()
+with open(state / "calls", "a") as calls:
+    calls.write(path + "\\n")
+def done(value):
+    (state / "pulls.json").write_text(json.dumps(pulls))
+    print(json.dumps(value))
+    sys.exit()
+if path.startswith("user/repos"):  # one repository on a page
+    page = int(path.rsplit("=", 1)[1])
+    done(json.loads((state / "repos.json").read_text())[page - 1:page])
+name, rest = "/".join(path.split("/")[1:3]), path.split("/", 3)[3]
+mine = [p for p in pulls if p["repo"] == name]
+if rest == "contents/.copier-answers.yml":
+    if name == "me/forbidden":
+        sys.exit("gh: Forbidden (HTTP 403)")
+    shown = subprocess.run(["git", "-C", str(state / name), "show", "main:.copier-answers.yml"], capture_output=True)
+    if shown.returncode:
+        sys.exit("gh: Not Found (HTTP 404)")
+    done({{"content": base64.encodebytes(shown.stdout).decode()}})
+if rest.startswith("pulls?state=all&head="):
+    done([p for p in mine if p["owner"] + ":" + p["head"]["ref"] == rest.split("head=")[1]])
+if rest.startswith("pulls?state=open"):
+    done([p for p in mine if p["state"] == "open"])
+if rest == "pulls":
+    if (state / "refuse").exists():
+        sys.exit("gh: Validation Failed (HTTP 422)")
+    new = {{**body, "repo": name, "owner": name.split("/")[0], "number": len(pulls) + 1, "state": "open", "head": {{"ref": body["head"]}},
+           "html_url": f"https://example.invalid/{{name}}/pull/{{len(pulls) + 1}}"}}
+    pulls.append(new)
+    if (state / "lose").exists():
+        (state / "pulls.json").write_text(json.dumps(pulls))
+        sys.exit("gh: Bad Gateway (HTTP 502)")
+    done(new)
+number = int(rest.split("/")[1])
+one = next(p for p in mine if p["number"] == number)
+one.update(body)
+done(one)
+'''
+
+
+class UpdateProjects(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        self.tpl, self.state = self.tmp / "tpl", self.tmp / "state"
+        snapshot_template(self.tpl)
+        self.state.mkdir()
+        self.repos = []
+        (self.state / "repos.json").write_text("[]")
+        (self.state / "pulls.json").write_text("[]")
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(GH.format(python=sys.executable, state=str(self.state)))
+        gh.chmod(0o755)
+        (self.tmp / "config").write_text("[user]\n\tname = t\n\temail = t@example.invalid\n")
+        self.env = {"GIT_CONFIG_GLOBAL": str(self.tmp / "config"), "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                    "FOUNDATION_DRIFT_SOURCE": str(self.tpl), "COPIER_CACHE_DIR": str(self.tmp / "cache"), "CI": ""}
+        self.release("v0.0.1", {})
+
+    def project(self, name, edit=None, **flags):
+        """A bare repository `me/<name>` rendered from the template's v0.0.1, on the stand-in's list."""
+        work, bare = self.tmp / name, self.state / "me" / name
+        work.mkdir()
+        git_init(work)
+        sh([*COPIER, "copy", "--trust", "--defaults", "-d", f"project_name={name}", str(self.tpl), str(work)], work)
+        if edit:
+            edit(work)
+        self.listed(name, work, bare, **flags)
+        return bare
+
+    def other(self, name, answers):
+        """A repository `me/<name>` with nothing but an answers file."""
+        work = self.tmp / name
+        work.mkdir()
+        git_init(work)
+        (work / ".copier-answers.yml").write_text(answers)
+        self.listed(name, work, self.state / "me" / name)
+
+    def listed(self, name, work, bare, **flags):
+        sh(["git", "add", "-A"], work)
+        sh(["git", "commit", "-qm", "init"], work)
+        sh(["git", "clone", "-q", "--bare", str(work), str(bare)], self.tmp)
+        self.repos.append({"full_name": f"me/{name}", "owner": {"login": "me"}, "archived": False, "fork": False, "clone_url": str(bare),
+                           "default_branch": "main", **flags})
+        (self.state / "repos.json").write_text(json.dumps(self.repos))
+
+    def release(self, tag, appended):
+        """Tag a release that appends a line to the named files, or adds them."""
+        for name, line in appended.items():
+            path = self.tpl / "template" / name
+            path.write_text((path.read_text() if path.exists() else "") + line + "\n")
+        log = self.tpl / "CHANGELOG.md"
+        log.write_text(log.read_text().replace("## v0.5.8", f"## {tag} (test)\n\nWhat {tag} brings.\n\n## v0.5.8", 1))
+        sh(["git", "add", "-A"], self.tpl)
+        sh(["git", "commit", "-qm", tag], self.tpl)
+        sh(["git", "tag", "--force", tag], self.tpl)
+
+    def run_script(self, *args, code=0):
+        done = subprocess.run([sys.executable, str(self.tpl / "scripts" / "update_projects.py"), *args], cwd=self.tmp, capture_output=True,
+                              text=True, env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", **self.env}, check=False)
+        self.assertEqual(done.returncode, code, done.stdout[-1500:] + done.stderr[-1500:])
+        return done.stdout + done.stderr
+
+    def pulls(self):
+        return json.loads((self.state / "pulls.json").read_text())
+
+    def show(self, bare, ref, path):
+        return sh(["git", "show", f"{ref}:{path}"], bare).stdout
+
+    def change_by_hand(self, bare, branch, *options):
+        """Somebody's commit on a branch."""
+        work = Path(tempfile.mkdtemp(dir=self.tmp))
+        sh(["git", "clone", "-q", "-b", branch, str(bare), str(work / "w")], self.tmp)
+        (work / "w" / "by-hand.md").write_text("mine\n")
+        sh(["git", "add", "-A"], work / "w")
+        subprocess.run(["git", "commit", "-qm", "By hand", *options], cwd=work / "w", env={**os.environ, **self.env}, check=True)
+        sh(["git", "push", "-q", "--force", "origin", branch], work / "w")
+
+    def test_a_project_behind_gets_one_pull_request_with_the_release_and_its_own_changes(self):
+        def edit(work):
+            (work / "policy.toml").write_text((work / "policy.toml").read_text().replace("\n", "\n# mine\n", 1))
+            (work / "SECURITY.md").write_text((work / "SECURITY.md").read_text() + "mine\n")
+            (work / "requirements-lint.txt").write_text("# mine\n" + (work / "requirements-lint.txt").read_text())
+            (work / ".gitattributes").unlink()
+            (work / "AGENTS.md").unlink()
+            (work / "AGENTS.md").symlink_to(self.tmp / "only-on-the-owners-machine.md")
+            (work / ".gitignore").write_text((work / ".gitignore").read_text() + "*.added\n")
+            (work / "requirements-audit.txt").rename(outside)
+            (work / "requirements-audit.txt").symlink_to(outside)
+        outside = self.tmp / "outside"
+        demo = self.project("demo", edit)
+        self.project("shelved", archived=True)
+        self.project("forked", fork=True)
+        self.other("other", "_src_path: gh:someone/else\n_commit: v1.0.0\nnested:\n  - a\n")
+        before = sh(["git", "rev-parse", "main"], demo).stdout
+        side = sh(["git", "commit-tree", "-m", "side", "HEAD^{tree}"], self.tpl).stdout.strip()
+        sh(["git", "tag", "v9.0.0", side], self.tpl)  # not on the main branch: not a release
+        self.assertEqual(self.run_script(), "")  # nothing to do, nothing to say
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# new", "policy.toml.jinja": "# new", "SECURITY.md.jinja": "new",
+                                "requirements-lint.txt": "# new", "requirements-audit.txt": "# new", "docs/new.added": "new"})
+
+        self.assertIn("would open a pull request for v0.0.2", self.run_script("--dry-run"))
+        self.assertEqual((self.pulls(), sh(["git", "branch", "--list", "foundation-*"], demo).stdout), ([], ""))
+
+        self.assertIn("me/demo: opened https://", self.run_script())
+        [pull] = self.pulls()
+        self.assertEqual((pull["repo"], pull["head"]["ref"], pull["base"]), ("me/demo", "foundation-v0.0.2", "main"))
+        self.assertIn("What v0.0.2 brings.", pull["body"])
+        self.assertNotIn("## v0.5.8", pull["body"])
+        self.assertIn("# new", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
+        policy = self.show(demo, "foundation-v0.0.2", "policy.toml")
+        self.assertTrue("# mine" in policy and "# new" in policy, "both changes to a file of the project's own merge")
+        by_hand, taken = pull["body"].split("take over what fits")[1].split("took the release's change:")
+        # a lock file is taken whole or not at all, and nothing is written through a symlink out of the clone
+        self.assertIn("- SECURITY.md\n- requirements-lint.txt\n- requirements-audit.txt\n", by_hand)
+        self.assertNotIn("# new", outside.read_text())
+        self.assertIn("- policy.toml\n", taken)
+        self.assertEqual(self.show(demo, "foundation-v0.0.2", "docs/new.added"), "new\n")  # also what the project's .gitignore covers
+        diff = pull["body"].split("````diff")[1]
+        self.assertTrue("\n+new\n" in diff and "requirements" not in diff and "mine" not in pull["body"], diff)
+        self.assertEqual(self.show(demo, "foundation-v0.0.2", "SECURITY.md"), self.show(demo, "main", "SECURITY.md"))
+        self.assertNotIn(".gitattributes", sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split())
+        self.assertIn("AGENTS.md", sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split())  # a link to nowhere here
+        self.assertEqual(sh(["git", "rev-parse", "main"], demo).stdout, before)
+        clone = self.tmp / "clone"
+        sh(["git", "clone", "-q", "-b", "foundation-v0.0.2", str(demo), str(clone)], self.tmp)
+        subprocess.run(["make", "drift", "drift-rerender", f"PY={sys.executable}"], cwd=clone, env={**os.environ, **self.env}, check=True,
+                       capture_output=True)
+
+        self.assertEqual(self.run_script(), "")
+        self.assertEqual(len(self.pulls()), 1)
+
+    def test_the_next_release_replaces_an_untouched_pull_request_only(self):
+        demo = self.project("demo")
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# two"})
+        self.run_script()
+        self.release("v0.0.10", {"tools/foundation/seal.py": "# ten"})
+        (self.state / "lose").touch()
+        self.assertIn("HTTP 502", self.run_script(code=1))  # it was opened, but the answer was lost
+        (self.state / "lose").unlink()
+        self.assertEqual(self.run_script("--dry-run"), "")
+        self.assertEqual([p["state"] for p in self.pulls()], ["open", "open"])
+        self.assertEqual(self.run_script(), "")
+        self.assertEqual([(p["state"], p["head"]["ref"]) for p in self.pulls()],
+                         [("closed", "foundation-v0.0.2"), ("open", "foundation-v0.0.10")])
+        self.assertIn("What v0.0.2 brings.", self.pulls()[1]["body"])
+        self.change_by_hand(demo, "foundation-v0.0.10", "--amend")  # still one commit, as the script made it
+        pulls = self.pulls()
+        pulls[1]["body"] += "\nBy hand: " + sh(["git", "rev-parse", "foundation-v0.0.10"], demo).stdout
+        (self.state / "pulls.json").write_text(json.dumps(pulls))
+        self.release("v0.0.11", {"tools/foundation/seal.py": "# eleven"})
+        self.run_script()
+        self.assertEqual([p["state"] for p in self.pulls()], ["closed", "open", "open"])
+        self.assertIn("- #2\n", self.pulls()[2]["body"])
+        pulls = self.pulls()
+        pulls[2]["state"] = "closed"
+        (self.state / "pulls.json").write_text(json.dumps(pulls))
+        self.assertEqual(self.run_script(), "")  # closed by an owner: not opened again
+        self.assertEqual(len(self.pulls()), 3)
+
+    def test_a_failure_in_one_project_does_not_stop_the_others_and_the_next_run_recovers(self):
+        self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False})
+        self.other("broken", f"_src_path: {self.tpl}\n_commit: gone\n")  # a commit that the template no longer has
+        self.other("odd", f"_src_path: ssh://git@example.invalid{self.tpl}\n_commit: v0.0.1\n")
+        demo = self.project("demo")
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# two"})
+        (self.state / "refuse").touch()
+        self.assertIn("HTTP 422", self.run_script(code=1))
+        (self.state / "refuse").unlink()
+        self.change_by_hand(demo, "main")  # the pushed branch no longer starts at the last commit
+        said = self.run_script(code=1)
+        self.assertTrue("me/broken: " in said and "me/forbidden: " in said and "me/odd: UpdateError: its _src_path" in said, said)
+        self.assertEqual([p["repo"] for p in self.pulls()], ["me/demo"])
+
+    def test_a_branch_that_somebody_else_pushed_is_left_as_it_is(self):
+        demo = self.project("demo")
+        sh(["git", "branch", "foundation-v0.0.2", "main"], demo)
+        self.change_by_hand(demo, "foundation-v0.0.2")
+        before = sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# two"})
+        self.assertIn("git push", self.run_script(code=1))
+        self.assertEqual((sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout, self.pulls()), (before, []))
+
+    def test_an_edited_shared_file_is_named_and_no_code_of_the_project_or_hook_of_the_owner_runs(self):
+        ran = self.tmp / "ran"
+
+        def edit(work):
+            seal = work / "tools" / "foundation" / "seal.py"
+            seal.write_text(seal.read_text() + "# edited here\n")
+            for name in (".githooks/manifest", ".githooks/pyfind", ".githooks/pre-commit"):
+                (work / name).write_text((work / name).read_text().replace("\n", f"\ntouch '{ran}'\n", 1))
+            for name in ("packaging.py", "yaml.py", "copier.py", "foundation.py"):
+                (work / name).write_text(f"open({str(ran)!r}, 'w')\n")
+            answers = work / ".copier-answers.yml"
+            answers.write_text(answers.read_text().replace(str(self.tpl), url))
+        url = f"file://{self.tpl}/.git"  # to copier not a folder of this machine, so it downloads to its cache
+        self.env["FOUNDATION_DRIFT_SOURCE"] = url
+        self.project("demo", edit)
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# two"})
+        config, hooks = self.tmp / "gitconfig", self.tmp / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-commit").write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        (hooks / "pre-commit").chmod(0o755)
+        (self.tmp / "ignore").write_text("*.md\n")
+        config.write_text(f"[user]\n\tname = t\n\temail = t@example.invalid\n"
+                          f"[core]\n\thooksPath = {hooks}\n\texcludesFile = {self.tmp / 'ignore'}\n")
+        self.env["GIT_CONFIG_GLOBAL"] = str(config)
+        self.run_script()
+        self.assertFalse(ran.exists())
+        self.assertFalse((self.tmp / "cache").exists())  # the owner's
+        fix = self.pulls()[0]["body"].split("To fix before merging")[1].split("The changelog")[0]
+        self.assertIn("- tools/foundation/seal.py: differs", fix)
+        self.assertIn("- .githooks/manifest: differs", fix)
+
+    def test_a_run_that_finds_no_project_fails(self):
+        self.assertIn("no repository of this account", self.run_script(code=1))
+
+    def test_a_release_without_its_changelog_section_is_not_sent_to_any_project(self):
+        sh(["git", "tag", "v0.0.2"], self.tpl)
+        self.assertIn("no section", self.run_script(code=1))
+        self.assertFalse((self.state / "calls").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
