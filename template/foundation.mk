@@ -46,15 +46,17 @@ foundation-update: ## [V=vX.Y.Z]  copier update on a clean tree, then show how p
 # Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent|inventory. Key steps need a person at a terminal.
 RUN = $(PY) -I -P tools/foundation/launch.py
 F = $(RUN) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
+# FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment
+typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
 
 seal: ## UNIT= B= [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
-	$(F) seal "$(B)" $(if $(FORCE),--force)
+	$(F) seal "$(B)" $(if $(call typed,FORCE),--force)
 
 unlock: ## UNIT= B=  decrypt a bundle (human, inventory: only with no agent programs running; needs the key)
 	$(F) unlock "$(B)"
 
 lock: ## UNIT= B= [DISCARD=1]  remove the plain working copy
-	$(F) lock "$(B)" $(if $(DISCARD),--discard)
+	$(F) lock "$(B)" $(if $(call typed,DISCARD),--discard)
 
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
 	$(F) backup "$(DEST)"
