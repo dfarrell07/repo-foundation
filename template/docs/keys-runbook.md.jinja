@@ -55,8 +55,7 @@ each one afterwards. `make check` fails when the two lists of keys differ.
 `make seal` refuses when the `.age` file changed since you unlocked (the other owner's commit arrived). Copy your edits out,
 `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply them, `make seal {{ unit_word | upper }}=<unit id> B=human`.
 After an interrupted seal, further edits make `make seal` refuse (nothing is overwritten); if they are your own edits, `make seal {{ unit_word | upper }}=<unit id> B=human FORCE=1`.
-If a push is refused because the bundle is not sealed to the listed keys, keep your edits aside, start again from `origin/main`,
-`make approve`, `make unlock`, re-apply them and `make seal`.
+If git reports a conflict, or a push is refused because a removed key may open the bundle, see "Merge conflict on a `.age` file".
 
 ## A key is lost or retired
 
@@ -168,6 +167,14 @@ fingerprint with the person who holds the key, in person or by phone (a pull req
 
 ## Merge conflict on a `.age` file
 
-`make seal` refuses while `human.age` or `human.sealed-to` is unmerged (the same for `inventory`, with `B=inventory`). Resolve it by hand: copy your edits out of
-`unlocked/human/`, `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`, take one side of the conflict (`git checkout --theirs` or `--ours`, then
-`git add`), `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply your edits, `make seal {{ unit_word | upper }}=<unit id> B=human`.
+A bundle changed on `main` while an edit of yours was not pushed yet. Do not resolve it with a new seal: your older text would stay in the
+history, a key that was removed meanwhile would open it, and the push is refused. The same way out works when git merged without a conflict
+and the push is refused (then there is no merge to abort). For `inventory`, use `B=inventory`.
+
+1. `git merge --abort`. If the bundle is locked, `make unlock {{ unit_word | upper }}=<unit id> B=human`. Copy your edits out of `unlocked/human/` to a folder
+   outside the repository, then `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`.
+2. `git branch aside` keeps your commits on this computer (never push it), then `git reset --hard origin/main`. Bring back the commits that
+   touch no bundle with `git cherry-pick`.
+3. Repeat a key change of your own, if you had one. `make approve {{ unit_word | upper }}=<unit id>`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply your edits
+   by hand (the other owner's are in these files now), `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`, commit, push.
+4. Delete the copy of your edits and the branch (`git branch -D aside`).
