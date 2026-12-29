@@ -1108,6 +1108,9 @@ class Bundles(unittest.TestCase):
         rec.write_text(new)
         self.assertTrue(any("not sealed to the current recipients" in p for p in gate()[0]))
         stale = {p.name: p.read_bytes() for p in rec.parent.iterdir()}
+        way_out = re.search(r"git checkout \$.*", gate()[0][0]).group()  # for an owner's leaving, when seal refuses until it is on main
+        subprocess.run(["sh", "-c", way_out], cwd=self.tmp, check=True, capture_output=True)
+        self.assertEqual(gate()[0], [])
 
         # and it still fails once that is merged, on main itself, whether as a merge commit or as a commit on top
         def commit(message, *args):
@@ -1154,6 +1157,26 @@ class Bundles(unittest.TestCase):
         git("merge", "-q", "--no-ff", "-m", "merge", "changed")
         self.assertEqual(rec.read_text(), new)
         self.assertFalse(merged())
+
+    def test_a_key_change_in_a_clone_without_the_history_of_main_names_what_is_missing(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        git = self.git_checkout()
+        git("add", "-A")
+        git("commit", "-q", "-m", "sealed")
+        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        git("commit", "-q", "-am", "key change")
+        git("push", "-q", "origin", "main")
+        shallow = self.tmp / "shallow"
+        origin = seal._git(self.tmp, "remote", "get-url", "origin").stdout.strip()
+        git("clone", "-q", "--depth", "1", "-b", "main", f"file://{origin}", str(shallow))
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        for root in (shallow, self.tmp):
+            with self.subTest(root=root), mock.patch.object(cli, "ROOT", root), mock.patch.object(cli, "owners", return_value=OWNERS), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                found = [p for p in cli.check_all(root) if "human" in p]
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("lacks origin/main or part of its history", found[0])
 
     def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
         git = self.git_checkout()

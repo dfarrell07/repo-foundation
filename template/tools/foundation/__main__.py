@@ -50,8 +50,15 @@ def check_all(root):
             age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
             # ROOT: the hook checks an export of the index, which has no .git
             if seal.reseal_pending(d, name) and not seal.ciphertext_from_main(ROOT, rel, age):
-                found.append(f"{d.name}/{name}: {age.name} changed but is not sealed to the current recipients (make approve, "
-                             "make unlock, make seal)")
+                if seal.missing_history(ROOT):
+                    said = ("is not sealed to the current recipients, and this clone lacks origin/main or part of its history, which would "
+                            "show whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone)")
+                else:
+                    said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal. Where they refuse "
+                            "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
+                            "keep it aside and put main's bundle back: git checkout $(git merge-base origin/main HEAD) -- "
+                            f"{rel} {rel.removesuffix('.age')}.sealed-to")
+                found.append(f"{d.name}/{name}: {age.name} {said}")
             problems += found
     for warning in warn_all(root):  # here, not in the command: `make check` and the hook call this function
         print(f"warning: {warning}", file=sys.stderr)
