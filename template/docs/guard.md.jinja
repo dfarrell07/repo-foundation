@@ -91,11 +91,12 @@ comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and n
 
 - A worktree under `.claude/worktrees/` and the notes under `~/.claude/projects/` are not the settings or the engine, unless a program like `cp` or `rsync` could put it over a shared file. `python3 -m ruff check`, `mypy` and `compileall` without other options, the project's `check` or `report` through `launch.py` without options, and a `cp` to a
   file directly in `/tmp` only read.
-- When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python module and
-  the like), these are text and are not checked: the message of `git commit`, `git tag` and `gh pr|issue|release`, `git log --grep`, the pattern
-  of a search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. One program
-  or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, and the whole
-  command is checked as it is written.
+- When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python
+  module and the like), these are text and are not checked: the message of `git commit` and `git tag`, a text of `gh pr|issue|release` that
+  names no denied folder, key file or config folder (GitHub publishes it at once, and no scan reads it), `git log --grep`, the pattern of a
+  search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. One
+  program or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, and
+  the whole command is checked as it is written.
 
 `[scan]` and `[identifiers]` words are looked for in all of it. A message that is refused goes into a file: `git commit -F file`, or
 `gh ... --body-file file`. Read-only commands over `.claude` that use a writing
