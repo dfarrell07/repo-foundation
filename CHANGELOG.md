@@ -33,7 +33,7 @@ Hooks and scans:
 - The push and CI scan reads the message lines that start with `#`, which the commit hook lets through, and finds a phrase that wraps
   over a line break. The commit hook finds such a phrase too.
 - The commit that removes a leaked key can be pushed.
-- `log.showRoot=false` in your git config no longer hides the first commit of a history from the scan.
+- `log.showRoot=false` in your git config no longer hides the first commit of a history from the scan, and a tag on a file is scanned.
 - A second push to `main` no longer cancels the scan of the first.
 - A global `core.hooksPath` from an included git config is run.
 - `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
