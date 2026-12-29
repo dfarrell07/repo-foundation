@@ -669,12 +669,12 @@ class Render(unittest.TestCase):
     def test_a_planted_standard_module_is_never_imported_by_make_or_the_hooks(self):
         dest = self.hook_project()
         planted = dest / "PLANTED"
-        for name in ("shlex", "tomllib", "subprocess"):
+        for name in ("shlex", "tomllib", "subprocess", "copier", "yaml"):
             (dest / f"{name}.py").write_text(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n")
-        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"]):
+        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"], ["make", "drift-rerender"],
+                    ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread' && make foundation-update V=v0.0.1"]):
             done = self.hermetic(cmd, dest, check=False)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted modules stay unread"], dest)
         self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
 
     def test_planted_ignored_bytecode_is_never_run_by_make_or_the_hooks(self):
