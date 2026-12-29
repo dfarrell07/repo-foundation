@@ -134,6 +134,25 @@ class Runs(Base):
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child, 0)
 
+    def test_a_second_stop_signal_does_not_cut_the_clean_up_short(self):
+        real, sent = os.killpg, []
+
+        def killpg(pid, signum):
+            if not sent:  # HUP arrives before the first signal of the clean-up is out
+                sent.append(signum)
+                signal.raise_signal(signal.SIGHUP)
+            real(pid, signum)
+        with mock.patch.object(runs.os, "killpg", killpg), self.assertRaises(SystemExit) as stopped:  # not only the time limit
+            runs._run(["sleep", "30"], 0.2)
+        self.assertEqual((sent, stopped.exception.code), ([signal.SIGTERM], 129))
+
+    def test_a_child_that_left_the_group_and_holds_the_pipe_does_not_stall_the_return(self):
+        began = time.monotonic()
+        with mock.patch.object(runs, "GRACE", 0.5), self.assertRaises(subprocess.TimeoutExpired):
+            runs._run([sys.executable, "-c", "import subprocess; subprocess.Popen(['sleep', '12'], start_new_session=True)\nimport time; time.sleep(30)"],
+                      1, stdout=subprocess.PIPE)
+        self.assertLess(time.monotonic() - began, 8)
+
     def test_the_time_limit_ends_the_childrens_process_group_too(self):
         slow = self.root / "slow"
         slow.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > '{self.root}/child'\nwait\n")
@@ -235,6 +254,7 @@ class Transcript(Base):
                 {"type": "tool_result", "tool_use_id": i, "content": text}]}})
 
         self.assertTrue(runs.took([call("a", "Sam"), result("a")], "Sam"))
+        self.assertFalse(runs.took([call("a", "Sam"), result("a").replace('"content": "', '"is_error": true, "content": "')], "Sam"))
         self.assertFalse(runs.took([call("a", "Other"), result("a")], "Sam"))  # another session's call
         self.assertFalse(runs.took([call("a", "Sam"), result("b")], "Sam"))  # another call's success
         self.assertFalse(runs.took([call("a", "Sam"), result("a", "no")], "Sam"))

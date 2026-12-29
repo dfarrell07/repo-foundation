@@ -15,7 +15,7 @@ The engine is shorter. What a project can notice:
 - `make gate` passes on macOS.
 - `make drift-rerender` and `make foundation-update` ignore a `copier.py` or `yaml.py` at the top of the repository.
 - `tools/foundation/runs.py`: TERM or HUP to a runner ends its run too (exit status 143 or 129); a refused login or a rate limit is reported as
-  "error", not "success"; a refused Read names its file.
+  "error", not "success"; a refused Read names its file; `send()` does not count a failed message as reached.
 - `make lint` reads script names with spaces. Without the engine, take over the `lint` recipe in `Makefile` by hand.
 - Take over by hand: `.claude/worktrees/` in `.gitignore`, and the `install` recipe in `Makefile`, which now replaces a `.venv` whose Python is
   gone.

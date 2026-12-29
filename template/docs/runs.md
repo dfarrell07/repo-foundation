@@ -20,7 +20,7 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
    so `ALLOWED` is then no longer fixed. Each is a loosening: the owner decides, and the project records why.
    The user's own settings do not load, so the project's `.claude/settings.json` must carry its deny rules and guard
    hook. At its time limit the whole process group ends (TERM, then KILL); the result file is mode 0600 and the status
-   is 124. It also ends when the runner gets Ctrl-C, TERM or HUP. A run cut short by its budget or an error exits 1:
+   is 124. It also ends when the runner gets Ctrl-C, TERM or HUP (in its main thread). A run cut short by its budget or an error exits 1:
    `failed(out)` says why, and also finds a full disk, which exits 0.
 3. After every run, record `permission_denials(out)` (the tool, and the command, file or address). A denial is a prompt or allow list to fix, not noise.
 4. An alert is delivered only when `send()` returns `ok`: the receiving session's own transcript shows
