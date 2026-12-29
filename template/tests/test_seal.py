@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import drift, seal  # noqa: E402
+from tools.foundation import drift, history, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
@@ -1197,6 +1197,26 @@ class Bundles(unittest.TestCase):
         git("merge", "-q", "--no-ff", "-m", "merge", "changed")
         self.assertEqual(rec.read_text(), new)
         self.assertFalse(merged())
+
+    def test_a_shown_signature_does_not_change_what_is_read_from_the_log(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        git = self.git_checkout()
+        gpg = self.tmp / "bin" / "gpg"  # stands in for the real one, which would write to the developer's key folder
+        gpg.parent.mkdir()
+        gpg.write_text("#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\n")
+        gpg.chmod(0o755)
+        os.environ["PATH"] = f"{gpg.parent}{os.pathsep}{os.environ['PATH']}"  # restored by env.stop
+        git("config", "commit.gpgSign", "true")
+        git("config", "log.showSignature", "true")
+        git("add", UNITS)
+        git("commit", "-q", "-m", "sealed")
+        self.assertIn("GNUPG", seal._git(self.tmp, "log", "-1", "--format=%H").stdout)  # what git shows with that setting
+        git("push", "-q", "origin", "main")
+        self.assertEqual(history.message_of(self.tmp, "HEAD").strip(), "sealed")
+        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        rel = f"{UNITS}/x/sealed/human.age"
+        self.assertTrue(seal.ciphertext_from_main(self.tmp, rel, self.tmp / rel))
 
     def test_a_key_change_in_a_clone_without_the_history_of_main_names_what_is_missing(self):
         self.make()
