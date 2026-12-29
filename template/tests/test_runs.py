@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -115,6 +116,23 @@ class Runs(Base):
                 mock.patch.object(runs.os, "killpg", wraps=os.killpg) as killed, self.assertRaises(KeyboardInterrupt):
             runs._run(["sleep", "30"], 60)
         self.assertEqual(killed.call_args_list[0].args[1], signal.SIGTERM)
+
+    def test_a_stop_signal_ends_the_run_and_the_old_handlers_come_back(self):
+        code = ("import signal, sys\nfrom tools.foundation import runs\nsignal.signal(signal.SIGHUP, getattr(signal, sys.argv[1]))\n"
+                "before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)]\nruns._run(['true'], 60)\n"
+                "assert before == [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)]\n"
+                "runs._run(['sh', '-c', 'echo $$; exec sleep 30'], 60)\n")
+        for hup, sent, status in (("SIG_DFL", [signal.SIGTERM], 143), ("SIG_DFL", [signal.SIGHUP], 129),
+                                  ("SIG_IGN", [signal.SIGHUP, signal.SIGTERM], 143)):  # nohup: a closed terminal does not stop the run
+            with self.subTest(hup=hup, sent=sent), subprocess.Popen([sys.executable, "-c", code, hup], stdout=subprocess.PIPE,
+                                                                    cwd=Path(__file__).parents[1]) as runner:
+                child = int(runner.stdout.readline())
+                for signum in sent:
+                    runner.send_signal(signum)
+                    time.sleep(0.2)
+                self.assertEqual(runner.wait(15), status)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child, 0)
 
     def test_the_time_limit_ends_the_childrens_process_group_too(self):
         slow = self.root / "slow"
