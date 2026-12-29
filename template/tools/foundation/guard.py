@@ -412,6 +412,8 @@ def git_skips_hooks(segment):
 
 
 READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
+HEREDOC_HINT = ("; if only the text of a heredoc names it, write that file in a call of its own with the Write tool "
+                "(a text for GitHub leaves it out)")
 
 
 MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
@@ -424,12 +426,13 @@ MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|
 # - when it is also made only of the programs and options listed here, nothing in it runs or opens a commit message, a search pattern or the
 #   body of a heredoc, so each of these is left out (`carried`).
 # Any other command is checked exactly as it is written.
+TMP_FILE = r"(?:/tmp/[\w-][\w.-]*)"  # directly in /tmp, so no file of a project
 BARE = r"(?:~(?=/)|[\w./:@%+,^-])[\w./:=@%+,^~*?-]*+"
 ATOM = re.compile(rf"""[ \t]++ | (?P<end>&&|\|\||[;|\n])
   | [0-9]?>&[0-9](?=[\s;|]|$) | [0-9]?>>?\ ?/dev/null(?=[\s;|]|$)
-  | (?P<aside>[0-9]?>>?\ ?/tmp/[\w-][\w.-]*+)(?=[\s;|]|$)  # a file that reaches nothing here
+  | (?P<aside>[0-9]?>>?\ ?{TMP_FILE})(?=[\s;|]|$)
   | (?P<into>>>?\ ?{BARE})(?=[\s;|]|$)
-  | <<\ ?'(?P<tag>\w+)'(?P<file>(?:\ *>>?\ ?{BARE})?)\ *\n(?:(?!(?P=tag)(?:\n|$)).*\n)*+(?P=tag)(?=\n|$)
+  | <<\ ?'(?P<tag>\w+)'(?P<file>(?:\ *>>?\ ?{BARE})?)\ *(?P<body>\n(?:(?!(?P=tag)(?:\n|$)).*\n)*+)(?P=tag)(?=\n|$)
   | (?P<word>"\$\(cat\ <<'(?P<mark>\w+)'\n(?P<text>(?:(?!(?P=mark)\n).*\n)*+)(?P=mark)\n[ \t]*\)"
     |(?:'[^']*+'|"[^"$`\\]*+"|{BARE})++)(?=[\s;|&]|$)
 """, re.X)
@@ -464,7 +467,11 @@ LISTED = re.compile(  # their options that read a list of files to open, or writ
 RUNNER = re.compile(  # programs that run code of the project, but no text of this command, unless a file or a pipe brings it
     r"make(?: [\w./][\w=./-]*)*|(?:source|\.) \S+/activate|(?:\S*/)?python3?(?: -[IP])* (?:-m [\w.]+|[\w./][\w./-]*\.py)(?: .*)?", re.S)
 HOOKED = re.compile(r"git (?:-C .*? )?(?:commit|push|merge|pull)\b", re.S)  # these run the hooks, and so the project's own tools
-IN_PROJECT = re.compile(r" *>>?+ ?+(?!/tmp/[\w-][\w.-]*$)")  # a redirect to a file that such a tool may be, or may read
+OUTSIDE = re.compile(TMP_FILE)  # any other file may be such a tool, or may be read by one
+PAGE = re.compile(r".*\.(?:md|txt|rst)", re.S)  # any other file that a heredoc fills may be run later
+MESSAGE_FILE = re.compile(  # but for a message or a text for GitHub that is read here
+    rf"(?:git (?:-C \S+ )?(?:commit|tag)|gh) (?:.* )?(?:-F|--(?:file|body-file|notes-file))[ =]({TMP_FILE})(?= |$)", re.S)
+GH_FILE = re.compile(r"gh (?:.* )?(?:-F|--(?:body|notes)-file)[ =]", re.S)
 READER = re.compile(  # commands with a name that can write, which here only read their arguments
     r"(?:\S*/)?python3?(?: -[IP])* (?:-m (?:ruff check|mypy|compileall)(?: (?:-q|[\w./][\w./-]*))*"
     r"|tools/foundation/launch\.py tools\.(?!(?i:foundation))\w+ (?:check|report))"
@@ -481,8 +488,9 @@ LOSES = re.compile(r"(?=.*\.claude/projects/).*?(?<![\w-])(?:rm|truncate|unlink|
 
 
 def plain_commands(command):
-    """The commands of a plain command as [(separator before, words as (written, value), redirects, "file" or "heredoc")], or None."""
-    found, words, into, body, before, at = [], [], [], "", "", 0
+    """The commands of a plain command as [(separator before, words as (written, value), redirects, files written, text of its heredocs)],
+    or None. A redirect to a file directly in /tmp is only among the files."""
+    found, words, into, saved, body, before, at = [], [], [], [], "", "", 0
     while at < len(command):
         atom = ATOM.match(command, at)
         if not atom:
@@ -491,17 +499,16 @@ def plain_commands(command):
             return None  # the bash of a Mac (3.2) may end `$(` at a bracket in the text, and run what follows
         if atom["word"]:
             words.append((atom["word"], re.sub(r"'([^']*)'|\"([^\"]*)\"", lambda m: m[1] or m[2] or "", atom["word"])))
-        elif atom["into"] or atom["aside"]:
-            into.append(atom["into"] or "")
-            body = body or "file"
-        elif atom["tag"]:
-            into.append(atom["file"])
-            body = "heredoc"
+        elif atom["into"] or atom["aside"] or atom["tag"]:
+            into.append(atom["into"] or atom["file"] or "")
+            body += atom["body"] or ""
+            target = (atom["into"] or atom["aside"] or atom["file"]).split(">")[-1].strip()
+            saved += [target] if target else []
         elif atom["end"] and (words or into or atom["end"] != "\n"):  # a line may go on after `|` or `&&`
-            found.append((before, words, into, body))
-            words, into, body, before = [], [], "", atom["end"]
+            found.append((before, words, into, saved, body))
+            words, into, saved, body, before = [], [], [], "", atom["end"]
         at = atom.end()
-    return [*found, (before, words, into, body)]
+    return [*found, (before, words, into, saved, body)]
 
 
 def spelled_out(words, copies):
@@ -563,28 +570,32 @@ def said(command):
     """What the checks read of a command: the command as it is written, or a plain one without what it only names or carries."""
     commands = plain_commands(command)
     if commands is None or any(any(".." in value.split("/") or IN_GIT.search(value) for _, value in words) or any(map(SETS_UP.search, into))
-                               for _, words, into, _ in commands):
+                               for _, words, into, _, _ in commands):
         return command
-    plain = [" ".join(value for _, value in words) for _, words, _, _ in commands]
+    plain = [" ".join(value for _, value in words) for _, words, _, _, _ in commands]
     copies = any(COPIES.match(line) and not READER.fullmatch(line) for line in plain) or LOSES.match(command)
-    written = [spelled_out(words, copies) for _, words, _, _ in commands]
-    lean, runs, saves, heredoc, planted = [], False, False, "$(" in command, False
-    for (before, words, into, body), texts, line in zip(commands, written, plain, strict=True):
+    written = [spelled_out(words, copies) for _, words, _, _, _ in commands]
+    messages = {found[1] for found in map(MESSAGE_FILE.match, plain) if found}
+    lean, runs, saves, heredoc, planted, script = [], False, False, "", False, False
+    for (before, words, _, saved, body), texts, line in zip(commands, written, plain, strict=True):
         less = carried(words, texts) if words else []
-        if less is None and before != "|" and body != "heredoc" and RUNNER.fullmatch(line):
+        if less is None and before != "|" and not body and RUNNER.fullmatch(line):
             less, runs = texts, True
-        elif body:
+        elif saved or body:
             saves = True
         runs = runs or planted and bool(HOOKED.match(line))
-        planted = planted or body == "heredoc" and any(map(IN_PROJECT.match, into))
-        heredoc = heredoc or body == "heredoc"
+        heredoc += body
+        if heredoc:  # also `cat /tmp/x > tools/y` after it
+            planted = planted or not all(map(OUTSIDE.fullmatch, saved))
+            script = script or not all(PAGE.fullmatch(name) or name in messages for name in saved)
         lean.append(less)
-    if runs and saves or None in lean and heredoc:  # what the command holds could be run or opened
+    if (runs and saves or script or None in lean and (heredoc or "$(" in command)  # what the command holds could be run or opened
+            or any(map(GH_FILE.match, plain)) and names_data(heredoc)):  # or published
         return command
     if None in lean:
         lean = written
     return "".join(f"{before} {' '.join([*texts, *into])} "
-                   for (before, _, into, _), texts in zip(commands, lean, strict=True)).strip()
+                   for (before, _, into, _, _), texts in zip(commands, lean, strict=True)).strip()
 
 
 def check_command(command):
@@ -857,7 +868,10 @@ def decide(event, root=ROOT):
     if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
         readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
     for whole, text in readings:
-        found = check_command(text) or check_outbound(tool, {"command": whole}, text, root)
+        found = check_command(text)
+        if found and re.search(r"<<\s*['\"]?\w", text):
+            found += HEREDOC_HINT
+        found = found or check_outbound(tool, {"command": whole}, text, root)
         if found:
             return found
     return None
