@@ -747,6 +747,7 @@ class Render(unittest.TestCase):
         planted = dest / "PLANTED"
         for name in ("shlex", "tomllib", "subprocess", "copier", "yaml"):
             (dest / f"{name}.py").write_text(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n")
+        (dest / "pip.py").write_text((dest / "yaml.py").read_text())
         for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"], ["make", "drift-rerender"],
                     ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread' && make foundation-update V=v0.0.1"]):
             done = self.hermetic(cmd, dest, check=False)
@@ -782,6 +783,11 @@ class Render(unittest.TestCase):
             self.assertIn(f"{name}: denied", done.stderr)
             sh(["git", "rm", "-q", "-f", name], dest)
         sh(["make", "check", f"PY={sys.executable}"], dest)  # the real Makefile is fine
+
+    def test_copier_is_installed_when_an_update_or_a_new_render_needs_it(self):
+        dest = self.copy("demo", project_name="demo")
+        for target, needed in (("install", False), ("drift-rerender", True), ("foundation-update", True)):
+            self.assertEqual("requirements-drift.txt" in sh(["make", "-n", target], dest).stdout, needed, target)
 
     def test_install_refuses_an_old_python_with_a_clear_message(self):
         dest = self.copy("demo", project_name="demo")
