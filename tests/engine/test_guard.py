@@ -401,9 +401,14 @@ class Files(GuardCase):
         for uri, tool in ((f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),
                           (f"file://{self.home}/.config/house/x", "read"), ("file:notes/%2e%2e/private%2Fa", "read"),
                           (f"file://{self.root}/notes/server.key?x#y", "read"), (f"file://{self.root}/.claude/settings.json", "write"),
-                          (f"file://{self.root}/policy%2Etoml", "write"), ("file:///$NOT_SET_ANYWHERE/x", "read")):
+                          (f"file://{self.root}/policy%2Etoml", "write"), ("file:///$NOT_SET_ANYWHERE/x", "read"),
+                          # a second `file:` is part of the name: a `..` after it must not hide the folder before it
+                          ("file:///private/var/file:/../../secret.txt", "read"), (f"file://{self.root}/priv%61te/file:/../secret.txt", "read")):
             with self.subTest(uri=uri):
                 self.assert_blocked(f"mcp__fs__{tool}", {"uri": uri})
+        (self.root / "file:").symlink_to(".")  # the text is now a path that a tool can follow into the project
+        self.assert_blocked("mcp__fs__read", {"uri": "file:///private/var/a"})
+        (self.root / "file:").unlink()
         for tool in ("read", "write"):
             self.assert_allowed(f"mcp__fs__{tool}", {"uri": f"file://{self.root}/notes/a%20b.md#L3"})
             self.assert_allowed(f"mcp__fs__{tool}", {"uri": "file:///private/var/folders/x/notes/a.md"})  # macOS's own `private`
