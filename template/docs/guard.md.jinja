@@ -152,7 +152,7 @@ Unlocked working copies are git-ignored and never tracked (`tools/foundation/pol
 
 ## Changing it
 
-`tools/foundation/guard.py`, `tests/test_guard.py` and this file come from repo-foundation: change them there. The project
+`tools/foundation/guard.py` and this file come from repo-foundation, where the guard's tests are: change them there. The project
 owns `.claude/settings.json` (add rules or hooks as needed); an update puts the deny rules and the hook of `tools/foundation/settings.json`
 into it, takes out those that the template dropped, and touches nothing else. `make check` fails while one is missing, and when the file
 sets `disableAllHooks` or `defaultMode` (a committed mode outranks the user's own and makes every session ask).

@@ -62,18 +62,18 @@ def mapped(root):
     return found
 
 
-# These stay where the template puts them: a moved hook, workflow or test no longer runs, and without its __init__.py Python would take a
+# These stay where the template puts them: a moved hook or workflow no longer runs, and without its __init__.py Python would take a
 # file tools/foundation.py for the engine.
-UNMAPPABLE = (".githooks/", ".github/", "tests/", "tools/foundation/__init__.py")
+FIXED = (".githooks/", ".github/", "tools/foundation/__init__.py")
 
 
 def unmappable(root, rel, to):
-    """Why a `.foundation-paths` entry is refused, or None: the same rules as .githooks/manifest (nothing UNMAPPABLE moves, a relative
+    """Why a `.foundation-paths` entry is refused, or None: the same rules as .githooks/manifest (nothing FIXED moves, a relative
     target without a `..` part or a leading `-`, no symlink, nothing outside the checkout, no second copy at the template path)."""
     target = Path(root) / to
-    if rel.startswith(UNMAPPABLE) or Path(to).is_absolute() or ".." in Path(to).parts or any(p.startswith("-") for p in Path(to).parts):
-        return ("the hooks, the workflows, the tests and the engine's __init__.py stay in place; a target is relative, has no .. part and "
-                "does not start with -")
+    if rel.startswith(FIXED) or Path(to).is_absolute() or ".." in Path(to).parts or any(p.startswith("-") for p in Path(to).parts):
+        return ("the hooks, the workflows and the engine's __init__.py stay in place; a target is relative, has no .. part and does not "
+                "start with -")
     folder = target.parent.resolve()
     if target.is_symlink() or Path(root).resolve() not in (folder, *folder.parents):
         return "a target is not a symlink and does not resolve outside the checkout"

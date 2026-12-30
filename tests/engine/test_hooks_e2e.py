@@ -1,8 +1,6 @@
 """The commit hook end to end: a scratch copy of this project as a real git repository (a bare origin and a clone) with
-the installed hooks, so a refusal is what git does and not what a unit test of policy.py says. Shared file: change it in
-repo-foundation. All fixtures are invented and nothing here needs a key or `age`. The size limit, units folder and allowed
-extensions come from this project's policy.toml, so a project that tunes its policy keeps a passing test (or a skip with
-the reason)."""
+the installed hooks, so a refusal is what git does and not what a unit test of policy.py says. All fixtures are
+invented and nothing here needs a key or `age`. The size limit and the units folder come from the project's policy.toml."""
 
 import hashlib
 import os

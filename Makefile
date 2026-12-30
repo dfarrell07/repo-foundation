@@ -4,7 +4,7 @@ install: ## venv with the pinned copier
 	python3 -m venv .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
 
-test: ## render the template and run a generated project's gate
+test: ## the template's tests, and the engine's in a rendered project
 	.venv/bin/python scripts/run_tests.py
 
 release-notes: ## draft the note for a tag: make release-notes FROM=v0.5.4 TO=v0.5.5 [HASHES=1]

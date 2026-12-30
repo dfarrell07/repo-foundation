@@ -1,5 +1,5 @@
 """The command-line entry points, run the way the Makefile and the hooks run them (`python -I -P tools/foundation/launch.py`).
-Shared file: change it in repo-foundation. Nothing here needs a key or `age`."""
+Nothing here needs a key or `age`."""
 
 import os
 import re

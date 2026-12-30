@@ -11,7 +11,6 @@ _exclude:
   - .DS_Store
   - "requirements-*.in"  # only this repository compiles the shared pins
   - "{% if not with_engine %}tools{% endif %}"
-  - "{% if not with_engine %}tests{% endif %}"
   - "{% if not with_engine %}policy.toml{% endif %}"  # only the engine reads it
   - "{% if not with_engine %}docs/runs.md{% endif %}"
   - "{% if not with_engine %}docs/keys-runbook.md{% endif %}"

@@ -5,12 +5,13 @@ history, a guard for agent sessions, and one gate that runs the same checks loca
 
 - Generate: `copier copy --trust gh:dfarrell07/repo-foundation <dir>` (`--trust` because its task runs code: only from this repository).
 - Update every project: `make update-projects` here, on a timer, opens a pull request in each (see "Updating").
-- Work on the template: `make install`, then `make test` renders it and runs the generated project's gate.
+- Work on the template: `make install`, then `make test` renders it, runs the generated project's gate, and runs the engine's tests
+  (`tests/engine/`) in such a project. They run only here: CI in each project proves its engine to be a release's.
 
 A generated project is a git repository of its own: `git init -b main` in `<dir>`, then `make install` (it sets the
 git hooks) and `make gate`.
 
-`with_engine=false` gives only the shared hook scripts and the drift manifest.
+`with_engine=false` gives only the shared hook scripts, the common make targets and the drift manifest.
 
 ## Shared and project-owned files
 
@@ -32,8 +33,8 @@ What a release changes in `policy.toml`, `Makefile`, `requirements-dev.txt` or `
 change the same lines. So a release must work with the project's version of these four: put what it needs into a shared file.
 
 A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with
-one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks,
-workflows and tests cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
+one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks
+and workflows cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
 the manifest too, so an edit of it shows as drift.
 
 ## Updating

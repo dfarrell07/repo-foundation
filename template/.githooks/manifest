@@ -14,7 +14,7 @@ sum() {
 paths=$(grep -v '^#' "$list" | grep -v '^$')
 # Optional .foundation-paths: lines "template-path project-path" for a shared file this project keeps elsewhere; the
 # manifest still names the template path, the hash is of the project path. The template copy must then be absent, no
-# .githooks/* path can move, and a target is relative, has no .. segment and is not a symlink. The map file is itself
+# hook or workflow can move, and a target is relative, has no .. segment and is not a symlink. The map file is itself
 # hashed into the manifest, so editing it shows as drift. Parsed once, here.
 map=.foundation-paths
 mapdata=

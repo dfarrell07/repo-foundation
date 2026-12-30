@@ -81,6 +81,24 @@ class Render(unittest.TestCase):
             sh(["make", "gate", f"PY={sys.executable}"], dest)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
+    def test_the_gate_runs_the_projects_own_tests_and_says_so_when_there_are_none(self):
+        dest = self.copy("demo", project_name="demo")
+        self.assertFalse((dest / "tests").exists())  # the engine is tested here, not in each project
+        for text, code, said in ((None, 0, "nothing was tested"), ("", 0, "nothing was tested"), ("pass", 0, "Ran 1 test"), ("self.fail()", 2, "FAILED (failures=1)")):
+            if text is not None:
+                (dest / "tests" / "part").mkdir(parents=True, exist_ok=True)
+                (dest / "tests" / "part" / "__init__.py").write_text("")
+            if text:
+                (dest / "tests" / "part" / "test_own.py").write_text(
+                    f"import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        {text}\n")
+            done = sh(["make", "gate", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertIn(said, done.stdout + done.stderr)
+            self.assertEqual("Ran " in done.stderr, bool(text))
+
+    def test_the_engine_tests_pass_the_lint_of_a_project(self):
+        sh([sys.executable, "-m", "ruff", "check", "--no-cache", "--config", "template/ruff.toml", "tests"], ROOT)
+
     def test_unit_dir_is_a_question_and_the_project_passes_with_it(self):
         default = self.copy("demo", project_name="demo")
         self.assertIn('units_dir = "units"', (default / "policy.toml").read_text())
@@ -203,7 +221,7 @@ class Render(unittest.TestCase):
         self.assertIn("Read(/plots/*/unlocked/**)", settings)
         self.assertNotIn("defaultMode", settings)
         self.assertIn("plots/*/unlocked/**", (dest / "docs" / "guard.md").read_text())
-        for managed in ("tools/foundation/guard.py", "tests/test_guard.py", "docs/guard.md"):
+        for managed in ("tools/foundation/guard.py", "docs/guard.md"):
             self.assertIn(managed, (dest / ".foundation-managed").read_text())
         lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
         self.assertFalse((lite / ".claude").exists())
@@ -261,7 +279,7 @@ class Render(unittest.TestCase):
         checks = (dest / "docs" / "security.md").read_text().split("## Checks")[1]
         for needle in ("make lint", "make lint-extra", "commit-msg", "gitleaks", "actionlint", "zizmor", "pip-audit", "All Checks Pass"):
             self.assertIn(needle, checks)
-        self.assertIn("gate: drift check test lint", (dest / "foundation.mk").read_text())  # the project Makefile carries no gate recipe
+        self.assertIn("gate: drift check lint test", (dest / "foundation.mk").read_text())  # the project Makefile carries no gate recipe
         self.assertNotIn("ruff", (dest / "Makefile").read_text())
         for pinned in ("requirements-lint.txt", "requirements-audit.txt"):
             text = (dest / pinned).read_text()
@@ -848,7 +866,7 @@ class Render(unittest.TestCase):
 
     def test_shared_engine_files_name_no_house_and_take_names_from_the_answers(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app", env_prefix="ACME", unit_word="case", owners="alpha,beta")
-        shared = [p.strip() for p in (dest / ".foundation-managed").read_text().splitlines() if p.strip() and not p.startswith("#") and not p.startswith("tests/")]
+        shared = [p.strip() for p in (dest / ".foundation-managed").read_text().splitlines() if p.strip() and not p.startswith("#")]
         self.assertIn("tools/foundation/seal.py", shared)
         for rel in shared:
             text = (dest / rel).read_text()
@@ -1006,7 +1024,7 @@ class Render(unittest.TestCase):
         self.assertIn("data.bin: not allowed by policy.toml", done.stderr)
         self.assertIn("data.bin: not allowed by policy.toml", sh(["make", "check"], dest, check=False).stderr)
 
-    def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
+    def test_drift_rerender_lists_each_file_that_a_map_keeps_elsewhere(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
         sh(["git", "commit", "-qm", "init"], dest)
@@ -1016,16 +1034,10 @@ class Render(unittest.TestCase):
         sh(["sh", ".githooks/manifest", "update", "--force"], dest)
         kept = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest)
         self.assertIn("tools/foundation/runs.py is kept at tools/check/runs.py", kept.stderr)  # the owner sees every mapped file
-        (dest / "tests" / "test_seal.py").rename(dest / "docs" / "moved.txt")  # the test no longer runs, the hashes still match
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\ntests/test_seal.py docs/moved.txt\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-        done = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("tests/test_seal.py: cannot be mapped", done.stderr)
 
     def test_the_gate_fails_when_age_is_missing_instead_of_skipping_the_seal_tests(self):
         dest = self.copy("demo", project_name="demo")
+        shutil.copytree(ROOT / "tests" / "engine", dest / "tests")
         empty = self.tmp / "nopath"
         empty.mkdir()
         env = {k: v for k, v in os.environ.items() if k != "PATH"}
@@ -1034,20 +1046,6 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stderr[-400:])
         self.assertIn("age is required", done.stderr)
         self.assertNotIn("skipped", done.stderr)
-
-    def test_guard_and_seal_tests_ignore_the_developers_git_config(self):
-        dest = self.copy("demo", project_name="demo")
-        hooks = self.tmp / "badhooks"
-        hooks.mkdir()
-        (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
-        (hooks / "pre-commit").chmod(0o755)
-        gitconfig = self.tmp / "gitconfig"
-        gitconfig.write_text(f"[core]\n\thooksPath = {hooks}\n[init]\n\tdefaultBranch = nonsense\n")
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(gitconfig)}
-        for module in ("tests.test_guard", "tests.test_seal"):
-            done = subprocess.run([sys.executable, "-m", "unittest", module], cwd=dest, capture_output=True, text=True, env=env,
-                                  check=False)
-            self.assertEqual(done.returncode, 0, f"{module}: {done.stderr[-600:]}")
 
     def test_the_hook_finds_the_main_checkouts_venv_from_a_worktree_without_one(self):
         dest = self.copy("demo", project_name="demo")
@@ -1071,10 +1069,13 @@ class Render(unittest.TestCase):
         shared = (dest / "foundation.mk").read_text()
         self.assertNotRegex(project, r"(?m)^[a-z-]+:")
         self.assertRegex(shared, r"(?m)^drift:.*\n\tsh \.githooks/manifest check")
-        self.assertRegex(shared, r"(?m)^gate: drift check test lint")
+        self.assertRegex(shared, r"(?m)^gate: drift check lint test")
+        (dest / "tests").mkdir()
+        (dest / "tests" / "test_own.py").write_text("")
         plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
-        for step in ("manifest check", "tools.foundation check", "ruff check", "unittest discover"):
-            self.assertIn(step, plan)
+        steps = [plan.index(step) for step in ("manifest check", "tools.foundation check", "tools.demo check", "ruff check tools tests",
+                                               "shellcheck", "unittest discover")]
+        self.assertEqual(steps, sorted(steps))
         self.assertIn("  install  ", sh(["make"], dest).stdout)  # help, whatever target the project puts first
         (dest / "Makefile").write_text("own: ## mine\n\ntest: own\n\tpytest\n\n" + project)
         plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
@@ -1092,11 +1093,6 @@ class Render(unittest.TestCase):
                     plan = subprocess.run(["make", "-n", target, "B=human", *([] if typed is None else [f"{name}={typed}"])], cwd=dest, env=env,
                                           capture_output=True, text=True, check=True).stdout
                     self.assertEqual(f"--{name.lower()}" in plan, given, plan)
-
-    def test_the_cli_entry_points_have_tests_in_every_project(self):
-        dest = self.copy("demo", project_name="demo")
-        self.assertIn("tests/test_cli.py", (dest / ".foundation-managed").read_text())
-        sh([sys.executable, "-m", "unittest", "tests.test_cli"], dest)
 
     def test_ci_runs_the_rerender_job_and_the_aggregate_needs_it(self):
         dest = self.copy("demo", project_name="demo")

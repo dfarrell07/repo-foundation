@@ -22,14 +22,14 @@ install: ## create .venv from the pinned requirements and install the git hooks
 	@for h in pre-commit commit-msg prepare-commit-msg pre-push; do if [ -e ".githooks/$$h" ]; then git config core.hooksPath .githooks; fi; done
 {% endif %}
 
-gate: drift{% if with_engine %} check test{% endif %} lint ## everything a commit must pass
+gate: drift{% if with_engine %} check{% endif %} lint{% if with_engine %} test{% endif %} ## everything a commit must pass
 
 drift: ## shared files still match foundation.manifest
 	sh .githooks/manifest check
 
 lint: ## {% if with_engine %}ruff check on tools and tests, {% endif %}shellcheck on the shell scripts (part of gate)
 {% if with_engine %}	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
-	$(PY) -m ruff check tools tests
+	$(PY) -m ruff check tools $(wildcard tests)
 {% endif %}	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
 	else echo "lint: shellcheck is not installed, skipped here{% if with_engine %} (CI runs it){% endif %}"; fi
 
@@ -37,8 +37,8 @@ lint: ## {% if with_engine %}ruff check on tools and tests, {% endif %}shellchec
 	$(RUN) tools.foundation check
 	$(RUN) tools.{{ package }} check
 
-test: ## unit tests
-	$(PY) -m unittest discover -s tests
+test: ## the project's own tests, in tests/ (the engine's run in repo-foundation)
+	$(if $(shell find tests -name 'test*.py' 2>/dev/null),$(PY) -m unittest discover -s tests,@echo "test: no tests in tests/, nothing was tested")
 
 # In CI a missing tool is an error: a broken tool install must not turn the job green.
 lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job); a missing tool is skipped unless CI or LINT_EXTRA_REQUIRE is set

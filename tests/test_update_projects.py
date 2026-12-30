@@ -248,6 +248,7 @@ class UpdateProjects(unittest.TestCase):
                    ('      "Bash(make approve:*)",\n', ""))
             change(".gitignore", ("__pycache__/", "/build/\n__pycache__/"))
             change("SECURITY.md", ("may be", "is"))
+            (work / "tests" / "test_own.py").write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        pass\n")
             (work / "AGENTS.md").write_text("# Guidance for automated contributors\n\n1. My rule.\n")
         old = self.project("old", edit, "v0.5.0")
         plain = self.project("plain", ref="v0.5.8")
@@ -262,6 +263,8 @@ class UpdateProjects(unittest.TestCase):
             self.assertEqual(self.show(plain, "foundation-v0.6.0", name), self.fresh("plain", "v0.6.0", name), name)
         self.assertNotIn("requirements-lint.in", sh(["git", "ls-tree", "--name-only", "foundation-v0.6.0"], old).stdout.split())
         self.keeps_its_own(old, "foundation-v0.6.0")
+        for repo, tests in ((old, "tests/test_own.py"), (plain, "")):  # those of the engine, which every project had, are gone
+            self.assertEqual(sh(["git", "ls-tree", "-r", "--name-only", "foundation-v0.6.0", "tests"], repo).stdout.strip(), tests)
 
         for n in (1, 2):
             for repo in (old, plain):
@@ -280,6 +283,7 @@ class UpdateProjects(unittest.TestCase):
         done = subprocess.run(["make", "gate", "drift-rerender", f"PY={sys.executable}"], cwd=clone, env={**os.environ, **self.env},
                               capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stdout[-1500:] + done.stderr[-1500:])
+        self.assertIn("Ran 1 test", done.stderr)
 
     def fresh(self, name, ref, path):
         """The file of a new project of this release."""
