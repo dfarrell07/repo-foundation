@@ -2426,7 +2426,7 @@ class OneSetOfKeys(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertTrue(cli.run_in(other, "seal"))
             self.assertFalse(cli.run_in(other, "lock"))
-        self.assertIn(f"{other}: seal", out.getvalue())
+        self.assertIn(f"{other}: make seal", out.getvalue())
 
     def project_with(self, listed):
         unit = self.unit(self.project("elsewhere", "alpha", "beta"), "a")

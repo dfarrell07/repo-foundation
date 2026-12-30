@@ -243,7 +243,7 @@ def cmd_add_yubikey(args):
 
 def run_in(root, *args):
     """Run a key command in another checkout, with the engine and the questions of its own. Whether it worked."""
-    print(f"\n{root}: {' '.join(args)}", flush=True)
+    print(f"\n{root}: {as_make(args)}", flush=True)
     command = [sys.executable, "-I", "-P", "-S", "tools/foundation/launch.py", "tools.foundation", *args]
     return subprocess.run(command, cwd=root, check=False).returncode == 0
 
