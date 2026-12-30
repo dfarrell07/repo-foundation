@@ -912,35 +912,38 @@ def git_clears(args, here, known, whole):
     return None, [], ()
 
 
-def find_names(args):
-    """The name patterns that limit what a removing `find` takes, or none for all it walks. A test after the last action does not
-    narrow it, nor does a negated group, nor a part (between `-o`) that removes and names nothing."""
-    actions = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+def find_names(args, piped):
+    """The name patterns that limit what a removing `find` takes, or none for all it walks: those that hold where it removes (or prints, for
+    `xargs`), in every part between `-o`. A test after that does not narrow it, nor does a negated one."""
+    removes = {"-delete", "-exec", "-execdir", "-ok", "-okdir"} | ({"-print", "-print0", "-printf"} if piped else set())
+    words, taken = iter(args), []
 
-    def named(part):
-        return [f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *part], part, part[1:], strict=False)
-                if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
+    def group(limit):
+        parts, now, negated = [], limit, False
+        for word in words:
+            if word == ")":
+                break
+            if word in ("!", "-not"):
+                negated = not negated
+                continue
+            if word in ("-o", "-or", ","):
+                parts.append(now)
+                now = limit
+            elif word in ("-name", "-iname", "-path", "-ipath"):
+                name = [f"*/{next(words, '').removeprefix('./').casefold()}"]
+                now = now or ([] if negated else name)
+            elif word == "(":
+                inner = group(now)
+                now = now or ([] if negated else inner)
+            elif word in removes:
+                taken.append(now)
+            negated = False
+        parts.append(now)
+        return sum(parts, []) if all(parts) else []
 
-    def split(words):
-        cuts = [-1, *(i for i, word in enumerate(words) if word in ("-o", "-or", ",")), len(words)]
-        return [words[start + 1:end] for start, end in itertools.pairwise(cuts)]
-
-    last = max((i for i, word in enumerate(args) if word in actions), default=len(args))  # without one, the names go to `xargs`
-    tests, depth, outside = args[:last], 0, []
-    for word in tests:
-        depth -= word == ")"
-        if not depth:
-            outside.append(word)
-        depth += word == "("
-    if len(split(outside)) == 1 and named(outside):
-        return named(outside)  # one name outside every group limits the whole
-    if any(before in ("!", "-not") and word == "(" for before, word in itertools.pairwise(tests)):
-        return []
-    parts = split(tests)
-    if "(" not in tests:  # only a part with an action removes; with no action or print anywhere, all go to `xargs`
-        marks = actions | {"-print", "-print0"}
-        parts = [list(itertools.takewhile(lambda word: word not in marks, part)) for part in split(args) if marks & set(part)] or parts
-    return [name for part in parts for name in named(part)] if all(map(named, parts)) else []
+    whole = group([])
+    parts = taken or [whole]
+    return sum(parts, []) if all(parts) else []
 
 
 def clears(command, cwd, known):
@@ -955,7 +958,8 @@ def clears(command, cwd, known):
         here = cwd if closed else here
         closed = segment.rstrip().endswith(")") and "(" not in segment  # a subshell ends, and its `cd` with it
         text = HERE.sub(lambda _: here, segment).replace(TOP, checkout_of(here, known) or here)  # noqa: B023  (used at once)
-        text = re.sub(r"^[\s(]*(?:\w+=\"?\$\()?", "", REDIRECT.sub(" ", text)).rstrip(") ")
+        text = re.sub(r"^[\s(]*(?:\w+=\"?\$\()?", "", REDIRECT.sub(" ", text))
+        text = re.sub(r"(?<!\\)[) ]+$", "", text)
         try:
             words = shlex.split(text, comments=True)
         except ValueError:  # an open quote
@@ -977,7 +981,7 @@ def clears(command, cwd, known):
             if "-empty" not in args and (piped or FIND_REMOVES.match(" ".join(args) + " ")):
                 args = [word for word in args if word not in ("-H", "-L", "-P")]
                 starts = list(itertools.takewhile(lambda word: word[:1] not in ("-", "!", "("), args))
-                yield None, named_paths(starts or ["."], here), (), find_names(args)
+                yield None, named_paths(starts or ["."], here), (), find_names(args, piped)
         elif name in COPIES_FOLDERS:
             if name == "rsync" and any(word.startswith("--del") for word in args):
                 yield None, named_paths(operands(args)[-1:], here), (), ()
