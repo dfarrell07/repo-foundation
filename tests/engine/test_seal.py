@@ -731,11 +731,13 @@ class Bundles(unittest.TestCase):
             return real(*a, **k)
         return mock.patch.object(seal, "atomic_write", flaky)
 
-    def test_swap_files_and_backup_files_are_not_sealed(self):
+    def test_every_file_is_sealed_that_lock_deletes_but_for_what_finder_writes(self):
         self.make()
-        for junk in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
-            (self.human() / junk).write_bytes(b"junk")
-        self.assertEqual(sorted(seal.read_tree(self.human())), ["codes.yml"])
+        for name in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
+            (self.human() / name).write_text("typed")
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        self.assertEqual(sorted(seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)), [".codes.yml.swp", "codes.yml", "codes.yml~"])
 
     def test_a_working_copy_over_the_limits_is_not_sealed(self):
         self.make()

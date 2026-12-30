@@ -47,7 +47,6 @@ AGENT = re.compile(rf"(^|/)(({AGENTS})([-@][^/]*)?$|({AGENTS})(-(code|agent|cli|
                    rf"node_modules/(@[^/]+/)?({AGENTS})-)", re.I)
 LAUNCHERS = ("node", "nodejs", "npm", "npx", "bun", "bunx", "deno", "python", "pnpm", "yarn", "env", "uv", "uvx", "pipx")
 LAUNCHER_PATTERN = re.compile(r"python[0-9.]*")  # python, python3, python3.12
-IGNORED_FILES = (".DS_Store",)  # plus editor swap and backup files, see ignored()
 PLUGIN = "age-plugin-yubikey"
 
 
@@ -340,10 +339,6 @@ def digest(files):
     return h.hexdigest()
 
 
-def ignored(name):
-    return name in IGNORED_FILES or name.endswith((".swp", "~"))
-
-
 def _below(directory):
     """Every file and folder below a folder. Not rglob: it leaves out, without a word, a folder that cannot be read."""
     def refuse(error):
@@ -353,14 +348,14 @@ def _below(directory):
 
 
 def read_tree(directory):
-    """The plain files of a working copy ({path: bytes}), under the limits unpack enforces. .DS_Store, editor swap files
-    (`.swp`) and backup files (`~`) are skipped. One that cannot be read is an OSError: seal must not leave it out."""
+    """The plain files of a working copy ({path: bytes}), under the limits unpack enforces. Only what Finder writes is left out, since
+    lock deletes the rest too: an editor's backup file may be the one that somebody meant. One that cannot be read is an OSError."""
     files = {}
     for p in sorted(_below(directory)):
         mode = p.lstat().st_mode  # not is_file(), which may be just false for what cannot be read
         if stat.S_ISLNK(mode):
             raise SealError(f"{p} is a symbolic link; the bundle holds plain files only")
-        if stat.S_ISREG(mode) and not ignored(p.name):
+        if stat.S_ISREG(mode) and p.name != ".DS_Store":
             rel = p.relative_to(directory).as_posix()
             if not safe_name(rel) or p.stat().st_size > MAX_FILE_MIB * 2**20 or len(files) >= MAX_FILES:
                 raise SealError(f"{rel}: not allowed in a bundle (name, over {MAX_FILE_MIB} MiB, or more than {MAX_FILES} files)")
