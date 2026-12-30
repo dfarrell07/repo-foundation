@@ -23,7 +23,7 @@ if you have no key that opens the data now, push the branch, and an owner who ha
 pushes it there. Only the keys of an owner who joins or leaves go to `main` first (their sections say so).
 
 `make approve`, `reseal`, `remove-key` and `add-keys` take `ALL=1`: the same in every other project that has a list approved on this
-computer, one after the other, with the questions of each. First `git pull` in each, on `main` or a new branch; afterwards each needs its
+computer, one after the other, with the questions of each; what stays undone is printed as commands. First `git pull` in each, on `main` or a new branch; afterwards each needs its
 own commit. `make approve` without `{{ U }}=` asks for each list that waits, in this project.
 
 **Compare keys** means: `make approve` and `make reseal` print a fingerprint for each new key; read it to the owner who holds that key,

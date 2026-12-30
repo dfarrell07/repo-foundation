@@ -2378,6 +2378,36 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertEqual(steps, ["one: reseal", f"three: --unit c add-keys {self.first}", f"three: remove-key {lost}", "three: reseal",
                                  f"two: remove-key {lost}", "two: reseal"], said)
 
+    def test_a_list_that_cannot_be_read_holds_up_no_other_project(self):
+        """remove-key cannot be typed again here once the key is gone, so it reads the others first and says what is left as commands."""
+        units = self.three_projects()
+        lost = cli.human_keys(self.first)[1][2]
+        end, rec = lost[-8:], units[1] / "sealed" / "human.recipients"
+        rec.write_text("# paper: bank box\n" + rec.read_text())
+        plug_in(self.tmp, "alpha-spare")
+        steps, said = self.type_for_all("remove-key", end, answers=[[end], ["no"], [end], ["yes", "yes"]])
+        self.assertEqual(steps, ["one: reseal", f"three: remove-key {lost}", "three: reseal"])
+        left = said.split("not finished:\n")[1].splitlines()
+        self.assertEqual(left[0], f"  cd {self.one} && make reseal")
+        self.assertIn(f"  {rec}: recipients line 1: ", left[1])
+        self.assertIn(f"correct it, then there, if it has this key: make remove-key KEY={end}", left[1])
+        self.assertNotIn(lost, [key for *_, key in cli.human_keys(self.first)])
+
+        again = cli.human_keys(self.first)[1][2]
+        self.enroll(self.first, "alpha", "spare")
+        end = again[-8:]
+        said = self.step(cli.cmd_remove_key, self.first, end, key=end)
+        self.assertIn(f"\n  cd {self.tmp / 'three'} && make add-keys UNIT=b FROM={self.first} && make add-keys UNIT=c FROM", said)
+        self.assertIn(f"\n  {rec}: recipients line 1: ", said)
+
+    def test_ctrl_c_in_one_project_says_what_is_left_in_all(self):
+        one, two = self.tmp / "one", self.tmp / "my two"
+        steps = [(one, "approve"), (one, "reseal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
+        with mock.patch.object(cli, "run_in", side_effect=[True, KeyboardInterrupt]), self.assertRaises(seal.SealError) as refused:
+            cli.run_all(steps)
+        self.assertEqual(str(refused.exception), f"not finished:\n  cd {one} && make reseal\n  cd '{two}' && make add-keys UNIT=a FROM='/x y' "
+                                                 "PAPER=own && make remove-key KEY=kkkkkkkk")
+
     def test_a_new_spare_reaches_every_list_of_the_same_owners(self):
         units = self.three_projects()
         self.enroll(self.first, "beta", "spare")
@@ -2397,7 +2427,7 @@ class OneSetOfKeys(unittest.TestCase):
         plug_in(self.tmp, "alpha-primary")
         steps, said = self.type_for_all("approve", answers=[["yes"], ["yes", "yes"], ["no"]])
         self.assertEqual(steps, ["three: approve", "two: approve"])
-        self.assertIn(f"not finished: {self.two}", said)
+        self.assertIn(f"not finished:\n  cd {self.two} && make approve\n", said)
         plug_in(self.tmp, "beta-primary")
         steps, said = self.type_for_all("reseal", answers=[[], [], ["yes"]])
         self.assertEqual(steps, ["three: reseal", "two: reseal"], said)

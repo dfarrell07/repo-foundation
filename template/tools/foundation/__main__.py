@@ -192,7 +192,7 @@ def human_keys(unit):
     rec = seal.paths(unit, "human")[1]
     try:
         return seal.parse_recipients(rec.read_text()) if rec.exists() else []
-    except seal.SealError as e:
+    except (seal.SealError, ValueError) as e:  # ValueError: it is no text
         raise seal.SealError(f"{rec}: {e}") from e
 
 
@@ -238,14 +238,19 @@ def run_in(root, *args):
     return subprocess.run(command, cwd=root, check=False).returncode == 0
 
 
-def run_all(steps):
-    """Run [(checkout, *arguments)] in turn. One that fails ends the steps of its checkout only."""
-    failed = []
+def run_all(steps, left=()):
+    """Run [(checkout, *arguments)] in turn. One that fails ends the steps of its checkout only, Ctrl-C all of them. What is not done then
+    is said as commands to type, with the lines of `left`."""
+    failed, stopped = {}, False
     for root, *args in steps:
-        if root not in failed and not run_in(root, *args):
-            failed.append(root)
-    if failed:
-        raise seal.SealError(f"not finished: {', '.join(map(str, failed))}")
+        try:
+            done = not stopped and root not in failed and run_in(root, *args)
+        except KeyboardInterrupt:
+            done, stopped = False, True
+        if not done:
+            failed.setdefault(root, []).append(args)
+    if failed or left:
+        raise seal.SealError("\n  ".join(["not finished:", *(as_line(root, steps) for root, steps in failed.items()), *left]))
 
 
 def keys_to_take(unit, offered, own, paper):
@@ -300,20 +305,27 @@ def cmd_remove_key(args):
     """One key is lost or retired: take it out of every list of the project and say what to do next."""
     need_person()
     key, said, places = seal.find_key(ROOT, args.key)
+    # before the removal: after it, this command finds the key no more, so it could not be typed again
+    source, todo, unread = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0], {}, []
+    for root, units in seal.other_projects(ROOT).items():
+        try:
+            if steps := steps_for_lost_key(units, key, source):
+                todo[root] = steps
+        except (seal.SealError, OSError, ValueError) as e:
+            unread.append(f"{e}: correct it, then there, if it has this key: make remove-key KEY={key[-8:]}")
     if input(f"Remove {said} from {', '.join(places)}? Type its last 8 characters: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing removed")
     for place, who, kind, found, note in seal.remove_key(ROOT, key, owners()):
         print(f"REMOVED {place}: {seal.shown(who, kind, found)}  ({note})")
     print("Next: make reseal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
     print("older backups. Change what the key could read. Another checkout of this project needs a git pull after that.")
-    source = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0]
-    todo = {root: steps for root, units in seal.other_projects(ROOT).items() if (steps := steps_for_lost_key(units, key, source))}
     if args.all:
-        return run_all([(ROOT, "reseal"), *((root, *step) for root, steps in todo.items() for step in steps)])
+        return run_all([(ROOT, "reseal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
     if todo:
         print("Other projects on this computer have the same key. In each (with ALL=1, make remove-key does all of it at once):")
-    for root, steps in todo.items():
-        print("  " + " && ".join([f"cd {shlex.quote(str(root))}", *map(as_make, steps)]))
+    print("".join(f"  {as_line(root, steps)}\n" for root, steps in todo.items()), end="")
+    if unread:
+        print("\n  ".join(["Not looked at:", *unread]))
 
 
 def steps_for_lost_key(units, key, source):
@@ -323,17 +335,22 @@ def steps_for_lost_key(units, key, source):
     gone = next((entry for keys in listed.values() for entry in keys if entry[2] == key), None)
     if not gone:
         return []
-    instead = {new for owner, kind, new in human_keys(source) if (kind == "recovery") == (gone[1] == "recovery") and owner == gone[0]}
+    instead = {new for owner, kind, new in human_keys(source)
+               if (kind == "recovery") == (gone[1] == "recovery") and owner == gone[0] and new != key}
     short = [unit for unit, keys in listed.items() if key in {k for *_, k in keys} and instead - {k for *_, k in keys}]
     return [*(("--unit", unit.name, "add-keys", str(source)) for unit in short), ("remove-key", key), ("reseal",)]
 
 
+def as_line(root, steps):
+    """The steps in one checkout as a person types them."""
+    return " && ".join([f"cd {shlex.quote(str(root))}", *map(as_make, steps)])
+
+
 def as_make(step):
-    """A step as a person types it."""
     unit, (command, *value) = (step[1], step[2:]) if step[0] == "--unit" else ("", step)
     names = {"add-keys": "FROM", "remove-key": "KEY"}
-    given = [f"UNIT={unit}"] * bool(unit) + [f"{names[command]}={shlex.quote(v[-8:] if command == 'remove-key' else v)}" for v in value]
-    return " ".join(["make", command, *given])
+    given = [f"UNIT={unit}"] * bool(unit) + [f"{names[command]}={shlex.quote(v[-8:] if command == 'remove-key' else v)}" for v in value[:1]]
+    return " ".join(["make", command, *given, *["PAPER=own"] * (value[1:] == ["--paper", "own"])])
 
 
 def cmd_recovery_key(args):
