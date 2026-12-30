@@ -320,6 +320,10 @@ SELF_WORD = re.compile(  # also bare: `cp x .claude`
 MEASURED = re.compile(r"^(\s*(?:\S*python3?\s+-m\s+)?(?:\S*/)?pytest\s(?:.*\s)?)--cov[= ]tools(?=\s|$)", re.S)  # only reads that folder
 SELF_DIR = re.compile(  # later words are relative to it
     r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation|\.git/+hooks)", re.I)
+# After a `cd` to one of these folders, or below it, a shorter name reaches what is protected
+SELF_ABOVE = re.compile(r"(?<![\w.-])(?:cd|pushd)\s+(?:-\S+\s+)*['\"]?(?:[^\s;&|'\"]*/)?(tools|\.git)(?![\w.-])", re.I)
+SHORTER = {above: re.compile(rf"(?<![\w./-])(?:\.{{1,2}}/+)*(?={names}(?![\w.-]))", re.I)
+           for above, names in (("tools", "foundation"), (".git", "(?:config|hooks)"))}
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-[ISP]\s+)*\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])|(?<!\S)-delete(?!\S)"
@@ -451,8 +455,11 @@ def writes_self(text, inside=False):
     """The part of a command that writes to the guard or `.claude/`, or None: a redirect into it, or a writing command in a segment that
     names it (or that follows a `cd` into it, or runs `inside` it). Reading it is fine: cat, sed -n, git diff, running the guard on an
     event."""
-    in_venv = False
+    in_venv, above = False, ""
     for segment in SEGMENT_END.split(text):
+        if above:
+            segment = SHORTER[above].sub(f"{above}/", segment)
+        above = found[1].lower() if (found := SELF_ABOVE.search(segment)) else above
         inside = inside or bool(SELF_DIR.search(segment))
         in_venv = in_venv or bool(VENV_DIR.search(segment))
         named = inside or bool(SELF_WORD.search(MEASURED.sub(r"\1", segment)))
@@ -719,6 +726,12 @@ def without_quoted_ends(command):
     return QUOTED.sub(plainer, MESSAGE_DOC.sub(lambda m: "''" if PAIRED.fullmatch(m["text"]) else m[0], command))
 
 
+def stands_above(cwd, root):
+    """The `cd` to `tools` or `.git` that a command does without, which runs in one or up to two folders below it."""
+    return next((f"cd {above} && " for above, name in (("tools", "foundation"), (".git", "hooks")) for up in ("", "../", "../../")
+                 if check_path(f"{up}{name}/x", cwd, True, root) == SELF_WHY), "")
+
+
 def check_command(command, inside=None):
     """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word. `inside`: why nothing may be
     written in the folder where it runs."""
@@ -832,14 +845,17 @@ def patched(args, here, top, command):
     if re.search(r"(?<!\S)--(?:check|stat|numstat|summary|dry-run)(?!\S)", line) and "--apply" not in args:
         return
     strip = re.search(r"(?<!\S)(?:-p ?|--strip[= ])(\d)", line)
-    below = re.search(r"(?<!\S)--directory[= ](\S+)", line)
-    files = filter(os.path.isfile, named_paths([re.sub(r"^(?:<|-i|--input=)", "", word) for word in args], here))
+    below = next((after if word in ("-d", "--directory") else re.sub("^(?:-d|--directory=)", "", word)
+                  for word, after in zip(args, [*args[1:], ""], strict=False) if re.match(r"-d|--directory(?:=|$)", word)), "")
+    below = os.path.realpath(os.path.join(top, os.path.expanduser(below)))
+    names = [re.sub(r"^(?:<|-i|--input=)", "", word) for word in args]
+    files = filter(os.path.isfile, [*named_paths(names, here), *named_paths(names, below)])  # patch goes to its `-d` first
     for patch in itertools.chain([command.encode(errors="replace")], (Path(file).read_bytes() for file in files)):
         for kind, names in set(PATCH_HEADER.findall(patch)):
             cut = max(int(strip[1]) if strip else 1, 1) - (b" to" in kind)  # the names of a rename have no `a/` in front
             for name in os.fsdecode(names).replace('"', "").split():
                 for n in {0, cut}:  # git also takes a patch without `a/`
-                    yield os.path.normpath(os.path.join(top, below[1] if below else "", *name.split("/")[n:]))
+                    yield os.path.normpath(os.path.join(below, *name.split("/")[n:]))
 
 
 def git_clears(args, here, known, whole):
@@ -1099,6 +1115,7 @@ PUBLISHING = re.compile(
 
 
 MORE_READERS = re.compile(r"/(?:collaborators|teams|keys|pages|transfer)(?:/|$)")
+REPOSITORY = re.compile(r"(?:https?://[^/]+)?/?(?:repos/[^/]+|repositories)/[^/]+/?", re.I)
 FIELD = re.compile(r"(?:-[fF]|--(?:raw-)?field=)?(visibility|private)=(.*)", re.S)
 
 
@@ -1106,6 +1123,8 @@ def opens_project(words):
     """Whether the words of a command have `gh` show a repository to everybody, or to somebody more."""
     args = words[next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), len(words)) + 1:]
     line, names = " ".join(args), [word for word in args if not word.startswith("-")]
+    if names[:2] == ["repo", "list"] and not re.search(r"[`$(]", line):
+        return False
     if names[:1] == ["repo"]:
         shown = set(re.findall(r"(?<!\S)--visibility[ =](\S*)", line))
         return bool(shown - {"private"} or {"--public", "--internal"} & set(args)) or names[1:3] == ["deploy-key", "add"]
@@ -1114,7 +1133,7 @@ def opens_project(words):
     if names[:1] != ["api"] or not writes:
         return False  # it only reads, or takes a reader away
     fields = [found.groups() for found in map(FIELD.fullmatch, args) if found]
-    whole = "--input" in line and any(re.fullmatch(r"/?repos/[^/]+/[^/]+/?", name) for name in names)  # what the file says is not read
+    whole = "--input" in line and any(map(REPOSITORY.fullmatch, names))  # what the file says is not read
     return whole or any(map(MORE_READERS.search, names)) or any(
         value != {"visibility": "private", "private": "true"}[name] for name, value in fields)
 
@@ -1333,9 +1352,10 @@ def decide(event, root=ROOT):
     if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
         readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
     readings += [(given, said(given)) for _, text in readings for given in given_to_shells(text)]
-    inside = None if fold(os.path.normpath(cwd)) in roots_of(root) else check_path("x", cwd, True, root)  # an earlier `cd` stays
+    at_top = fold(os.path.normpath(cwd)) in roots_of(root)  # an earlier `cd` stays
+    inside, above = (None, "") if at_top else (check_path("x", cwd, True, root), stands_above(cwd, root))
     for whole, text in readings:
-        found = check_command(text, inside)
+        found = check_command(above + text, inside)
         if found and re.search(r"<<\s*['\"]?\w", text):
             found += HEREDOC_HINT
         found = (found or (check_clears(whole, cwd, root) if tool != "PowerShell" else None)

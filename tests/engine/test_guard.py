@@ -646,8 +646,14 @@ class Shell(GuardCase):
                  "gh api -X PATCH repos/o/r --input notes/a.json", "echo '{}' | gh api -X PATCH /repos/o/r --input -",
                  "gh api -X PUT repos/o/r/collaborators/somebody", "gh api -X PUT repos/o/r/collaborators/somebody -f permission=pull",
                  "gh api --method PUT orgs/o/teams/all/repos/o/r", "gh api repos/o/r/keys -f title=x -f key=y", "gh api -X POST repos/o/r/pages",
-                 "gh api repos/o/r/transfer -f new_owner=somebody")
+                 "gh api repos/o/r/transfer -f new_owner=somebody", "gh api https://api.github.com/repos/o/r -X PATCH -f visibility=public",
+                 "gh api https://api.github.com/repos/o/r -X PATCH --input notes/a.json", "gh api -X PATCH repositories/123 --input -",
+                 "gh api https://api.github.com/repositories/123 -X PATCH --input=x.json", "gh repo edit list --visibility public",
+                 "gh repo list $(gh repo edit --visibility public)", "gh repo list \"$(gh repo edit --visibility public)\"",
+                 "gh repo list --visibility public && gh repo edit --visibility public")
         fine = ("gh repo edit --visibility private --accept-visibility-change-consequences", "gh repo edit o/r --visibility=private",
+                "gh repo list --visibility public", "gh repo list o --visibility=internal --json name | jq .",
+                "gh api https://api.github.com/repos/o/r/issues --input notes/a.json", "gh api repositories/123",
                 "gh repo edit --enable-wiki=false", "gh repo view --json visibility", "gh repo create o/new --private",
                 "gh api repos/o/r/collaborators", "gh api repos/o/r/collaborators --jq '.[].login'", "gh api -X DELETE repos/o/r/collaborators/somebody",
                 "gh api -X GET user/repos -f visibility=all", "gh api -X PATCH repos/o/r -F delete_branch_on_merge=true",
@@ -966,6 +972,23 @@ class Shell(GuardCase):
                 with self.subTest(cwd=folder, command=command):
                     self.assert_allowed("Bash", {"command": command}, cwd)
         self.assert_allowed("Bash", {"command": "echo x > a.md && rm a.md"}, self.root / "notes")
+
+    def test_a_folder_above_a_protected_one_reaches_it_by_a_short_name(self):
+        """Whether the session stands there, or the command goes there first."""
+        (self.root / "tools" / "demo").mkdir()
+        for folder, command in (("tools", "echo x > foundation/policy.py"), ("tools", "cp /tmp/x ./foundation/"), ("tools", "sed -i s/a/b/ 'foundation/owned.py'"),
+                                ("tools", "sh -c 'echo x >foundation/policy.py'"), ("tools/demo", "echo x > ../foundation/policy.py"),
+                                (".git", "echo x > hooks/pre-commit"), (".git", "echo x >> config")):
+            (self.root / folder).mkdir(exist_ok=True)
+            for text, cwd in ((command, folder), (f"cd {folder} && {command}", "."), (f"(cd ./{folder}/; {command})", ".")):
+                with self.subTest(command=text, cwd=cwd):
+                    self.assertIn("the engine under tools/foundation", self.why("Bash", {"command": text}, self.root / cwd) or "")
+        for command in ("echo x > demo/a.py", "cat foundation/policy.py > demo/a.py", "git log -- foundation", "cp foundation/policy.py /tmp/p.py",
+                        "git add demo && git commit -m 'foundation: x'"):
+            for text, cwd in ((command, "tools"), (f"cd tools && {command}", ".")):
+                with self.subTest(command=text, cwd=cwd):
+                    self.assert_allowed("Bash", {"command": text}, self.root / cwd)
+        self.assert_allowed("Bash", {"command": "echo x > foundation/a.md"}, self.root / "notes")
 
     def test_a_long_command_is_read_in_a_moment(self):
         for body in ("Run git status, then git push. make it so.\n" * 2500, "make a git w/ report age x " * 4000):
@@ -1340,7 +1363,9 @@ class CleanUps(unittest.TestCase):
         git = "From 1 Mon\nSubject: x\n\n---\n docs/a.md | 2 +-\n\ndiff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-x\n+policy.toml\n"
         self.addCleanup(lambda: (self.free / "x.patch").unlink())
         applies = ("git apply {}", "git am {}", "git am -3 < {}", "git am --signoff <{}", "git -C . apply --index {}", "git apply --3way ../free/*.patch",
-                   "cd docs && git apply ../{}", "patch -p1 < {}", "patch -p1 -i {}", "bash -c 'git am {}'", "git apply --check {} && git apply {}")
+                   "cd docs && git apply ../{}", "patch -d . -p1 < {}", "cd /tmp && patch -d ROOT -p1 < ROOT/{}", "patch -dROOT -p1 <{}",
+                   "cd docs && patch -p1 --directory .. -i {}", "patch -p1 --directory=ROOT -i ROOT/{}", "patch -p1 < {}", "patch -p1 -i {}", "bash -c 'git am {}'", "git apply --check {} && git apply {}")
+        applies = [command.replace("ROOT", str(self.root)) for command in applies]
         for command in applies:
             self.assertIsNone(self.why(command.replace("{}", patch(git))), command)
         for name in ("policy.toml", ".claude/settings.json", ".claude/a new.md", "tools/foundation/guard.py", "GNUmakefile", ".githooks/pre-push",
