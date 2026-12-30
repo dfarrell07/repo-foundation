@@ -483,7 +483,7 @@ class Render(unittest.TestCase):
         (engine / "scan").rmdir()
         text = page.read_text()
         page.write_text(f"{text}local edit\n")
-        self.assertIn("shared files differ", ran("check")[1])
+        self.assertRegex(ran("check")[1], r"shared files differ .*:\n  docs/guard\.md\n$")
         self.assertIn("copier task", ran("update")[1])
         self.assertEqual(manifest.read_text(), before)
         for args, operation in ((("update", "--force"), ""), (("update",), "update")):
