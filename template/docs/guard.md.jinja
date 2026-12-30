@@ -20,7 +20,7 @@ and `python3 -m tools.foundation`, in any spelling. These are for a person at a 
 | A command that deletes, moves, stashes or resets what no commit holds: such files{% if sealed %}, or a new or changed sealed file{% endif %} | Name only what is to go: `git clean -fdx -e private -e originals -e unlocked`{% if sealed %}. Commit the sealed file first{% endif %} |
 {% if sealed %}| Any write to `sealed/` | `make backup` copies it. Only a person's seal commands change it |
 | `age -d` | `make unlock` by a person |
-{% endif %}| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision | A pull request to repo-foundation for a shared file. In a restore, name the project's own files |
+{% endif %}| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision; `git apply`, `git am` or `patch` with a patch file that changes one of these files | A pull request to repo-foundation for a shared file. In a restore, name the project's own files |
 | A write to `policy.toml` | A person edits it: the guard takes the allowed hosts and the words from it |
 | `python3 -c`, `awk` or `node` beside one of these names, also only to read | `cat`, `sed -n` or the Read tool |
 | `ruff check --fix tools` | `ruff check --fix tools/<package>` |
@@ -57,7 +57,8 @@ such a command a worktree under `.claude/worktrees/` is an ordinary folder too, 
 - Other tools, MCP included: every field that is named like a path (`path`, `file`, `source`, `destination`, `uri`, `target`) or holds a `file:`
   address. A tool counts as writing unless its name starts with a reading word (`read`, `get`, `list`).
 - Commands: the text, also of what `sh -c` and `eval` are given. For one that deletes, moves, stashes, resets or copies, the disk as well: it follows
-  `cd`, `git -C`, globs, `{a,b}` and variables set in the same command. Only file names are read, never contents.
+  `cd`, `git -C`, globs, `{a,b}` and variables set in the same command. Of files only the names are read, and of a patch which files
+  it changes.
 - Git: when it is missing or slow, what depends on its answer is refused, and the refusal says so.
 - Python: with a `python3` older than 3.11, as Apple's, it goes on with a newer one from PATH or Homebrew, never with the one in `.venv`,
   where any installed package can write.
@@ -67,6 +68,7 @@ such a command a worktree under `.claude/worktrees/` is an ordinary folder too, 
 Bash is a soft boundary. The guard parses no shell: it stops the accident and the habit, not the intent. It does not stop:
 
 - a name that is built at run time or quoted apart (`pri"v"ate`), a glob or a variable that reads (`cat priv*/a`), a list from a pipe (`ls | xargs rm`);
+- a patch that comes from a pipe or from a program in the same command;
 - a script, an interpreter, a make recipe, or any file of the project that a hook, a make target or CI runs later;
 - a write by a program that it does not know, or by an archive that is unpacked over a file;
 - a tool field that does not look like a path, and a path that changes between the check and the use;

@@ -1297,6 +1297,36 @@ class CleanUps(unittest.TestCase):
         "git worktree add ../new", "git clone . /tmp/x", "git archive -o /tmp/x.tar HEAD", "echo 'cp -r . /tmp/x'",
     )
 
+    def test_a_patch_file_does_not_change_what_only_a_person_changes(self):
+        def patch(text):
+            (self.free / "x.patch").write_text(text)
+            return "../free/x.patch"
+        git = "From 1 Mon\nSubject: x\n\n---\n docs/a.md | 2 +-\n\ndiff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-x\n+policy.toml\n"
+        self.addCleanup(lambda: (self.free / "x.patch").unlink())
+        applies = ("git apply {}", "git am {}", "git am -3 < {}", "git am --signoff <{}", "git -C . apply --index {}", "git apply --3way ../free/*.patch",
+                   "cd docs && git apply ../{}", "patch -p1 < {}", "patch -p1 -i {}", "bash -c 'git am {}'", "git apply --check {} && git apply {}")
+        for command in applies:
+            self.assertIsNone(self.why(command.replace("{}", patch(git))), command)
+        for name in ("policy.toml", ".claude/settings.json", ".claude/a new.md", "tools/foundation/guard.py", "GNUmakefile", ".githooks/pre-push",
+                     "houses/h/sealed/human.age", "private/a.md"):
+            path = patch(git + f"diff --git a/{name} b/{name}\nold mode 100644\nnew mode 100755\n")
+            for command in applies:
+                with self.subTest(command=command, name=name):
+                    self.assertIn("the patch changes", self.why(command.replace("{}", path)) or "")
+            self.assertIsNone(self.why(f"git apply --stat {path}"))
+        for text, command in (("--- policy.toml\n+++ policy.toml\n", "git apply {}"), ("--- a/b/policy.toml\n+++ a/b/policy.toml\n", "git apply -p2 {}"),
+                              ("--- a/x\n+++ b/sealed/x.age\n", "git apply --directory=houses {}"), ("--- /dev/null\n+++ b/.venv/x.pth\n", "git am {}"),
+                              ("similarity index 100%\nrename from docs/a.md\nrename to foundation.mk\n", "git apply {}"),
+                              ('diff --git "a/.claude/\\303\\251" "b/.claude/\\303\\251"\n', "git apply {}")):
+            self.assertIn("the patch changes", self.why(command.replace("{}", patch(text))) or "", text)
+        self.assertIsNone(self.why(f"git apply {patch('rename from docs/a.md' + chr(10) + 'rename to docs/policy.toml' + chr(10))}"))
+        self.assertIsNone(self.why("git apply ../free/none.patch"))  # the command itself may make it first: docs/guard.md, Limits
+        self.assertIsNone(self.why("git am --abort"))
+        text = "<<'E'\n--- a/{}\n+++ b/{}\n@@ -1 +1 @@\n-x\n+y\nE\n"
+        for command in (f"git apply {text}", f"patch -p1 {text}", f"cat > /tmp/new.patch {text}git am /tmp/new.patch"):
+            self.assertIn("the patch changes policy.toml", self.why(command.replace("{}", "policy.toml")) or "", command)
+            self.assertIsNone(self.why(command.replace("{}", "docs/a.md")), command)
+
     def test_a_copy_of_a_folder_does_not_take_such_data_along(self):
         for command in self.TAKES_ALONG:
             with self.subTest(command=command):

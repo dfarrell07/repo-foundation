@@ -113,6 +113,7 @@ Newly refused by the guard:
   with a pattern that can match a protected file (`'**'`, `'p*'`), and a `file:` address of a protected file in any field.
 - `sed -i 's|a|b|' policy.toml`: a `;`, `|` or `&` in a quoted word no longer hides the rest. So is reading such a file with `python3 -c`
   or `awk -F';'`: use `cat` or the Read tool. After a refused heredoc, write the file in a call of its own with the Write tool.
+- `git apply`, `git am` and `patch` with a patch file that changes `policy.toml`, the agent settings, a shared or a sealed file.
 - What `sh -c '...'`, `bash -lc '...'` and `eval '...'` run is checked as a command of its own.
 - A write to sealed files by a pattern (`git rm '*.age'`), and to `.git/config`, `.git/hooks/` and `.git/info/scan-words`.
 - Only while there is something to lose: a command that deletes, moves or resets files (`rm -rf units/a`, `git clean -fdx`,

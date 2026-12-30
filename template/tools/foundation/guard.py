@@ -761,11 +761,12 @@ def check_text(text):
 # `rm -rf units/a`, `git clean -fdx` or `git worktree remove` does not name what it destroys. So for a command that deletes, moves or resets
 # files the disk is asked, not the text: is there something in the way that no commit holds, or that only a person changes?
 REMOVES = r"(?:\S*/)?(?:rm|mv|shred|unlink|trash)"
-CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp|scp|ditto|tar|zip)")
+CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp|scp|ditto|tar|zip|patch)")
 COPIES_FOLDERS = {  # the options with which it does
     "cp": r"-\w*[rRa]\w*|--recursive|--archive", "scp": r"-\w*r\w*", "rsync": r"-\w*[ra]\w*|--recursive|--archive", "ditto": r".*",
     "tar": r"-?\w*[cru]\w*|--(?:create|append|update)", "zip": r"-\w*r\w*|--recurse-paths"}
-COPIED = {"copied"}  # in place of the states of files
+COPIED, PATCHED = {"copied"}, {"patched"}  # in place of the states of files
+PATCH_HEADER = re.compile(rb"^(diff --git|---|\+\+\+|rename to|copy to) (.+)", re.M)
 RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
 SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
 FIND_REMOVES = re.compile(rf"(?:.* )?(?:-delete |-(?:exec|ok)\S* (?:{REMOVES}|\S*sh -c .*\brm) )", re.S)
@@ -815,7 +816,23 @@ def operands(args, *valued):
     return [word for before, word in zip(["", *args], args, strict=False) if not word.startswith("-") and before not in valued]
 
 
-def git_clears(args, here, known):
+def patched(args, here, top, command):
+    """The paths below `top` that the patch files in `args` change, or a patch in the command itself. One from a pipe is not read."""
+    line = " ".join(args)
+    if re.search(r"(?<!\S)--(?:check|stat|numstat|summary|dry-run)(?!\S)", line) and "--apply" not in args:
+        return
+    strip = re.search(r"(?<!\S)(?:-p ?|--strip[= ])(\d)", line)
+    below = re.search(r"(?<!\S)--directory[= ](\S+)", line)
+    files = filter(os.path.isfile, named_paths([re.sub(r"^(?:<|-i|--input=)", "", word) for word in args], here))
+    for patch in itertools.chain([command.encode(errors="replace")], (Path(file).read_bytes() for file in files)):
+        for kind, names in set(PATCH_HEADER.findall(patch)):
+            cut = max(int(strip[1]) if strip else 1, 1) - (b" to" in kind)  # the names of a rename have no `a/` in front
+            for name in os.fsdecode(names).replace('"', "").split():
+                for n in {0, cut}:  # git also takes a patch without `a/`
+                    yield os.path.normpath(os.path.join(top, below[1] if below else "", *name.split("/")[n:]))
+
+
+def git_clears(args, here, known, whole):
     """(states, paths, kept) of a git command that deletes, moves or resets files: it takes what is in such a state (see `only_here`) in
     this checkout, or for None whatever is there, as `rm` does, but for the folders named `kept`."""
     if args[:1] == ["-C"]:
@@ -828,6 +845,8 @@ def git_clears(args, here, known):
         return None, [*named_paths(paths[1:], here), *(folder for folder in known for path in paths[1:] if folder.endswith("/" + path))], ()
     if command == "mv":
         return None, named_paths(paths[:-1], here), ()
+    if command in ("apply", "am"):
+        return PATCHED, patched(rest, here, top[0], whole), ()
     if command == "clean" and "n" not in letters and "--dry-run" not in flags:
         kept = {given.rstrip("/") for option, given in itertools.pairwise(rest) if option in ("-e", "--exclude")}
         if "X" in letters or not all(re.fullmatch(r"[\w.-]+", name) for name in kept):  # with -X these go, and `!x` takes one back
@@ -847,7 +866,7 @@ def git_clears(args, here, known):
 def clears(command, cwd, known):
     """(states, paths, kept, names) for each part of a command that deletes, moves or resets files. Of what is below the paths, only what
     one of the `names` matches goes (a `find`), without names all of it, but for the folders in `kept`. `cd` is followed."""
-    here, closed, command = cwd, False, HEREDOC_BODY.sub(r"\3", command)
+    here, closed, whole, command = cwd, False, command, HEREDOC_BODY.sub(r"\3", command)
     for name, each, one in [found.groups() for found in itertools.islice(VARIABLE.finditer(command), 20)]:
         value = f"{{{','.join(each.split() * 2)}}}" if each else one.strip("'\"")  # that of a `for` stands for all its words
         command = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _, value=value: value, command)
@@ -871,7 +890,9 @@ def clears(command, cwd, known):
             back = name == "popd" or args[:1] == ["-"]
             here = cwd if back else next(named_paths(operands(args) or ["~"], here), here)
         elif name == "git":
-            yield *git_clears(args, here, known), ()
+            yield *git_clears(args, here, known, whole), ()
+        elif name == "patch":
+            yield PATCHED, patched(args, here, here, whole), (), ()
         elif name == "find":
             if "-empty" not in args and (piped or FIND_REMOVES.match(" ".join(args) + " ")):
                 args = [word for word in args if word not in ("-H", "-L", "-P")]
@@ -898,7 +919,7 @@ def check_clears(command, cwd, root):
     """Refusal text for a command that deletes, moves or resets what no commit holds, or what only a person changes, or that copies a folder
     with such data in it, or None."""
     if not re.search(r"\b(?:rm|mv|shred|unlink|trash|find|rsync|sed|clean|worktree|stash|reset|checkout|switch|restore"
-                     r"|cp|scp|ditto|tar|zip)\b", command):
+                     r"|cp|scp|ditto|tar|zip|apply|am|patch)\b", command):
         return None  # most commands: the disk is not asked
     known = {os.path.realpath(path) for path in checkouts(root)}
     protected, held, lost = roots_of(root) | {fold(path) for path in known}, {}, set()
@@ -909,7 +930,11 @@ def check_clears(command, cwd, root):
         return contains(target, path) and (not names or any(fnmatch.fnmatchcase(step, name) for step in steps for name in names))
 
     for states, paths, kept, names in clears(command, os.path.realpath(cwd), known):
-        for target in filter(os.path.lexists, paths):
+        for target in paths:
+            if states == PATCHED and (why := refusal(fold(target), protected, True)):
+                return f"the patch changes {os.path.relpath(target, root)}: {why}. Take that file out of the patch"
+            if states == PATCHED or not os.path.lexists(target):
+                continue
             inside, whole = checkout_of(target, known), states in (None, COPIED)
             for store in filter(os.path.isdir, config_dirs()) if whole else ():
                 if any(reached(target, path, names) for path in (store, *glob.glob(f"{glob.escape(store)}/*"))):
