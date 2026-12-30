@@ -12,7 +12,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import policy, scan
+from . import policy, scan, seal
 
 ZERO = re.compile(r"0+")
 
@@ -81,19 +81,22 @@ def tags_of(root, rev):
 
 def lost_bundles(root, main, head, bases, retired=()):
     """Problems for the ciphertexts and lists of keys that `main` has and the branch `head`, which left it at `bases`, has deleted or moved
-    away: the data opens from the history only for who knows that it was there. A unit goes when an owner has named it in policy.toml,
-    a file that no agent writes."""
+    away: the data opens from the history only for who knows that it was there. A bundle goes when an owner has named it or its unit in
+    policy.toml, a file that no agent writes."""
     def bundles(rev):
         return {name for name in git(root, "ls-tree", "-r", "-z", "--name-only", rev).split("\0")
-                if re.fullmatch(r"[^/]+/[^/]+/sealed/[^/]+\.(?:age|recipients)", name)}
+                if seal.BUNDLE_FILE.fullmatch(name) and not name.endswith(".sealed-to")}
 
     if not bases:  # a first push: there is nothing to compare with
         return []
-    lost = bundles(main) & set().union(*map(bundles, bases)) - bundles(head)
-    return [f"{name}: deleted, and main still has it: bring it back, or an owner who retires the unit adds \"{unit}\" to [keys] retired "
-            "in policy.toml in the same pull request"
-            for name in sorted(lost) for _, unit, _, file in [name.split("/")]
-            if not {unit, f"{unit}/{file.rpartition('.')[0]}"} & set(retired)]
+    here, out = bundles(head), []
+    for name in sorted(bundles(main) & set().union(*map(bundles, bases)) - here):
+        unit, bundle = name.split("/")[1], f"{name.split('/')[1]}/{Path(name).stem}"
+        if not {unit, bundle} & set(retired):
+            goes = bundle if any(other.split("/")[1] == unit for other in here) else unit
+            out.append(f"{name}: deleted, and main still has it: bring it back, or an owner who retires it adds \"{goes}\" to [keys] "
+                       "retired in policy.toml in the same pull request")
+    return out
 
 
 def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=None):

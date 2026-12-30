@@ -315,14 +315,15 @@ class PrePush(HookCase):
         late.write("README.md", "an edit\n")
         late.ok("commit", "-q", "--no-verify", "-am", "edit")
         gone = (f"{SEALED}/human.age: deleted, and main still has it", f"{SEALED}/human.recipients: deleted")
-        for remove in (("rm", "-q", "-r", str(Path(SEALED).parent)), ("mv", f"{SEALED}/human.age", f"{SEALED}/old.age"),
-                       ("mv", str(Path(SEALED).parent), f"{Path(SEALED).parent}2")):
+        for names, remove in ((UNIT, ("rm", "-q", "-r", str(Path(SEALED).parent))), (f"{UNIT}/human", ("mv", f"{SEALED}/human.age", f"{SEALED}/old.age")),
+                              (UNIT, ("mv", str(Path(SEALED).parent), f"{Path(SEALED).parent}2"))):
             self.a.ok("checkout", "-q", "-B", "topic", main)
             self.a.ok(*remove)
             self.assertEqual(self.a.commit("Docs: tidy", "--no-verify").returncode, 0)
             done = self.scan(self.a, main)
             self.assertNotEqual(done.returncode, 0, remove)
             self.assertIn(gone[0], done.stderr)
+            self.assertIn(f'adds "{names}" to [keys] retired', done.stderr)
             self.assertEqual(gone[1] in done.stderr, "old.age" not in remove[-1])
         self.assertIn(gone[0], self.push(self.a).stderr)
         policy = self.a.path / "policy.toml"
@@ -340,6 +341,18 @@ class PrePush(HookCase):
             if merge:
                 late.ok("merge", "-q", "--no-edit", "origin/main")
             self.assertEqual(self.scan(late, "origin/main").stderr, "")
+
+    def test_a_file_that_is_no_bundle_goes_without_an_owner(self):
+        """`agent` is a bundle of older releases, which `make check` asks to delete."""
+        self.bundle(self.a, "old keys\n", "text")
+        for name in ("agent.age", "agent.recipients", "stray.age"):
+            self.a.write(f"{SEALED}/{name}", "x\n")
+        self.a.ok("add", "-f", SEALED)
+        self.a.ok("commit", "-q", "--amend", "--no-edit", "--no-verify")
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
+        self.a.ok("rm", "-q", *(f"{SEALED}/{name}" for name in ("agent.age", "agent.recipients", "stray.age")))
+        self.a.ok("commit", "-q", "--no-verify", "-m", "tidy")
+        self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
 
     def test_a_branch_that_lacks_a_new_bundle_of_main_has_deleted_nothing(self):
         self.a.write("README.md", "an edit\n")
