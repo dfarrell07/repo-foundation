@@ -1280,7 +1280,7 @@ class HouseScanCompat(unittest.TestCase):
         workflow = (ROOT / "template" / ".github" / "workflows" / "ci.yml").read_text()
         script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.DOTALL).group(1)
         script = "\n".join(line[10:] for line in script.splitlines())
-        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):
+        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 1)):  # no result at all: nothing was checked
             done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True, check=False)
             self.assertEqual(done.returncode, code, results)
 
