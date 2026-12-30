@@ -9,23 +9,24 @@ calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does
 
 ## What is refused, and what to do instead
 
-The guard refuses `make seal|reseal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|add-keys|recovery-key|remove-key|remove-owner|foundation-update`
+The guard refuses `make {% if sealed %}seal|reseal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|add-keys|recovery-key|remove-key|remove-owner|{% endif %}foundation-update`
 and `python3 -m tools.foundation`, in any spelling. These are for a person at a terminal{% if sealed %} (`docs/keys-runbook.md`){% endif %}. The rest:
 
 | Refused | Instead |
 | --- | --- |
-| `{{ units_dir }}/*/unlocked/**`, and any path with a folder `unlocked`, `private` or `originals`, here, in another worktree, in a copy or behind a link; a file named `identity*`, `*.key` or `*.pem`; `~/.config/{{ project_name }}`, `~/.config/foundation` | Nothing: they are for a person. `{{ units_dir }}/*/sealed/*.age` may be read, it is ciphertext |
+| {% if sealed %}`{{ units_dir }}/*/unlocked/**`, and any{% else %}Any{% endif %} path with a folder `unlocked`, `private` or `originals`, here, in another worktree, in a copy or behind a link; a file named `identity*`, `*.key` or `*.pem`; `~/.config/{{ project_name }}`, `~/.config/foundation` | Nothing: they are for a person.{% if sealed %} `{{ units_dir }}/*/sealed/*.age` may be read, it is ciphertext{% endif %} |
 | A search that starts in or above another checkout with such a folder | Search in this project, or in one folder of the other checkout |
 | `cp -r .`, `rsync -a`, `tar c`, `zip -r` of a folder that holds such files, or of one above `~/.config/{{ project_name }}` | `git worktree add` or `git clone`; or name folders without them |
-| A command that deletes, moves, stashes or resets what no commit holds: such files, or a new or changed sealed file | Name only what is to go: `git clean -fdx -e private -e originals -e unlocked`. Commit the sealed file first |
-| Any write to `sealed/` | `make backup` copies it. Only a person's seal commands change it |
-| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision | A pull request to repo-foundation for a shared file. In a restore, name the project's own files |
+| A command that deletes, moves, stashes or resets what no commit holds: such files{% if sealed %}, or a new or changed sealed file{% endif %} | Name only what is to go: `git clean -fdx -e private -e originals -e unlocked`{% if sealed %}. Commit the sealed file first{% endif %} |
+{% if sealed %}| Any write to `sealed/` | `make backup` copies it. Only a person's seal commands change it |
+| `age -d` | `make unlock` by a person |
+{% endif %}| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision | A pull request to repo-foundation for a shared file. In a restore, name the project's own files |
 | A write to `policy.toml` | A person edits it: the guard takes the allowed hosts and the words from it |
 | `python3 -c`, `awk` or `node` beside one of these names, also only to read | `cat`, `sed -n` or the Read tool |
 | `ruff check --fix tools` | `ruff check --fix tools/<package>` |
 | A write to `.venv` | `make install`, or `python3 -m venv --clear .venv` |
 | `--no-verify` (and `--no-v...`), `git commit -n`, a git alias, a change of `core.hooksPath` | Correct what the hook reports. `make install-git` sets the hooks, `git config --get core.hooksPath` shows them |
-| `age -d`; `copier update`, `copy` and `recopy` | `make unlock` by a person; the pull request that repo-foundation opens for a release |
+| `copier update`, `copy` and `recopy` | The pull request that repo-foundation opens for a release |
 | `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits only for the required check) | `gh pr checks --watch`, then `gh pr merge` |
 {% if private_files %}| `gh repo edit --visibility public`, `gh repo create --public`, and a `gh api` call that does this or adds a reader (a collaborator, team, key or page) | A person does it. `--visibility private` may stay |
 {% endif %}| WebFetch, `curl` or `wget` to a host that `[net] allow` in `policy.toml` lacks, or with a flag that the guard does not list (a proxy, `-K`, `-d`); WebSearch without `"websearch"` there; `gh gist` | A person adds the host |
@@ -73,8 +74,8 @@ Bash is a soft boundary. The guard parses no shell: it stops the accident and th
 
 Grep and Glob from the top of the project are not refused: whether they skip git-ignored folders is not verified.
 
-The hard limits are elsewhere: owner-only file permissions, the OS account, and unlock and key commands that refuse without a person at a terminal or
-while an agent program runs. Behind the hooks stands CI, which scans every pushed commit (`make scan-range`), and the review (`docs/security.md`, Limits).
+The hard limits are elsewhere: {% if sealed %}owner-only file permissions, the OS account, and unlock and key commands that refuse without a person at a terminal or
+while an agent program runs{% else %}file permissions and the OS account{% endif %}. Behind the hooks stands CI, which scans every pushed commit (`make scan-range`), and the review (`docs/security.md`, Limits).
 
 ## Changing it
 

@@ -126,7 +126,9 @@ def violations(paths, files_policy, root=None):
         elif any(_match(d, low) for d in deny):
             out.append(f"{p}: denied by policy")
         elif not any(_match(a, low) for a in allow):
-            out.append(f"{p}: not allowed by policy.toml [files] allow")
+            kind = "*" + Path(p).suffix if Path(p).suffix else p
+            out.append(f"{p}: not allowed by policy.toml: if files like it belong here, "
+                       f"a person adds \"{kind}\" to allow under [files] in policy.toml")
         elif root is not None and _size(Path(root) / p) > cap:
             out.append(f"{p}: larger than {files_policy['max_mib']} MiB")
     return out

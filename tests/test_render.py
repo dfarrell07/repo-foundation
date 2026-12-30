@@ -281,18 +281,17 @@ class Render(unittest.TestCase):
     def test_the_docs_name_only_make_targets_and_files_that_exist(self):
         dest = self.copy("demo", project_name="demo", units_dir="plots", unit_word="plot")
         private = self.copy("private", project_name="private", private_files="true")
-        sealing = set(re.findall(r"^([a-z][a-z-]*):", (dest / "foundation.mk").read_text(), re.MULTILINE))
         for project in (dest, private, *(self.copy(f"open-{answer}", project_name="open", sealed="false", private_files=answer)
                                          for answer in ("true", "false"))):
             rules = "".join(p.read_text() for p in (project / "Makefile", project / "foundation.mk") if p.exists())
             targets = set(re.findall(r"^([a-z][a-z-]*):", rules, re.MULTILINE)) | {"approve-trust"}  # a project's own; the guard knows it
             for doc in (*(project / "docs").glob("*.md"), *project.glob("*.md")):
                 text = " ".join(doc.read_text().split())
-                known = targets | sealing if doc.name == "guard.md" else targets  # the guard is the same in every project
                 for names in re.findall(r"`make ([a-z][a-z|-]*)", text):
-                    self.assertLessEqual(set(names.split("|")), known, f"{doc}: make {names}")
+                    self.assertLessEqual(set(names.split("|")), targets, f"{doc}: make {names}")
                 for path in re.findall(r"\b((?:docs|tools/foundation|tests|\.githooks|\.github)/[\w./-]+\w)", text):
                     self.assertTrue((project / path).exists(), f"{doc}: {path}")
+            self.assertEqual("sealed" in (project / "docs" / "guard.md").read_text(), project in (dest, private), project)
         runbook = (dest / "docs" / "keys-runbook.md").read_text()
         self.assertIn("PLOT=<unit id>", runbook)
         # add-yubikey refuses a unit without a folder

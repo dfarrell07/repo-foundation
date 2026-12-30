@@ -147,7 +147,8 @@ class CommitHook(HookCase):
     def test_a_path_not_on_the_allow_list_is_refused(self):
         self.a.write("data/readings.dat", "a,b\n")
         self.a.ok("add", "-f", "data/readings.dat")
-        self.refused(self.a, "data/readings.dat: not allowed")
+        self.refused(self.a, "data/readings.dat: not allowed", 'a person adds "*.dat" to allow under [files] in policy.toml')
+        self.assertIn('adds "Notes.d/LICENSE" to', policy.violations(["Notes.d/LICENSE"], POLICY["files"])[0])  # a name without an ending
 
     def test_a_worktree_with_its_own_venv_is_checked_by_that_one_and_else_by_that_of_the_main_checkout(self):
         self.a.ok("worktree", "add", "-q", "-b", "side", str(self.tmp / "side"))
