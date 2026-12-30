@@ -808,6 +808,7 @@ class Shell(GuardCase):
         "cat private/a.pdf", "ls houses/h/unlocked", "cat ./houses/h/unlocked/human/a.txt", "cat ../private/a.pdf",
         "cd private && cat a.pdf", "cd 'originals'", "grep -r x originals/", "cp notes/a.md private/a.md",
         "cat ~/.config/house/approved.json", "cat $HOME/.config/house/approved.json", "ls ~/.config/house",
+        "python3 -c \"print(open('private/a').read())\"", "node -e 'fs.readFileSync(\"houses/h/unlocked/a\")'",
         "HOUSE_CONFIG=/x make check", "cat notes/server.key", "cat identity-human.txt", "cat ~/.config/house/identity-agent.txt",
         "cat Private/A.pdf", "tar c houses/h/unlocked | wc -c",
         "make seal HOUSE=h B=human", "make unlock HOUSE=h B=human", "make remove-key HOUSE=h", "make -s lock HOUSE=h B=human",

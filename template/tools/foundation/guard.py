@@ -364,7 +364,7 @@ def names_denied_folder(text):
             # one with a glob or a variable, or behind `-d` or `TMPDIR=`
             word = MACOS_PRIVATE.sub("/", re.sub(r"^(?:-\w|--[\w-]+=|[A-Za-z_]\w*=)(?=/)", "", word))
         word = re.sub(r"^-[Cdt](?=\w)", "", word)  # `tar -Cprivate`, `patch -dprivate`
-        if DENIED_DIRS & {part.casefold() for part in re.split(r"[/\\=,:{}\s()$`]", word)}:
+        if DENIED_DIRS & {part.casefold() for part in re.split(r"""[/\\=,:{}\s()$`'"]""", word)}:
             return True
     return False
 
