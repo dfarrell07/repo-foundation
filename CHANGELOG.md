@@ -5,8 +5,9 @@ What a project adopting a release has to look at; newest first. A release that c
 ## Next release
 
 Releases now arrive as pull requests that `make update-projects` in repo-foundation opens: first in the projects with the GitHub topic
-`foundation-first`, in the others once those have merged it, and at most one a week unless it closes a hole. They need no edit by hand. Take this one that way too, not with
-`make foundation-update`: only the script can split the files that a project owned whole. The pull request lists what to look over.
+`foundation-first`, in the others once those have merged it, and at most one a week unless it closes a hole. They need no edit by hand.
+Take this one that way too, not with `make foundation-update`: only the script can split the files that a project owned whole. The pull
+request lists what to look over.
 
 To do, only where it applies:
 - Before the update: remove a line of `.foundation-paths` that moves a workflow or the engine's `__init__.py`.
@@ -25,8 +26,8 @@ To do, only where it applies:
 - `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
-An update puts back a shared file that a project edited and says "the project's edit of X was dropped"; it used to ask for a repair that the
-guard refuses to agents. At the pinned release, `make foundation-update V=<that release>` does only this.
+An update puts back a shared file that a project edited and says "the project's edit of X was dropped". `make foundation-update V=<the
+release that the project has>` does only this.
 
 On each computer `make check` warns while the git hooks are not installed, or while `.git/info/scan-words` is missing in a project with sealed
 data. `make update-projects` compares the shared files on each project's `main` with their release every time it runs, and opens a pull
