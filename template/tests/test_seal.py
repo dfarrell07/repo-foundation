@@ -1274,22 +1274,21 @@ class Bundles(unittest.TestCase):
         seal.lock(self.house, "human")
         self.policy_with_owners()
         git = self.git_checkout()
-        git("add", "-A")
+        git("add", "policy.toml", UNITS)
         git("commit", "-q", "-m", "sealed")
         git("push", "-q", "origin", "main")
         git("checkout", "-q", "-b", "leave")
         seal.remove_owner(self.tmp, "beta")
-        git("add", "-A")
+        git("add", "policy.toml", UNITS)
         git("commit", "-q", "-m", "beta leaves")
 
-        def gate(owners):
+        def gate():  # the whole gate: its owners are read from policy.toml, and every problem it finds counts
             shown = io.StringIO()
-            with contextlib.redirect_stderr(shown), mock.patch.object(cli, "ROOT", self.tmp), \
-                    mock.patch.object(cli, "owners", return_value=owners):
-                return [p for p in cli.check_all(self.tmp) if "x/human" in p], shown.getvalue()
+            with contextlib.redirect_stderr(shown), mock.patch.object(cli, "ROOT", self.tmp):
+                return cli.check_all(self.tmp), shown.getvalue()
 
         git("fetch", "-q", "origin")
-        problems, shown = gate(["alpha"])
+        problems, shown = gate()
         self.assertEqual(problems, [])
         self.assertIn("still sealed to the old keys", shown)
         seal.approve(self.house, "human", ["alpha"])
@@ -1300,16 +1299,16 @@ class Bundles(unittest.TestCase):
         git("merge", "-q", "--ff-only", "leave")
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
-        self.assertEqual(gate(["alpha"])[0], [])
+        self.assertEqual(gate()[0], [])
         seal.approve(self.house, "human", ["alpha"])
         seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
         self.assertTrue(seal.seal(self.house, "human", ["alpha"]))
         seal.lock(self.house, "human")
-        git("add", "-A")
+        git("add", "policy.toml", UNITS)
         git("commit", "-q", "-m", "resealed")
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
-        problems, shown = gate(["alpha"])
+        problems, shown = gate()
         self.assertEqual(problems, [])
         self.assertNotIn("still sealed to the old keys", shown)
         with self.assertRaises(seal.SealError):
