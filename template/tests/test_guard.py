@@ -62,6 +62,43 @@ class GuardCase(unittest.TestCase):
         self.assertIsNone(self.why(tool, tool_input, cwd), (tool, tool_input))
 
 
+class Spellings(GuardCase):
+    """A writing command is judged by the files its words name, not only by how they are spelled."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("policy.toml", "foundation.mk", "tools/foundation/guard.py", "tools/other/a.py", ".claude/settings.json",
+                     ".githooks/pre-commit", "private/scan.pdf"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("x")
+
+    def test_globs_quotes_and_braces_name_what_the_shell_would(self):
+        for command in (
+            "rm -f p[o]licy.toml", "rm -f [^z]olicy.toml", "rm -f polic?.toml", "rm -f *.toml", "rm -rf .c*", "rm -rf .??*",
+            "rm -rf .[c]laude", "rm -rf priv*", "rm -rf tool?", "rm -f t*/f*/g*.py", "rm -f houses/h/s[e]aled/*.age",
+            "rm -f pol''icy.toml", 'rm -rf .cl"a"ude', "rm -rf pri\\vate", "rm -f polic{y,y}.toml", "rm -rf .{claude,githooks}",
+            "perl -pi -e s/a/b/ p[o]licy.toml", "true && mv pol?cy.toml /tmp/x",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_find_that_deletes_protected_files(self):
+        for command in (
+            "find . -name guard.py -delete", "find . -name 'policy.*' -delete", "find . -type f -name '*.age' -delete",
+            "find . -type f -delete", "find houses -delete", "find tools -name '*.py' -exec rm {} +",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_ordinary_cleanups_stay_allowed(self):
+        for command in (
+            "rm -f notes/*.md", "rm -f notes/a.{md,txt}", "rm -rf tools/oth?r", "find notes -name '*.md' -delete",
+            "find . -name '*.pyc' -delete", "find . -name '*.py'", "rm -f nothing*here",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
+
 class Files(GuardCase):
     def test_denied_places_for_every_file_tool(self):
         for tool in ("Read", "Write", "Edit", "NotebookEdit"):
