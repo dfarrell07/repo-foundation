@@ -541,6 +541,8 @@ class Shell(GuardCase):
         self.write_policy('[net]\nallow = ["github.com"]\n[scan]\nwords = ["codename-y"]\n')
         self.assert_allowed("WebFetch", {"url": "https://github.com/a/b", "prompt": "x"})
         self.assert_blocked("WebFetch", {"url": "https://github.com/a/codename-y", "prompt": "x"})
+        for query in ("codename+y", "codename%20y", "codename,y"):
+            self.assert_blocked("WebFetch", {"url": f"https://github.com/search?q={query}", "prompt": "x"})
         self.assert_blocked("WebFetch", {"url": "https://github.com/a/b", "prompt": "about Codename Y"})
 
     def test_a_url_is_read_the_way_curl_reads_it(self):

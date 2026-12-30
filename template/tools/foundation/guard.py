@@ -965,9 +965,12 @@ WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or 
 WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a plural s allowed), or a camelCase step
 
 
+BETWEEN = r"(?:[-_.,/+\s]|%20)+"  # the words of a phrase, as an address (`Elm Street, Springfield`) or a link (`elm+street`) has them
+
+
 def word_pattern(word):
     """Regex for one protected word as a whole part (scan.py uses it too)."""
-    parts = r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", word.strip()))
+    parts = BETWEEN.join(re.escape(part) for part in re.split(BETWEEN, word.strip()))
     return WORD_LEFT + parts + WORD_RIGHT
 
 

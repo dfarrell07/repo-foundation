@@ -17,7 +17,7 @@ import unicodedata
 from pathlib import Path
 
 from .guard import (  # noqa: F401  (WORD_*: a project may use them)
-    DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_hit, word_pattern,
+    BETWEEN, DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_hit, word_pattern,
 )
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{8,}")  # an age secret key, classic or post-quantum, as age-keygen prints it
@@ -74,7 +74,7 @@ def secret_files(root):
 
 
 # Between the words of a phrase in a file: at most one line break, and the next line may go on as a comment or a quote, not as a list item
-GAP = r"(?:[-_.]|[^\S\n])*(?:\n(?:[#>]|[^\S\n])*)?"
+GAP = r"(?:[-_.,/+]|%20|[^\S\n])*(?:\n(?:[#>]|[^\S\n])*)?"
 
 
 def one_form(text):
@@ -86,7 +86,7 @@ def word_files(root, paths, words):
     """Problems for the repo-relative `paths`, read under `root`: a name or a text that holds one of the words, which is never repeated."""
     patterns = []
     for word in sorted(words, key=len, reverse=True):  # longest first, so that masking a name leaves no half of a phrase
-        if parts := [part for part in re.split(r"[-_\s.]+", one_form(word)) if part]:
+        if parts := [part for part in re.split(BETWEEN, one_form(word)) if part]:
             patterns.append(([part.casefold() for part in parts],
                              re.compile(WORD_LEFT + GAP.join(map(re.escape, parts)) + WORD_RIGHT, re.I)))
     out = []
