@@ -50,7 +50,8 @@ scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone o
 next run tries again. `DRY_RUN=1` opens nothing. It is not a workflow in each project: GitHub's token there may not change workflow files,
 and its pull requests start no CI.
 
-By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has.
+By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has. A project
+still at v0.5.8 or older takes the pull request instead: only the script knows how to split its files (`scripts/first_move.py`).
 [CHANGELOG.md](CHANGELOG.md) names, for each release, what a project notices. A project that does not use the engine takes the pull request
 too, or compares its files with the hash list of `make release-notes FROM=vA TO=vB HASHES=1` (to compare with
 `git show vB:template/<path>`).

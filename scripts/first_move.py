@@ -1,0 +1,92 @@
+"""The one update that takes the template's text out of files that a project owned whole: until v0.5.8 every such file was a copy that the
+project had to keep up by hand. Delete this file, and its use in update_projects.py, when no project pins v0.5.8 or older."""
+
+import difflib
+import json
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
+
+from foundation import drift, owned, policy  # noqa: E402
+
+FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^\[files\]\n(?:(?!\[).*\n)*", re.MULTILINE)
+RULE = re.compile(r"^([a-z][a-z-]*):(?!=).*\n((?:\t.*\n)+)", re.MULTILINE)
+
+
+def carry_over(root, old, new, notes):
+    """owned.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""
+    if owned.block(old / "AGENTS.md"):
+        return owned.carry_over(root, old, new)
+    changed = {rel for rel in (*owned.BLOCKS, "policy.toml", "Makefile")
+               if all((base / rel).is_file() for base in (root, old, new)) and not (root / rel).is_symlink()
+               and (root / rel).read_text() != (old / rel).read_text()}
+    for rel in sorted(set(drift.listed(new, ".foundation-managed")) - set(drift.listed(old, ".foundation-managed"))):
+        mine, text = root / rel, (new / rel).read_bytes()
+        if mine.is_symlink() or not mine.is_file() or mine.read_bytes() != text:
+            mine.unlink(missing_ok=True)
+            mine.write_bytes(text)
+            notes.append(f"{rel}: the shared text replaced the project's own")
+    for name in ("requirements-audit.in", "requirements-lint.in"):
+        if (root / name).is_file() and (root / name).read_bytes() == (old / name).read_bytes():
+            (root / name).unlink()
+    for rel in sorted(changed):
+        mine, was, now = (base / rel for base in (root, old, new))
+        own = {"AGENTS.md": own_rules, "policy.toml": own_lists, "Makefile": own_targets}.get(rel, own_lines)
+        text, before = own(*(path.read_text() for path in (mine, was, now)), notes)
+        mine.write_text(text)
+        was.write_text(before)
+    taken, kept = owned.carry_over(root, old, new)
+    return sorted({*taken, *changed} - set(kept)), kept
+
+
+def own_lines(mine, old, new, _notes):
+    """.gitignore, .gitattributes: what neither template has."""
+    shared = {*old.splitlines(), *new.splitlines()}
+    own = [line for line in mine.splitlines(keepends=True) if line.rstrip("\n") not in shared]
+    return ("".join(own), old) if own else (old, old)
+
+
+def own_rules(mine, old, _new, notes):
+    """AGENTS.md: what the project added; all of it but the title when it also changed the template's text."""
+    was, lines = old.splitlines(keepends=True), mine.splitlines(keepends=True)
+    steps = difflib.SequenceMatcher(None, was, lines, autojunk=False).get_opcodes()
+    if {step[0] for step in steps} <= {"equal", "insert"}:
+        return "".join(line for step, _, _, first, last in steps if step == "insert" for line in lines[first:last]).lstrip("\n"), old
+    notes.append("AGENTS.md: the project's own text is whole below the shared rules; cut what they already say")
+    return mine.removeprefix(was[0]).lstrip("\n"), old
+
+
+def own_lists(mine, old, new, notes):
+    """policy.toml: [files] keeps the patterns that the shared lists lack. A shared pattern that the project had taken out of `allow` goes
+    into its `deny`: an update allows nothing that the project refused."""
+    data, was = tomllib.loads(mine), tomllib.loads(old)["files"]
+    files = data["files"]
+    refused = [p for p in was["allow"] if p in policy.ALLOW and p not in files["allow"]]
+    lists = {"allow": [p for p in files["allow"] if p not in {*policy.ALLOW, *was["allow"]}],
+             "deny": [p for p in files.get("deny", []) if p not in {*policy.DENY, *was["deny"]}] + refused}
+    if files.get("max_mib", policy.MAX_MIB) != policy.MAX_MIB:
+        lists["max_mib"] = files["max_mib"]
+    empty = FILES.search(new)[0]
+    comment = "".join(line for line in empty.splitlines(keepends=True) if line.startswith(("[", "#")))
+    section = comment + "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in lists.items()) + "\n"
+    text = FILES.sub(lambda _: section, mine, count=1)
+    if tomllib.loads(text) != {**data, "files": lists}:
+        notes.append("policy.toml: [files] still repeats the shared lists of tools/foundation/policy.py; an owner may cut them")
+        return mine, old
+    return text, FILES.sub(lambda _: empty, old, count=1)
+
+
+def own_targets(mine, old, new, notes):
+    """Makefile: the project's variables and targets, without the recipes and lines of the old template."""
+    shared = {rule[1]: rule[2] for rule in RULE.finditer(old)}
+    lost = [rule[1] for rule in RULE.finditer(mine) if rule[1] in shared and rule[2] != shared[rule[1]]]
+    if lost:
+        notes.append(f"Makefile: the shared recipe replaced the project's own for {', '.join(lost)}")
+    lines = {line for line in old.splitlines(keepends=True) if line.strip() and not line.startswith("\t")}
+    rest = RULE.sub(lambda rule: "" if rule[1] in shared else rule[0], mine)
+    rest = "".join(line for line in rest.splitlines(keepends=True) if line not in lines)
+    rest = re.sub(r"\n{3,}", "\n\n", rest).strip("\n")
+    return new.replace("include foundation.mk\n", f"{rest}\n\ninclude foundation.mk\n"), new

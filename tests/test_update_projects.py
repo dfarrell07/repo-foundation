@@ -5,10 +5,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
-from tests.test_render import COPIER, git_init, sh, snapshot_template
+from tests.test_render import COPIER, ROOT, git_init, sh, snapshot_template
 
 GH = '''#!{python}
 import base64, json, subprocess, sys
@@ -224,6 +225,94 @@ class UpdateProjects(unittest.TestCase):
         (self.state / "pulls.json").write_text(json.dumps(pulls))
         self.assertEqual(self.run_script(), "")  # closed by an owner: not opened again
         self.assertEqual(len(self.pulls()), 3)
+
+    def test_a_project_of_an_old_release_moves_once_and_later_releases_need_no_hand(self):
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", "v0.5.8"], cwd=ROOT, capture_output=True, check=False).returncode:
+            self.skipTest("no release tags in this clone (git fetch --tags)")
+        sh(["git", "fetch", "-q", str(ROOT), "refs/tags/v0.5.*:refs/tags/v0.5.*"], self.tpl)
+        after = sh(["git", "commit-tree", "-p", "v0.5.8^{commit}", "-m", "after v0.5.8", "HEAD^{tree}"], self.tpl).stdout.strip()
+        sh(["git", "reset", "-q", "--hard", after], self.tpl)
+        self.release("v0.6.0", {})
+
+        def edit(work):
+            def change(name, *pairs):
+                text = (work / name).read_text()
+                for old, new in pairs:
+                    self.assertIn(old, text)
+                    text = text.replace(old, new, 1)
+                (work / name).write_text(text)
+            change("policy.toml", ('allow = ["*.md"', 'allow = ["trust/*", "*.md"'), ('"*.sh", ', ""), ("deny = [", 'deny = ["*.glb", '),
+                   ("allow = []", 'allow = ["example.org"]'), ("[scan]", '[spec]\nfields = ["street"]\n\n[scan]'))
+            change("Makefile", ("%-12s", "%-17s"), ("include", "serve: ## run it\n\techo run\n\ninclude"))
+            change(".claude/settings.json", ('"deny": [', '"allow": ["Bash(ls:*)"],\n    "deny": [\n      "Read(/mine/**)",'),
+                   ('      "Bash(make approve:*)",\n', ""))
+            change(".gitignore", ("__pycache__/", "/build/\n__pycache__/"))
+            change("SECURITY.md", ("may be", "is"))
+            (work / "AGENTS.md").write_text("# Guidance for automated contributors\n\n1. My rule.\n")
+        old = self.project("old", edit, "v0.5.0")
+        plain = self.project("plain", ref="v0.5.8")
+        self.run_script()
+        [moved, clean] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
+        looked = moved.split("Moved once")[1].split("\n\n")[0]
+        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile"])
+        self.assertIn("own for help", looked)
+        self.assertNotIn("Moved once", clean)
+        self.assertNotIn("stay as they are", clean)
+        for name in ("policy.toml", "Makefile", "AGENTS.md", ".gitignore", ".claude/settings.json"):
+            self.assertEqual(self.show(plain, "foundation-v0.6.0", name), self.fresh("plain", "v0.6.0", name), name)
+        self.assertNotIn("requirements-lint.in", sh(["git", "ls-tree", "--name-only", "foundation-v0.6.0"], old).stdout.split())
+        self.keeps_its_own(old, "foundation-v0.6.0")
+
+        for n in (1, 2):
+            for repo in (old, plain):
+                sh(["git", "update-ref", "refs/heads/main", f"foundation-v0.6.{n - 1}"], repo)
+            self.change_the_template(n)
+            self.release(f"v0.6.{n}", {})
+            self.run_script()
+            for repo, pull in zip((old, plain), self.pulls()[-2:], strict=True):
+                self.assertNotIn("To fix before merging", pull["body"])
+                for name in ("AGENTS.md", ".gitignore", ".claude/settings.json", "SECURITY.md", "requirements-lint.txt", "foundation.mk"):
+                    text = self.show(repo, f"foundation-v0.6.{n}", name)
+                    self.assertTrue(f"made-up {n}" in text and f"made-up {n - 1}" not in text, f"{name} {text}")
+            self.keeps_its_own(old, f"foundation-v0.6.{n}")
+        clone = self.tmp / "clone"
+        sh(["git", "clone", "-q", "-b", "foundation-v0.6.2", str(old), str(clone)], self.tmp)
+        done = subprocess.run(["make", "gate", "drift-rerender", f"PY={sys.executable}"], cwd=clone, env={**os.environ, **self.env},
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout[-1500:] + done.stderr[-1500:])
+
+    def fresh(self, name, ref, path):
+        """The file of a new project of this release."""
+        dest = self.tmp / f"fresh-{name}"
+        if not dest.exists():
+            answers = ["--vcs-ref", ref, "-d", f"project_name={name}"]
+            sh([*COPIER, "copy", "--trust", "--defaults", *answers, str(self.tpl), str(dest)], self.tmp)
+        return (dest / path).read_text()
+
+    def change_the_template(self, n):
+        """Each file that a project shares or owns says `made-up <n>`, and no longer what the last release said."""
+        end = "# foundation: end"
+        marks = {".gitignore": end, ".gitattributes": end, "AGENTS.md.jinja": "<!-- foundation: end", "Makefile.jinja": "include",
+                 "tools/foundation/settings.json.jinja": '"Bash(make seal:*)"', "policy.toml.jinja": "allow = []"}
+        whole = ("foundation.mk.jinja", "SECURITY.md.jinja", "requirements-lint.txt", "requirements-dev.txt", ".github/dependabot.yml")
+        for name in (*marks, *whole):
+            path, line = self.tpl / "template" / name, "# made-up {}\n" if "json" not in name else '"Bash(made-up {}:*)",\n'
+            text = path.read_text().replace(line.format(n - 1), "")
+            path.write_text(text.replace(marks.get(name, text), line.format(n) + marks.get(name, text), 1))
+
+    def keeps_its_own(self, repo, ref):
+        """What the edited project states itself, and nothing that it did not have or had taken out."""
+        policy = tomllib.loads(self.show(repo, ref, "policy.toml"))
+        self.assertEqual(policy["files"], {"allow": ["trust/*"], "deny": ["*.glb", "*.sh"]})
+        self.assertEqual((policy["net"], policy["spec"]), ({"allow": ["example.org"]}, {"fields": ["street"]}))
+        settings = json.loads(self.show(repo, ref, ".claude/settings.json"))
+        self.assertEqual(settings["permissions"]["allow"], ["Bash(ls:*)"])
+        self.assertEqual(settings["permissions"]["deny"][0], "Read(/mine/**)")
+        self.assertIn("Bash(make approve:*)", settings["permissions"]["deny"])
+        makefile = self.show(repo, ref, "Makefile")
+        self.assertTrue("\nserve: ## run it\n\techo run\n" in makefile and "help:" not in makefile, makefile)
+        self.assertTrue(self.show(repo, ref, "AGENTS.md").endswith("\n1. My rule.\n"))
+        self.assertIn("\n/build/\n", self.show(repo, ref, ".gitignore").split("# foundation: end")[1])
 
     def test_a_failure_in_one_project_does_not_stop_the_others_and_the_next_run_recovers(self):
         self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False})

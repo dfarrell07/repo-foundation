@@ -7,7 +7,8 @@ newest first. A release that changed no shared file says so, and needs no diff r
 
 Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating").
 
-A release no longer needs an edit by hand.
+A release no longer needs an edit by hand. This one comes as a pull request, not with `make foundation-update`: only the script splits the
+files, and it lists there what it took out and somebody should look over.
 - `AGENTS.md`, `.gitignore` and `.gitattributes` have a marked block that an update rewrites and CI compares. The rest is the project's; in
   `AGENTS.md`, a stricter rule there holds. A project can no longer do without one of the three.
 - An update puts the shared deny rules and the guard's hook (`tools/foundation/settings.json`) into `.claude/settings.json`, takes out those that

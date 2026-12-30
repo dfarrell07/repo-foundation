@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
 
+import first_move  # noqa: E402
 from foundation import drift  # noqa: E402
 
 TEMPLATE = os.environ.get("FOUNDATION_DRIFT_SOURCE") or "https://github.com/dfarrell07/repo-foundation"
@@ -119,7 +120,7 @@ def bullets(title, items):
     return "\n".join([title, *(f"- {i}" for i in items), "", ""]) if items else ""
 
 
-def description(answers, release, commit, touched, changelog, done):
+def description(answers, release, commit, touched, changelog, done, moved):
     text = (f"From {answers['_commit']} to {release} of the shared template, opened by `make update-projects` in repo-foundation "
             f"{AS_COMMIT.format(commit)}. While that is the branch's last commit, the next release's pull request replaces this one.")
     if answers.get("with_engine") != "false":
@@ -127,6 +128,7 @@ def description(answers, release, commit, touched, changelog, done):
     return (text + "\n\n"
             + bullets("To fix before merging, by taking the release's version:", done.problems)
             + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in touched])
+            + bullets("Moved once, since this release shares more; look it over and trim it here or later:", moved)
             + bullets("Files of the project that took the release's change:", done.taken)
             + bullets("Files of the project that changed the same lines and stay as they are, which works (that change is at the end):",
                       done.kept)
@@ -163,7 +165,8 @@ def update(repo, answers, template, release, dry_run):
         # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
         base = run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
         run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
-        done = drift.update(root, release)
+        moved = []
+        done = drift.update(root, release, lambda *folders: first_move.carry_over(*folders, moved))
         if dry_run:
             return f"would open a pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
         title = f"Chore: take repo-foundation {release}"
@@ -174,7 +177,7 @@ def update(repo, answers, template, release, dry_run):
         run("git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=root)  # refused if the branch holds somebody's work
         commit = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
         touched = [number for number, untouched in older_pulls(name, release) if not untouched]
-        body = description(answers, release, commit, touched, notes(template, pinned, release), done)
+        body = description(answers, release, commit, touched, notes(template, pinned, release), done, moved)
         made = api(f"repos/{name}/pulls", fields={"title": title, "head": branch, "base": repo["default_branch"], "body": body})
     close_older(name, release)
     return f"opened {made['html_url']}"
