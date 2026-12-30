@@ -334,8 +334,8 @@ class Bundles(unittest.TestCase):
         self.assertFalse(seal.lock(self.house, "human"))  # already locked
         with self.assertRaisesRegex(seal.SealError, "no identity file"):
             seal.unlock(self.house, "human", self.tmp / "nope.txt", OWNERS)
-        with self.assertRaisesRegex(seal.SealError, "agent.age does not exist"):
-            seal.unlock(self.house, "agent", self.keys["alpha"][0], OWNERS)
+        with self.assertRaisesRegex(seal.SealError, "inventory.age does not exist"):
+            seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertEqual((self.human() / "codes.yml").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.human().stat().st_mode & 0o777, 0o700)
@@ -344,9 +344,9 @@ class Bundles(unittest.TestCase):
     def test_seal_says_what_is_missing_and_refuses_recipients_that_break_the_rules(self):
         with self.assertRaisesRegex(seal.SealError, "nothing to seal"):
             seal.seal(self.house, "human", OWNERS)
-        (self.house / "unlocked" / "agent").mkdir(parents=True)
-        with self.assertRaisesRegex(seal.SealError, "no agent.recipients"):
-            seal.seal(self.house, "agent", OWNERS)
+        (self.house / "unlocked" / "inventory").mkdir(parents=True)
+        with self.assertRaisesRegex(seal.SealError, "no inventory.recipients"):
+            seal.seal(self.house, "inventory", OWNERS)
         self.make()  # approved, with a primary key for alpha and beta
         with self.assertRaisesRegex(seal.SealError, "no primary key for gamma"):
             seal.seal(self.house, "human", [*OWNERS, "gamma"])
@@ -577,23 +577,6 @@ class Bundles(unittest.TestCase):
         out.mkdir()
         subprocess.run(["tar", "-x", "-C", str(out)], input=opened.stdout, check=True)
         self.assertEqual((out / "codes.yml").read_bytes(), b"the codes")
-
-    def test_agent_identity_opens_agent_bundle_only(self):
-        pub = keygen(self.tmp / "agent.txt")
-        seal.add_recipient(self.house, ["agent"], "agent", "agent", pub)
-        plain = self.house / "unlocked" / "agent"
-        plain.mkdir(parents=True)
-        (plain / "n.yml").write_text("ok")
-        seal.approve(self.house, "agent", OWNERS)
-        seal.seal(self.house, "agent", OWNERS)
-        seal.lock(self.house, "agent")
-        seal.unlock(self.house, "agent", self.tmp / "agent.txt", OWNERS)
-        self.assertEqual((plain / "n.yml").read_text(), "ok")
-        self.make()
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.tmp / "agent.txt", OWNERS)
 
     # --- review fix round ---
 
@@ -1060,12 +1043,12 @@ class Bundles(unittest.TestCase):
             return real(path, data)
         with mock.patch.object(seal, "_stage", side_effect=flaky):
             with self.assertRaises(OSError):
-                seal.add_recipient(self.house, ["human", "agent"], "alpha", "agent", keygen(self.tmp / "ag.txt"))
+                seal.add_recipient(self.house, ["human", "inventory"], "alpha", "spare", keygen(self.tmp / "both.txt"))
         with mock.patch.object(seal.os, "replace", side_effect=OSError("disk full")):  # a rename that fails cleans up too
             with self.assertRaises(OSError):
                 seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "sp.txt"))
         self.assertEqual((self.house / "sealed" / "human.recipients").read_text(), before)
-        self.assertFalse((self.house / "sealed" / "agent.recipients").exists())
+        self.assertFalse((self.house / "sealed" / "inventory.recipients").exists())
         self.assertEqual(list((self.house / "sealed").glob("*.tmp")), [])
 
     def test_locked_refuses_an_unknown_house_without_creating_it(self):
@@ -1133,6 +1116,7 @@ class Bundles(unittest.TestCase):
         sealed = self.house / "sealed"
         (sealed / "notes.txt").write_text("plain")
         (sealed / "other.age").write_text("not an age file")
+        (sealed / "agent.recipients").write_text("no bundle")
         (sealed / "sub").mkdir()
         (sealed / "sub" / "codes.yml").write_text("plain")
         (sealed / "sub" / ".human.sealing").write_text("a marker belongs beside its bundle")
@@ -1140,9 +1124,9 @@ class Bundles(unittest.TestCase):
         (sealed / "linked").symlink_to("sub")
         (sealed / ".human.sealing").write_text("pending")  # the marker of an interrupted seal is not a stray file
         found = "\n".join(seal.check_sealed_folder(self.house))
-        for name in ("notes.txt", "other.age", "sub/codes.yml", "sub/.human.sealing", "link.age: a link", "linked: a link"):
+        for name in ("notes.txt", "other.age", "agent.recipients: the bundles are human and inventory", "sub/codes.yml", "sub/.human.sealing", "link.age: a link", "linked: a link"):
             self.assertIn(name, found)
-        self.assertEqual(len(seal.check_sealed_folder(self.house)), 6)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 7)
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
@@ -1434,16 +1418,14 @@ class Bundles(unittest.TestCase):
 
     def test_remove_owner_covers_every_unit_and_the_policy(self):
         other = self.second_house()
-        agent_key = keygen(self.tmp / "agent.txt")
-        seal.add_recipient(other, ["agent"], "agent", "agent", agent_key)
-        seal.add_recipient(other, ["agent"], "beta", "spare", self.keys["beta"][1])  # an owner's key in an agent bundle
+        (other / "sealed" / "inventory.recipients").write_bytes((other / "sealed" / "human.recipients").read_bytes())
         self.policy_with_owners()
         removed = seal.remove_owner(self.tmp, "beta")
-        self.assertEqual(sorted((u, b) for u, b, _, _, _ in removed), [("x", "human"), ("y", "agent"), ("y", "human")])
+        self.assertEqual(sorted((u, b) for u, b, _, _, _ in removed), [("x", "human"), ("y", "human"), ("y", "inventory")])
         for house in (self.house, other):
             for rec in (house / "sealed").glob("*.recipients"):
                 self.assertNotIn(self.keys["beta"][1], rec.read_text())
-                self.assertIn(self.keys["alpha"][1] if "human" in rec.name else agent_key, rec.read_text())
+                self.assertIn(self.keys["alpha"][1], rec.read_text())
         self.assertEqual(cli.owners(self.tmp), ["alpha"])
 
     def test_remove_owner_changes_nothing_when_a_later_file_cannot_be_read_or_written(self):
@@ -1485,13 +1467,13 @@ class Bundles(unittest.TestCase):
 
     def test_remove_owner_reads_either_kind_of_quotes_and_leaves_other_files_alone(self):
         other = self.second_house()
-        agent = other / "sealed" / "agent.recipients"
-        agent.write_bytes(f"# agent agent\r\n{keygen(self.tmp / 'agent.txt')}".encode())
-        before = agent.read_bytes()
+        without = other / "sealed" / "human.recipients"  # beta has no key here; the line ends are another editor's
+        without.write_bytes(f"# alpha primary\r\n{self.keys['alpha'][1]}".encode())
+        before = without.read_bytes()
         self.policy_with_owners("owners = ['alpha', \"beta\"]")
         seal.remove_owner(self.tmp, "beta")
         self.assertEqual(cli.owners(self.tmp), ["alpha"])
-        self.assertEqual(agent.read_bytes(), before)
+        self.assertEqual(without.read_bytes(), before)
 
     def test_remove_owner_changes_nothing_when_the_owners_line_cannot_be_edited(self):
         other = self.second_house()
@@ -1502,12 +1484,6 @@ class Bundles(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(seal.SealError, "single-line `owners"):
                 seal.remove_owner(self.tmp, "beta")
             self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
-
-    def test_an_agent_bundle_naming_an_unknown_owner_is_a_problem(self):
-        entries = [("gamma", "primary", keygen(self.tmp / "g.txt")), ("agent", "agent", keygen(self.tmp / "a.txt"))]
-        self.assertIn("agent: unknown owner gamma", seal.check_recipients("agent", entries, OWNERS))
-        self.assertEqual(seal.check_recipients("agent", entries[1:], OWNERS), [])
-        self.assertEqual(seal.check_recipients("agent", entries[1:] + [("beta", "spare", keygen(self.tmp / "b.txt"))], OWNERS), [])
 
     def test_removing_a_key_keeps_the_free_comment_lines_around_the_others(self):
         rec = self.house / "sealed" / "human.recipients"
@@ -1599,18 +1575,17 @@ class Bundles(unittest.TestCase):
 
     def test_approve_records_nothing_until_yes_and_nothing_when_a_bundle_breaks_the_rules(self):
         self.policy_with_owners()
-        agent_key = keygen(self.tmp / "agent.txt")
-        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        good = self.recipients_text()
+        self.rec_path().write_text(good)
         args = mock.Mock(unit="x")
         with self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_approve, args, ["no"])
         self.assertFalse(seal.approved(self.house, "human"))
-        seal.add_recipient(self.house, ["agent"], "offline", "recovery", keygen(self.tmp / "r.txt"))  # a rule break in the later bundle
+        self.rec_path().write_text(good.replace("# offline recovery", "# gamma spare"))  # a rule break in the later bundle
         with self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_approve, args, ["yes"])
-        self.assertFalse(seal.approved(self.house, "human"), "the human bundle was recorded although the agent bundle failed")
-        rec = self.house / "sealed" / "agent.recipients"
-        rec.write_text(f"# agent agent\n{agent_key}\n")
+        self.assertFalse(seal.approved(self.house, "human"), "the human bundle was recorded although the inventory failed")
+        self.rec_path().write_text(good)
         self.run_cli_step(cli.cmd_approve, args, ["yes"])
         self.assertTrue(seal.approved(self.house, "human"))
 
@@ -1700,18 +1675,9 @@ class Bundles(unittest.TestCase):
         self.assertEqual(seal.check_recipients("inventory", [*owners, recovery], OWNERS), [])
         for bad in ([*owners],  # no recovery key
                     [owners[0], recovery],  # no primary for beta
-                    [*owners, recovery, ("agent", "agent", "age1" + "q" * 30)],
                     [*owners, recovery, ("gamma", "spare", "age1" + "s" * 30)],
                     [*owners, recovery, ("offline", "recovery", "age1" + "t" * 30), ("offline", "recovery", "age1" + "u" * 30)]):
             self.assertTrue(seal.check_recipients("inventory", bad, OWNERS), bad)
-
-    def test_the_gate_refuses_an_agent_key_on_inventory(self):
-        self.policy_with_owners()
-        self.with_inventory()
-        seal.add_recipient(self.house, ["inventory"], "agent", "agent", keygen(self.tmp / "agent.txt"))
-        self.assertTrue([p for p in cli.check_all(self.tmp) if "inventory: an agent key" in p])
-        with self.assertRaises(seal.SealError):
-            seal.approve(self.house, "inventory", OWNERS)
 
     def test_an_empty_owner_list_fails_a_sealed_inventory(self):
         self.policy_with_owners()
@@ -1760,7 +1726,7 @@ class Bundles(unittest.TestCase):
         primary = self.keys["alpha"][1]
         done = seal.remove_key(self.house, primary, OWNERS)
         self.assertEqual([d[0] for d in done], ["human", "inventory"])
-        for name in seal.OWNER_ONLY:
+        for name in seal.BUNDLES:
             self.assertNotIn(primary, self.recipients_text(name))
             self.assertIn(f"# alpha primary\n{spare}", self.recipients_text(name))
         removed = seal.remove_owner(self.tmp, "alpha")
@@ -1781,7 +1747,6 @@ class Bundles(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop(seal.IDENTITY_ENV, None)
             self.assertEqual(cli.identity_path("inventory"), str(cfg / "identity-human.txt"))
-            self.assertEqual(cli.identity_path("agent"), str(cfg / "identity-agent.txt"))
             (cfg / "identity-inventory.txt").write_text("x\n")
             self.assertEqual(cli.identity_path("inventory"), str(cfg / "identity-inventory.txt"))
 
@@ -1832,20 +1797,14 @@ class Bundles(unittest.TestCase):
         self.assertEqual(self.recipients_text(), before)
 
     def test_remove_key_covers_every_bundle_and_refuses_an_unknown_key(self):
-        _, key = self.spare_for("alpha", ("human", "agent"))
-        agent_key = keygen(self.tmp / "agent.txt")
-        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
+        self.rec_path().write_text(self.recipients_text())
+        _, key = self.spare_for("alpha", ("human", "inventory"))
         removed = seal.remove_key(self.house, key, OWNERS)
-        self.assertEqual(sorted(r[0] for r in removed), ["agent", "human"])
-        self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("agent"))
+        self.assertEqual(sorted(r[0] for r in removed), ["human", "inventory"])
+        self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("inventory"))
         with self.assertRaises(seal.SealError) as caught:
             seal.remove_key(self.house, "age1" + "z" * 30, OWNERS)
         self.assertIn("not a recipient", str(caught.exception))
-        with self.assertRaises(seal.SealError) as only:  # the only agent key goes only with a replacement
-            seal.remove_key(self.house, agent_key, OWNERS)
-        self.assertIn("only agent key", str(only.exception))  # the plain refusal, not a later check's wording
-        seal.add_recipient(self.house, ["agent"], "agent", "agent", keygen(self.tmp / "agent2.txt"))
-        self.assertEqual([r[0] for r in seal.remove_key(self.house, agent_key, OWNERS)], ["agent"])
         with self.assertRaisesRegex(seal.SealError, "not an age public key"):
             seal.remove_key(self.house, "alpha", OWNERS)
         rec = self.house / "sealed" / "human.recipients"
@@ -1876,19 +1835,18 @@ class Bundles(unittest.TestCase):
         self.assertIn(new, self.recipients_text())
 
     def test_remove_key_writes_nothing_when_a_later_bundle_refuses(self):
-        spare, key = self.spare_for("alpha", ("human", "agent"))
-        agent_key = keygen(self.tmp / "agent.txt")
-        seal.add_recipient(self.house, ["agent"], "agent", "agent", agent_key)
-        human, agent = self.recipients_text("human"), self.recipients_text("agent")
-        real = seal.check_recipients  # the agent bundle would end with a problem: the human file must not have been rewritten already
+        self.rec_path().write_text(self.recipients_text())
+        _, key = self.spare_for("alpha", ("human", "inventory"))
+        before = self.recipients_text("human"), self.recipients_text("inventory")
+        real = seal.check_recipients  # the inventory would end with a problem: the human file must not have been rewritten already
 
-        def refuse_agent(name, entries, owners):
-            return ["agent: boom"] if name == "agent" and len(entries) == 1 else real(name, entries, owners)
+        def refuse_inventory(name, entries, owners):
+            return ["inventory: boom"] if name == "inventory" and len(entries) == 3 else real(name, entries, owners)
 
-        with mock.patch.object(seal, "check_recipients", side_effect=refuse_agent):
+        with mock.patch.object(seal, "check_recipients", side_effect=refuse_inventory):
             with self.assertRaises(seal.SealError):
                 seal.remove_key(self.house, key, OWNERS)
-        self.assertEqual((self.recipients_text("human"), self.recipients_text("agent")), (human, agent))
+        self.assertEqual((self.recipients_text("human"), self.recipients_text("inventory")), before)
 
     def run_cmd_remove_key(self, answer, key, unit="x"):
         asked = []
@@ -1913,16 +1871,11 @@ class Bundles(unittest.TestCase):
         self.assertNotIn(key, self.recipients_text())
 
     def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
-        outside = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
-        (outside / "agent.key").write_text("an older key\n")
         steps = (
             (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup", "serial": None}, [], "a primary or a spare"),
             (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare", "serial": None}, [], "unknown owner"),
             (cli.cmd_remove_owner, {"name": "nobody"}, [], "is not an owner"),
             (cli.cmd_remove_owner, {"name": "alpha"}, ["alph"], "not confirmed"),
-            (cli.cmd_agent_key, {"out": str(outside / "agent.key")}, [], "exists or is inside the repository"),
-            (cli.cmd_agent_key, {"out": str(self.tmp / "docs" / "agent.key")}, [], "exists or is inside the repository"),
         )
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
         for step, args, answers, said in steps:
@@ -1935,7 +1888,7 @@ class Bundles(unittest.TestCase):
         for made in (subprocess.CompletedProcess([], 1, "", "Public key: age1" + "q" * 30), subprocess.CompletedProcess([], 0, "", "")):
             with self.subTest(made=made), mock.patch.object(seal, "run_tool", return_value=made):
                 with self.assertRaisesRegex(seal.SealError, "nothing added"):
-                    self.run_cli_step(cli.cmd_agent_key, types.SimpleNamespace(unit="x", out=str(outside / "new.key")), [])
+                    self.run_cli_step(cli.cmd_recovery_key, types.SimpleNamespace(unit="x"), [])
         self.assertEqual({p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}, before)
 
     def paper(self, secret_line="AGE-SECRET-KEY-1" + "Q" * 40):
@@ -2044,17 +1997,6 @@ class UnitFolder(unittest.TestCase):
 class Pure(unittest.TestCase):
     """No age needed."""
 
-    def test_agent_bundle_rules(self):
-        agent = ("agent", "agent", "age1" + "q" * 30)
-        owner = ("alpha", "primary", "age1" + "d" * 30)
-        recovery = ("offline", "recovery", "age1" + "p" * 30)
-        self.assertEqual(seal.check_recipients("agent", [agent, owner], OWNERS), [])
-        self.assertTrue(seal.check_recipients("agent", [agent, recovery], OWNERS))
-        self.assertTrue(seal.check_recipients("agent", [owner], OWNERS))
-        self.assertTrue(seal.check_recipients("agent", [], OWNERS))
-        human = [("alpha", "primary", "age1" + "a" * 30), ("agent", "agent", "age1" + "b" * 30)]
-        self.assertTrue(any("agent key" in p for p in seal.check_recipients("human", human, OWNERS)))
-
     def test_human_needs_every_owner_and_one_recovery(self):
         e = [("alpha", "primary", "age1" + "a" * 30)]
         problems = seal.check_recipients("human", e, OWNERS)
@@ -2151,10 +2093,6 @@ class Pure(unittest.TestCase):
                 with self.assertRaises(seal.SealError) as caught, contextlib.redirect_stdout(io.StringIO()):
                     cli.cmd_recovery_key(mock.Mock(house="x"))
                 self.assertIn("age-keygen is not installed (brew install", str(caught.exception))
-                with self.assertRaises(seal.SealError) as caught:
-                    cli.cmd_agent_key(mock.Mock(house="x", out="/nonexistent-dir/agent.key"))
-                self.assertIn("age-keygen is not installed (brew install", str(caught.exception))
-
     def test_serial_must_be_digits(self):
         for bad in ("12 --x", "abc", "1;2", ""):
             with self.assertRaises(seal.SealError) as caught:

@@ -6,10 +6,9 @@ reach the repository, today and in its history. Keep that in mind before any com
 ## Tiers
 
 - T0, public: code, tooling and docs that are safe for anyone to read. Tracked in plain text.
-- T1, sealed for agents: the agent bundle (`{{ units_dir }}/<unit id>/sealed/agent.age`). Anything an agent may read; losing
-  it costs little. Agents may unlock it.
-- T2, sealed for people: the human bundle (`human.age`), sealed to the owners' YubiKeys and the offline recovery key. The optional inventory bundle (`inventory.age`) is the same class, sealed apart.
-  Unlock needs a person, a terminal and a touch, and refuses while an agent program runs.
+- T1, sealed for people: the human bundle (`{{ units_dir }}/<unit id>/sealed/human.age`), sealed to the owners' YubiKeys and the offline
+  recovery key. The optional inventory bundle (`inventory.age`) is the same class, sealed apart. No agent opens
+  either: unlock needs a person, a terminal and a touch, and refuses while an agent program runs.
 
 Unlocked plaintext lives only in `{{ units_dir }}/*/unlocked/` (git-ignored, never committed). Lock when done.
 

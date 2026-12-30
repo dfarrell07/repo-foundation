@@ -16,7 +16,6 @@ from pathlib import Path
 from .guard import (  # noqa: F401  (WORD_*: a project may use them)
     DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_hit, word_pattern,
 )
-from .seal import BUNDLES
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{8,}")  # an age secret key, classic or post-quantum, as age-keygen prints it
 
@@ -151,8 +150,9 @@ def repo_names(root):
     return units if units and isinstance(units, str) else "units", str(repo.get("name") or Path(root).resolve().name.lower())
 
 
-# The engine's identity files. Any other `identity*` name that is not there, or holds no key, is a document (`docs/identity-model.txt`).
-IDENTITY_FILE = re.compile(rf"identity(?:-(?:{'|'.join(BUNDLES)}))?(?:\.\w+)?")
+# The identity files that a computer may still hold from an older release. Any other `identity*` name that is not there, or holds no key,
+# is a document (`docs/identity-model.txt`).
+IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent|inventory))?(?:\.\w+)?")
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
 
 

@@ -53,7 +53,7 @@ def check_all(root):
         problems += seal.check_sealed_folder(d)
         for name in seal.BUNDLES:
             found = seal.check_bundle(d, name, own)
-            if name in seal.OWNER_ONLY and not own and (d / "sealed" / f"{name}.age").exists():
+            if not own and (d / "sealed" / f"{name}.age").exists():
                 found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
             age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
             # ROOT: the hook checks an export of the index, which has no .git
@@ -175,7 +175,7 @@ def identity_path(name):
     if chosen:
         return chosen
     path = seal.config_dir() / f"identity-{name}.txt"
-    # The same person's key opens both owner-only bundles, so inventory needs no second copy of the identity file. The file only
+    # The same person's key opens both bundles, so inventory needs no second copy of the identity file. The file only
     # names the key (a YubiKey still asks for its touch at each unlock) and each bundle is still decrypted on its own.
     if name == "inventory" and not path.exists():
         path = seal.config_dir() / "identity-human.txt"
@@ -183,8 +183,8 @@ def identity_path(name):
 
 
 def owner_bundles(unit):
-    """The owner-only bundles a new owner key goes into: human, and inventory where the unit keeps one."""
-    return [name for name in seal.OWNER_ONLY if name == "human" or seal.paths(unit, name)[1].exists()]
+    """The bundles a new key goes into: human, and inventory where the unit keeps one."""
+    return [name for name in seal.BUNDLES if name == "human" or seal.paths(unit, name)[1].exists()]
 
 
 def added_to(names):
@@ -263,9 +263,9 @@ def cmd_remove_key(args):
     print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
 
 
-def new_age_key(*args):
+def new_age_key():
     """(age-keygen's output, the public key) of a new key."""
-    gen = seal.run_tool(["age-keygen", *args], capture_output=True, text=True)
+    gen = seal.run_tool(["age-keygen"], capture_output=True, text=True)
     pub = re.search(r"(?i)public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
     if gen.returncode or not pub:
         raise seal.SealError("age-keygen failed; nothing added")
@@ -292,18 +292,6 @@ def cmd_recovery_key(args):
     print(f"Added to {added_to(names)} (the paper decrypts back to the key). Next: make approve, then for each of {', '.join(names)}:")
     print("make unlock, make seal, make lock.")
     print("Replacing an old paper: the old and the new key may both be listed until make seal; then make remove-key KEY=<the old one>.")
-
-
-def cmd_agent_key(args):
-    need_person()
-    d = unit_dir(ROOT, args.unit)
-    out = Path(args.out).resolve()
-    if out.exists() or ROOT in out.parents:
-        raise seal.SealError(f"{out} exists or is inside the repository; write it elsewhere")
-    _, pub = new_age_key("-o", str(out))
-    os.chmod(out, 0o600)
-    seal.add_recipient(d, ["agent"], "agent", "agent", pub)
-    print(f"Identity written to {out} (mode 600): move it into the agent tier of the vault, then delete the file.")
 
 
 def cmd_approve(args):
@@ -392,7 +380,6 @@ def main(argv=None):
     command("remove-owner", cmd_remove_owner, "name")
     command("remove-key", cmd_remove_key, "key")
     command("recovery-key", cmd_recovery_key)
-    command("agent-key", cmd_agent_key).add_argument("--out", required=True)
     command("approve", cmd_approve)
     command("add-inventory", cmd_add_inventory)
     args = ap.parse_args(argv)

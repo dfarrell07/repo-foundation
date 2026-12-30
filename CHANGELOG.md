@@ -89,6 +89,8 @@ Sealing:
 Keys:
 - A post-quantum age secret key (`AGE-SECRET-KEY-PQ-1...`, what `age-keygen` 1.4.0 makes by default) in a file, a diff or a message is refused
   like a classic one; before, only a commit message was stopped.
+- The `agent` bundle and `make agent-key` are gone: the guard never let an agent open it. Delete `sealed/agent.*` files (`make check` names
+  them) and the agent key in the vault; take over the changed line in `AGENTS.md` (rule 8) and the removed one in `.claude/settings.json`.
 
 ## v0.5.8 (from v0.5.7)
 

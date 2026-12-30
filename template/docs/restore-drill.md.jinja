@@ -14,8 +14,7 @@ keys or backup place, and note the date and the result in `docs/decisions.md`.
    folder. This is the path when the repository is gone.
    Where a unit has `inventory.age`, open it the same way.
 4. Open `human.age` of one unit with one owner's YubiKey as well (needs the checkout's tooling or `age-plugin-yubikey`).
-5. Check that the files are the ones you expect (names, sizes, a spot read of a few). The agent key lives in the agent tier of the
-   password manager, not on paper: fetch it from there and check that `agent.age` opens with it.
+5. Check that the files are the ones you expect (names, sizes, a spot read of a few).
 6. Lock and delete the restored plaintext and `recovery.key`; empty the scratch folder. Confirm nothing from
    `{{ units_dir }}/*/unlocked/` landed in a backup or cloud sync.
 7. Fix whatever failed (a missing file, a wrong passphrase note, a stale recipient), repeat the failed step, and record the date.
