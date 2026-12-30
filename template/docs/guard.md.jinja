@@ -11,8 +11,10 @@ calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does
 ## What is refused, and what to do instead
 
 {% if sealed %}The guard refuses `make seal|reseal|unlock|lock|approve|approve-trust|add-yubikey|add-keys|recovery-key|remove-key`
-and `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`. These are for a person at a terminal (`docs/keys-runbook.md`). The rest:
-{% else %}The guard refuses `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`; `make scan-range` runs it too. The rest:
+and `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`. These are
+for a person at a terminal (`docs/keys-runbook.md`). The rest:
+{% else %}The guard refuses `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`;
+`make scan-range` runs it too. The rest:
 {% endif %}
 | Refused | Instead |
 | --- | --- |

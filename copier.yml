@@ -62,7 +62,7 @@ private_files:
 
 github:
   type: str
-  help: "Only with a second person: GitHub names of all owners, comma-separated; agents merge nobody else's pull requests (empty: the account that the repository belongs to)"
+  help: "Only with a second person: GitHub names of all owners, comma-separated; agents merge nobody else's pull requests (empty: the account that the repository belongs to). Anybody who reads the repository sees them: only with that person's consent"
   default: ""
   validator: "{% if github and not github|regex_search('^\\s*[A-Za-z0-9-]+\\s*(,\\s*[A-Za-z0-9-]+\\s*)*$') %}comma-separated GitHub names{% endif %}"
 

@@ -17,7 +17,8 @@ To do, only where it applies:
 - A check or test of the project's own that reads a list of keys has to take the line `# removed <owner> <kind> <fingerprint>`, which
   `make remove-key` leaves there, or goes: the engine checks these lists.
 - `policy.toml`: agents merge pull requests of the GitHub accounts in `[repo] github` only. Empty or missing, it is the account that the
-  repository belongs to; where a second person opens pull requests, a person names both: `github = ["ada", "bob"]`.
+  repository belongs to; where a second person opens pull requests, a person names both: `github = ["ada", "bob"]`. In a public repository
+  everybody reads that file, so only with that person's consent; until then agents merge only the pull requests of the repository's account.
 - `AGENTS.md`: drop any list of files that waits for an owner from the project's part, and what the shared rules already say. Make its own
   numbered rules bullets: the numbers are the shared rules'.
 - `docs/restore-drill.md` is now a section of `docs/keys-runbook.md`.
@@ -47,16 +48,17 @@ Newly allowed:
   comment taken out of a list of keys; and the commit that removes a leaked key. A merge that brings a published key in is still refused:
   rebase.
 - `make unlock` no longer takes a program in a folder such as `claude-flow/` for an agent.
-- The guard no longer refuses text that a plain command only carries (a commit message, a search pattern, a page written with a heredoc or
-  `echo`), nor work in a worktree under `.claude/worktrees/`, `pytest --cov=tools`, `git config --get core.hooksPath` and
-  `git clean -e private`, `pytest -k private`, `wget --no-verbose`, `git restore tools/foundation`, nor a `find ... -exec sed`, `rsync` or `tar` that leaves `.venv` out. A text for `gh` may hold the bare word
-  `private` and `unlocked/human/`, but no other sealed folder, key file or config folder.
+- The guard lets a plain command pass that only reads, names, carries or leaves out a protected file or folder, that undoes an edit of the
+  engine (`git restore tools/foundation`), or that works in a worktree under `.claude/worktrees/`; a Mac's `/private/tmp` and
+  `/private/var` are ordinary folders, in a `file:` address and with a glob too. What holds private data or a key stays closed to
+  reading too.
+- A text for `gh` may hold the bare word `private` and `unlocked/human/`, but no other sealed folder, key file or config folder.
 
 Newly refused by the gate, the commit hook and CI:
 - `.claude/settings.json` without one of the shared entries, or with `defaultMode`, `disableAllHooks` or a permission for every
   command (`Bash`, `Bash(*)`, `Bash(bash:*)`).
 - A recipe in the `Makefile` for a target of `foundation.mk`, as `test:`: make leaves it out, so those tests never ran. Call it `my-test`
-  and add the line `test: my-test`.
+  and add the line `test: my-test`; the packages of a recipe for `install` go into `requirements-dev.in`.
 - A `units_dir` in `policy.toml` that is not the one in `.copier-answers.yml`: the deny rules protect the other folder.
 - Whatever `policy.toml` allows: a path in `unlocked/`, `private/` or `originals/`, a file named `identity*`, `*.pem` or `*.key`, a tracked
   `.venv/`, and an `allow` list that lets every file in.
@@ -82,6 +84,7 @@ Newly refused by a push and by CI:
 Newly refused by the guard (`docs/guard.md` has the whole table, with what to do instead):
 - A command that deletes, moves, resets, stashes or copies a folder and takes along files in `unlocked/`, `private/` or `originals/`, or a
   sealed file that is in no commit. Also `git checkout <revision> -- <folder>` and `git restore --source` where a sealed file differs there.
+- A `find` that deletes by a name which a tracked file of the agent settings, the hooks or the engine has: `find . -name '*.json' -delete`.
 - `grep -r` and `rg --no-ignore` of a folder in which something is unlocked: `git grep`, or `--exclude-dir=unlocked`.
 - Writes into `.venv` and to Git's own settings and hooks; to sealed or protected files by a pattern, `curl -o`, `git am` or a patch, by a
   short name from the folder above, through `sh -c`, `eval`, a wrapped line or a `file:` address, or with Codex's tools. A tool that the
@@ -110,7 +113,9 @@ Sealing and keys (`docs/keys-runbook.md`):
   `make remove-key KEY=<last 8 characters>` takes a key out of every unit or of none, and names the other projects that have it. With
   `ALL=1`, these, `make approve` and `make reseal` do every project on the computer, and print as commands what they could not finish.
   `make approve` marks a key that was approved here before for the same owners.
-- An owner who leaves: take the name out of `[keys] owners`, then `make remove-key` for each key.
+- An owner who leaves: take the name out of `[keys] owners`, then `make remove-key` for each key. For a paper it asks whether that is lost
+  or only leaves this project; Enter means lost.
+- `make unlock` needs a terminal, as the key commands do.
 - New lists are post-quantum, the paper key too. A list that has classic keys goes on with classic ones. Fingerprints are 20 characters.
 - `make add-yubikey` works again.
 - `make seal`, `make check` and `make backup` refuse when a folder cannot be read, or a file is missing or too large to commit. Only a typed
