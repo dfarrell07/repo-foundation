@@ -1050,7 +1050,7 @@ def decrypted(unit, name, cipher, identity):
     """The files of a bundle, opened in memory with the YubiKey that is plugged in (`identity` None) or with an identity file. Every key on
     the YubiKey is offered, not only those of the list: between a key change and the new seal only a key of the old list opens it. The
     plugin compares them with the ciphertext first, and asks for the PIN and the touch of one that matches."""
-    with identity_file(*yubikeys()) if identity is None else contextlib.nullcontext(identity) as keys:
+    with identity_file(*dict.fromkeys(line for _, line, _ in yubikeys())) if identity is None else contextlib.nullcontext(identity) as keys:
         try:
             blob = age(["-d", "-i", str(keys)], cipher, interactive=True)
         except SealError as e:
@@ -1215,16 +1215,17 @@ def yubikey_type(entries):
     return [], "age1yubikey1"
 
 
-def yubikey_identities(printed):
-    """[(identity line, the public keys named above it)] from the plugin's output. The line says which key to use and is no secret."""
-    return [(m[2], RECIPIENT.findall(m[1])) for m in re.finditer(r"((?:^#.*\n)+)(AGE-PLUGIN-YUBIKEY-1[A-Z0-9]+)$", printed, re.M)]
+def yubikey_keys(printed):
+    """[(public key, identity line, the comment above it)] from the plugin's output. The line says which key to use and is no secret."""
+    return [(key, m[2], m[1]) for m in re.finditer(r"((?:^#.*\n)+)(AGE-PLUGIN-YUBIKEY-1[A-Z0-9]+)$", printed, re.M)
+            for key in RECIPIENT.findall(m[1])]
 
 
 def yubikeys():
-    """{identity line: its public keys} of the YubiKeys that are plugged in: the owner keeps no identity file, which would have to be
+    """The keys of the YubiKeys that are plugged in, as yubikey_keys gives them: the owner keeps no identity file, which would have to be
     written again for each new key and computer."""
     done = run_tool([PLUGIN, "--identity"], stdout=subprocess.PIPE, text=True)
-    found = dict(yubikey_identities(done.stdout))
+    found = yubikey_keys(done.stdout)
     if done.returncode or not found:
         raise SealError(f"no YubiKey with an age key is plugged in. If one is, its key may need a newer {PLUGIN} ({get_tools()})")
     return found
@@ -1245,12 +1246,24 @@ def new_yubikey(name, entries):
     done = run_tool(cmd, stdout=subprocess.PIPE, text=True)
     if done.returncode:
         raise SealError("age-plugin-yubikey failed (key plugged in? slot free?)")
-    found = [(key, line) for line, keys in yubikey_identities(done.stdout) for key in keys]
+    found = yubikey_keys(done.stdout)
     if len(found) != 1:
         raise SealError("could not find the new key in the plugin's output; nothing was added")
     if not found[0][0].startswith(start):
         raise SealError(f"the plugin printed a key that is not {start}...; nothing was added")
-    return found[0]
+    return found[0][:2]
+
+
+def unused_key(unit, name, entries):
+    """(public key, identity line) of a key on the YubiKey that new_yubikey made for this name and this sort of list, and that no list known
+    here has or had, or None. An enrolment that fails after the key was made leaves one, and a YubiKey holds 20."""
+    _, start = yubikey_type(entries)
+    lists = [*approved_lists().values(), *(parse_recipients(rec.read_text()) for *_, rec in key_lists(Path(unit).parent))]
+    known = {key for listed in lists for *_, key in listed}
+    made = re.compile(rf"Name: {name}\n(?:#.*\n)*#\s*PIN policy: Once\b.*\n(?:#.*\n)*#\s*Touch policy: Always\b")
+    printed = run_tool([PLUGIN, "--identity"], stdout=subprocess.PIPE, text=True).stdout
+    return next(((key, line) for key, line, about in yubikey_keys(printed)
+                 if key.startswith(start) and made.search(about) and key not in known and not removed_from(key, unit)), None)
 
 
 def add_recipients(unit, names, entries):

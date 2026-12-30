@@ -118,6 +118,8 @@ Keys:
   like a classic one; before, only a commit message was stopped.
 - The `agent` bundle and `make agent-key` are gone: the guard never let an agent open it. Delete `sealed/agent.*` files (`make check` names
   them) and the agent key in the vault.
+- `make add-yubikey` offers a key that a failed enrolment left on the YubiKey, and no longer asks for 8 characters: `make approve` shows the key.
+- `make unlock` tries every key of the YubiKey, so that the old one opens the data between a change of keys and the new seal.
 - `make add-yubikey` works: its proof asked the plugin for a "default" identity, which no version of age-plugin-yubikey has, so it failed after
   the key was made. It also accepts the keys that age-plugin-yubikey 0.6.0 makes, and checks both tools before it uses a slot.
 - New lists of keys are post-quantum, the paper key too, and need age 1.3.0 and age-plugin-yubikey 0.6.0 on every computer that seals. A list

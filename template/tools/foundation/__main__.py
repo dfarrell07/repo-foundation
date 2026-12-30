@@ -236,13 +236,16 @@ def cmd_add_yubikey(args):
         raise seal.SealError("a YubiKey is a primary or a spare key")
     if args.owner not in owners():
         raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
-    print(f"Plug in only the key to enroll ({args.owner} {args.kind}). It will ask for a PIN, then a touch.")
-    key, identity = seal.new_yubikey(f"{args.owner}-{args.kind}", human_keys(d))
-    print(f"New key: {seal.shown(args.owner, args.kind, key)}")
-    print("Proving the new key: it must open a test message (PIN once, then a touch).")
+    input(f"Plug in only the key to enroll ({args.owner} {args.kind}), then press Enter. It will ask for a PIN, then a touch. ")
+    name, entries = f"{args.owner}-{args.kind}", human_keys(d)
+    found = seal.unused_key(d, name, entries)
+    if found and input(f"It already holds a key for {args.owner} {args.kind} that no list on this computer has (a failed enrolment?). "
+                       "Enter takes it; type new to make another (it has room for 20): ").strip() == "new":
+        found = None
+    key, identity = found or seal.new_yubikey(name, entries)
+    print(f"Key: {seal.shown(args.owner, args.kind, key)}")
+    print("It must open a test message now (PIN once, then a touch).")
     seal.prove_key(key, identity)  # the recipients file is written only after this succeeds
-    if input(f"Type the last 8 characters ({key[-8:]}) to add it: ").strip() != key[-8:]:
-        raise seal.SealError("not confirmed; nothing added")
     add_and_say_next(d, [(args.owner, args.kind, key)])
 
 
@@ -268,7 +271,7 @@ def cmd_add_keys(args):
     seal.refuse_removed(d, new)
     if any(kind != "recovery" for _, kind, _ in new):  # the paper was read back when it was made
         print("Plug in one of these YubiKeys: it must open a test message (PIN once, then a touch).")
-        held = [(key, line) for line, keys in seal.yubikeys().items() for key in keys if key in {key for _, _, key in new}]
+        held = [(key, line) for key, line, _ in seal.yubikeys() if key in {key for _, _, key in new}]
         if not held:
             raise seal.SealError(f"no key of this list is on the YubiKey; nothing added ({seal.named(new)})")
         seal.prove_key(*held[0])

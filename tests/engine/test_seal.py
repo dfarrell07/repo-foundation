@@ -62,7 +62,8 @@ def bech32(hrp, data):
     pm = polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + five + [0] * 6) ^ 1
     return hrp + "1" + "".join(ALPHABET[v] for v in five + [pm >> 5 * (5 - i) & 31 for i in range(6)])
 def show(name):
-    print(f"#       Serial: 1, Slot: 1\\n#         Name: {{name}}\\n#    Recipient: {{bech32('age1yubikey', name.encode())}}")
+    print(f"#       Serial: 1, Slot: 1\\n#         Name: {{'-'.join(name.split('-')[:2])}}\\n#   PIN policy: Once   (A PIN ...)")
+    print(f"# Touch policy: Always (A physical ...)\\n#    Recipient: {{bech32('age1yubikey', name.encode())}}")
     print(bech32("age-plugin-yubikey-", name.encode()).upper() + "\\n")
 def read():
     line = sys.stdin.readline().split()[1:]
@@ -1504,9 +1505,9 @@ class Bundles(unittest.TestCase):
     def test_a_yubikey_from_its_enrolment_to_unlock(self):
         self.policy_with_owners()
         plug_in(self.tmp, "spare")
-        for answer in ("no", None):  # None: the characters that the question shows
-            with contextlib.nullcontext() if answer is None else self.assertRaisesRegex(seal.SealError, "not confirmed"):
-                self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [answer])
+        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        [asked] = self.run_cli_step(cli.cmd_add_yubikey, args, [""])
+        self.assertIn("Plug in only the key to enroll (alpha spare), then press Enter", asked)
         self.assertEqual(self.recipients_text().count("age1yubikey1"), 1)
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -1578,8 +1579,7 @@ class Bundles(unittest.TestCase):
 
         def fake_input(prompt=""):
             asked.append(prompt)
-            answer = answers.pop(0)
-            return re.search(r"\((\w+)\)", prompt)[1] if answer is None else answer  # None: type what the question shows
+            return answers.pop(0)
 
         with mock.patch.object(cli, "ROOT", self.tmp), mock.patch.object(cli, "need_person"), \
                 mock.patch.object(cli, "owners", return_value=OWNERS), \
@@ -1587,26 +1587,63 @@ class Bundles(unittest.TestCase):
             func(args)
         return asked
 
-    def test_add_yubikey_proves_the_key_before_it_asks_and_writes_after_the_confirmation(self):
+    def test_a_key_that_a_failed_enrolment_left_on_the_yubikey_is_offered_before_a_new_one(self):
+        self.policy_with_owners()
+        plug_in(self.tmp, "spare")
+        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+
+        def slots():
+            return len((self.tmp / "spare").read_text().split())
+
+        with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")), self.assertRaises(seal.SealError):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [""])
+        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (1, 0))
+        asked = self.run_cli_step(cli.cmd_add_yubikey, args, ["", ""])
+        self.assertIn("It already holds a key for alpha spare that no list on this computer has", asked[1])
+        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (1, 1))
+        self.assertEqual(len(self.run_cli_step(cli.cmd_add_yubikey, args, [""])), 1)  # the first is in a list now
+        with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")), self.assertRaises(seal.SealError):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [""])
+        self.run_cli_step(cli.cmd_add_yubikey, args, ["", "new"])
+        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (4, 3))
+
+    def test_only_a_key_like_a_new_one_is_taken_from_the_yubikey(self):
+        key = "age1yubikey1q" + "q" * 40
+        block = (f"#         Name: alpha-spare\n#   PIN policy: Once   (A PIN)\n# Touch policy: Always (A touch)\n#    Recipient: {key}\n"
+                 "AGE-PLUGIN-YUBIKEY-1QQQ\n")
+        cases = (("as it is", str, True), ("another name", lambda text: text.replace("alpha-spare", "alpha-spare-2"), False),
+                 ("no PIN", lambda text: text.replace("Once ", "Never"), False), ("no touch", lambda text: text.replace("Always", "Cached"), False),
+                 ("another sort", lambda text: text.replace("age1yubikey1", "age1tag1"), False))
+        for what, change, taken in cases:
+            printed = mock.Mock(returncode=0, stdout=change(block))
+            with self.subTest(what), mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), \
+                    mock.patch.object(seal, "run_tool", return_value=printed):
+                found = seal.unused_key(self.house, "alpha-spare", [])
+                self.assertEqual(found, (key, "AGE-PLUGIN-YUBIKEY-1QQQ") if taken else None)
+        rec = self.rec_path("human")
+        rec.write_text(rec.read_text() + seal.removed_mark("alpha", "spare", key) + "\n")
+        with mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), \
+                mock.patch.object(seal, "run_tool", return_value=mock.Mock(returncode=0, stdout=block)):
+            self.assertIsNone(seal.unused_key(self.house, "alpha-spare", []))
+
+    def test_add_yubikey_writes_only_after_the_key_proved_itself(self):
         self.policy_with_owners()
         key = "age1yubikey1q" + "q" * 40
         args = mock.Mock(unit="x", kind="spare", owner="alpha")
         events = []
         rec = self.house / "sealed" / "human.recipients"
-        with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), \
-                mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append("proof")):
-            self.run_cli_step(cli.cmd_add_yubikey, args, [key[-8:]])
-        self.assertEqual(events, ["proof"])
+        for patch in (mock.patch.object(seal, "unused_key", return_value=None), mock.patch.object(seal, "new_yubikey", return_value=(key, "x"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        with mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append(key in rec.read_text())):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [""])
+        self.assertEqual(events, [False])
         self.assertIn(key, rec.read_text())
         before = rec.read_text()
         with mock.patch.object(seal, "new_yubikey", return_value=("age1yubikey1q" + "r" * 40, "x")), \
                 mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")):
             with self.assertRaises(seal.SealError):
-                self.run_cli_step(cli.cmd_add_yubikey, args, [])  # input is never reached: the answers list is empty
-        self.assertEqual(rec.read_text(), before)
-        with mock.patch.object(seal, "new_yubikey", return_value=("age1yubikey1q" + "s" * 40, "x")), mock.patch.object(seal, "prove_key"):
-            with self.assertRaises(seal.SealError):
-                self.run_cli_step(cli.cmd_add_yubikey, args, ["wrong"])
+                self.run_cli_step(cli.cmd_add_yubikey, args, [""])
         self.assertEqual(rec.read_text(), before)
 
     def test_approve_records_nothing_until_yes_and_nothing_when_a_bundle_breaks_the_rules(self):
@@ -1716,11 +1753,10 @@ class Bundles(unittest.TestCase):
     def test_add_yubikey_and_recovery_key_also_write_an_existing_inventory(self):
         self.policy_with_owners()
         self.with_inventory()
-        key = "age1yubikey1q" + "q" * 40
-        with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), mock.patch.object(seal, "prove_key"):
-            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [key[-8:]])
-        self.assertIn(key, self.recipients_text("human"))
-        self.assertIn(key, self.recipients_text("inventory"))
+        plug_in(self.tmp, "spare")
+        self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [""])
+        self.assertIn("# alpha spare\nage1yubikey1", self.recipients_text("human"))
+        self.assertIn("# alpha spare\nage1yubikey1", self.recipients_text("inventory"))
         self.assertFalse(seal.approved(self.house, "inventory"))  # a changed list needs a new approval before unlock
         with self.assertRaises(seal.SealError):
             seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
@@ -2008,16 +2044,12 @@ class OneSetOfKeys(unittest.TestCase):
         return root / UNITS / name
 
     def step(self, func, unit, *answers, **args):
-        """What a key command prints for a person who gives these answers (None: the characters that the question shows), and its refusal."""
+        """What a key command prints for a person who gives these answers, and its refusal."""
         root, left, real = unit.parents[1], list(answers), cli.owners
-
-        def typed(prompt):
-            answer = left.pop(0)
-            return re.search(r"\((\w+)\)", prompt)[1] if answer is None else answer
 
         os.environ[seal.CONFIG_ENV] = str(self.tmp / "config" / root.name)  # as ~/.config/<project>
         with mock.patch.object(cli, "ROOT", root), mock.patch.object(cli, "owners", lambda: real(root)), \
-                mock.patch("builtins.input", typed), contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch("builtins.input", lambda _: left.pop(0)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
                 func(types.SimpleNamespace(unit=unit.name, **args))
             except seal.SealError as e:
@@ -2026,7 +2058,7 @@ class OneSetOfKeys(unittest.TestCase):
 
     def enroll(self, unit, owner, kind="primary"):
         plug_in(self.tmp, f"{owner}-{kind}")
-        return self.step(cli.cmd_add_yubikey, unit, None, owner=owner, kind=kind)
+        return self.step(cli.cmd_add_yubikey, unit, "", owner=owner, kind=kind)
 
     def take(self, unit, source, paper="same"):
         return self.step(cli.cmd_add_keys, unit, source=str(source), paper=paper)
@@ -2077,7 +2109,7 @@ class OneSetOfKeys(unittest.TestCase):
         plug_in(self.tmp, "beta-spare")
         for step, args, said in steps:
             with self.subTest(said=said):
-                self.assertRegex(self.step(step, self.first, None, **args), said)
+                self.assertRegex(self.step(step, self.first, "", **args), said)
         (self.first / "sealed" / "inventory.age").write_bytes(seal.MAGIC + b"/v1\n")
         with mock.patch.object(cli, "owners", return_value=["alpha", "beta"]):
             self.assertIn("re-seal: make seal UNIT=first B=inventory", "\n".join(cli.check_all(self.one)))
