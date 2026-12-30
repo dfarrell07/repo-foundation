@@ -44,7 +44,7 @@ def rendered(folder):
 
 def run(job):
     home, name = job
-    env = {**os.environ, "PYTHONPATH": f"{home}:{home / 'tests'}", "GIT_CONFIG_GLOBAL": os.devnull}  # not the developer's hooks and identity
+    env = {**os.environ, "PYTHONPATH": f"{home}:{home / 'tests'}", "GIT_CONFIG_GLOBAL": os.devnull}  # not the developer's hooks
     try:
         done = subprocess.run([sys.executable, "-m", "unittest", name], cwd=home, env=env, capture_output=True, text=True, check=False,
                               timeout=LIMIT)

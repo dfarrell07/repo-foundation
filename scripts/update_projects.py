@@ -170,6 +170,15 @@ def take(root, release):
     return drift.update(root, release, lambda *folders: first_move.carry_over(*folders, moved)), moved
 
 
+def tampered(repo):
+    """What differs in the shared files on a project's main from the release that it names. The project's own CI looks for that with the
+    engine and the workflow of the change itself; this looks from outside, with neither."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "project"
+        run("git", "clone", "--quiet", repo["clone_url"], str(root))
+        return drift.rerender(root)
+
+
 def update(repo, answers, template, release, dry_run):
     """One project that lacks the release: what was done, in a line, or None."""
     name, branch, pinned = repo["full_name"], BRANCH + release, answers.get("_commit", "")
@@ -232,6 +241,9 @@ def main(argv=None):
                     answers = answers_of(repo)
                     if answers:
                         found += 1
+                        for problem in tampered(repo):
+                            failed += 1
+                            print(f"{repo['full_name']}: {problem}", file=sys.stderr)
                         if lacks(answers, template, release):
                             waiting = first
                             done = update(repo, answers, template, release, args.dry_run)

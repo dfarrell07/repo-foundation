@@ -157,6 +157,13 @@ class UpdateProjects(unittest.TestCase):
         subprocess.run(["git", "commit", "-qm", "By hand", *options], cwd=work / "w", env={**os.environ, **self.env}, check=True)
         sh(["git", "push", "-q", "--force", "origin", branch], work / "w")
 
+    def test_an_engine_that_is_not_its_release_is_named_every_day(self):
+        def edit(work):
+            seal = work / "tools" / "foundation" / "seal.py"
+            seal.write_text(seal.read_text() + "# looser\n")
+        self.project("demo", edit)
+        self.assertEqual(self.run_script(code=1), "me/demo: tools/foundation/seal.py: differs from the template at the pinned commit\n")
+
     def test_a_project_behind_gets_one_pull_request_with_the_release_and_its_own_changes(self):
         def edit(work):
             (work / "policy.toml").write_text((work / "policy.toml").read_text().replace("\n", "\n# mine\n", 1))
@@ -177,14 +184,16 @@ class UpdateProjects(unittest.TestCase):
         before = sh(["git", "rev-parse", "main"], demo).stdout
         side = sh(["git", "commit-tree", "-m", "side", "HEAD^{tree}"], self.tpl).stdout.strip()
         sh(["git", "tag", "v9.0.0", side], self.tpl)  # not on the main branch: not a release
-        self.assertEqual(self.run_script(), "")  # nothing to do, nothing to say
+        damaged = "".join(f"me/demo: {name}: its shared block differs from the template at the pinned commit\n"
+                          for name in ("AGENTS.md", ".gitattributes"))
+        self.assertEqual(self.run_script(code=1), damaged)  # nothing to do
         self.release("v0.0.2", {"tools/foundation/seal.py": "# new", "policy.toml.jinja": "# new", "Makefile.jinja": "# new",
                                 "requirements-dev.txt": "# new", ".github/dependabot.yml": "# new", "docs/new.added": "new"})
 
-        self.assertIn("would open a pull request for v0.0.2", self.run_script("--dry-run"))
+        self.assertIn("would open a pull request for v0.0.2", self.run_script("--dry-run", code=1))
         self.assertEqual((self.pulls(), sh(["git", "branch", "--list", "foundation-*"], demo).stdout), ([], ""))
 
-        self.assertIn("me/demo: opened https://", self.run_script())
+        self.assertIn("me/demo: opened https://", self.run_script(code=1))
         [pull] = self.pulls()
         self.assertEqual((pull["repo"], pull["head"]["ref"], pull["base"]), ("me/demo", "foundation-v0.0.2", "main"))
         self.assertIn("What v0.0.2 brings.", pull["body"])
@@ -211,7 +220,7 @@ class UpdateProjects(unittest.TestCase):
         subprocess.run(["make", "drift", f"PY={sys.executable}"], cwd=clone, env={**os.environ, **self.env}, check=True,
                        capture_output=True)
 
-        self.assertEqual(self.run_script(), "")
+        self.assertEqual(self.run_script(code=1), damaged)
         self.assertEqual(len(self.pulls()), 1)
 
     def test_the_next_release_replaces_an_untouched_pull_request_only(self):
@@ -405,7 +414,7 @@ class UpdateProjects(unittest.TestCase):
         config.write_text(f"[user]\n\tname = t\n\temail = t@example.invalid\n"
                           f"[core]\n\thooksPath = {hooks}\n\texcludesFile = {self.tmp / 'ignore'}\n")
         self.env["GIT_CONFIG_GLOBAL"] = str(config)
-        self.run_script()
+        self.run_script(code=1)
         self.assertFalse(ran.exists())
         self.assertFalse((self.tmp / "cache").exists())  # the owner's
         fix = self.pulls()[0]["body"].split("To fix before merging")[1].split("The changelog")[0]
