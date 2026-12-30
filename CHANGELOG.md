@@ -38,8 +38,9 @@ To do, only where it applies:
 - A hook of the project's own that sources `.githooks/pyfind`: `$py` is the project's `.venv` now, or the hook ends; `pyrun`, `$venvpy` and
   `<PREFIX>_REPO` are gone.
 - `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
-- `send()` confirms only a push whose message is exactly the words after `Push: `, and refuses a second `Push: ` among them. A receiving
-  session whose instructions let it reword or add to the alert now reads as not confirmed: tell it to push those words verbatim.
+- `send()` confirms only a push whose message is exactly the words after `Push: ` (space around them aside), and refuses a second
+  `Push: ` among them. A receiving session that rewords or adds to the alert now reads as not confirmed: its standing instructions say to
+  push those words verbatim.
 
 Newly allowed:
 - Agents merge pull requests after a review panel and green CI, whatever files they touch, updates of this template included. An owner

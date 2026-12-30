@@ -32,7 +32,8 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
    `PushNotification` answered "Mobile push requested" with no error. `reached` without `ok` means the message arrived
    but no phone push was confirmed: usually Remote Control is inactive in that session (`/remote-control`). The first push
    of exactly the alert's words after the notice decides (a message that adds to them or changes them does not count);
-   a later success never rescues an earlier failure.
+   a later success never rescues an earlier failure. Two notices with the same words cannot be told apart: the push that
+   one of them caused can be counted for the other.
 5. Alert text passes through a model to a lock screen: no names, values, codes or dates; one `Push: ` marker, last.
 6. Wait once per silent session per run (`send(..., wait=0)` for the rest), so one dead session does not hold up the
    others. A session name is checked against `SESSION_NAME`, the SendMessage call must name exactly that session, and an
@@ -45,4 +46,7 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
 - `ALLOWED` (tool patterns) and the text of `limits_text(...)`.
 - The prompt of each run, its budget and its schedule (render launchd or systemd units from data; never hand-edit).
 - The session name for each person (`send(config, session, ...)` takes it as given) and where each person's login lives.
+- A standing instruction to each receiving session to call `PushNotification` with exactly the words after the last
+  `Push: ` of an alert. `send()` says so in a line before the marker, but a message from another session is not an
+  instruction by itself.
 - A gate before the run (the project's checks) and a save after it.
