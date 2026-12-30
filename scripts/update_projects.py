@@ -138,9 +138,9 @@ def bullets(title, items):
     return "\n".join([title, *(f"- {i}" for i in items), "", ""]) if items else ""
 
 
-def gone(root, old, new):
-    """Where the project's own files name a file or a make target that the release no longer has. `old`, `new`: the template rendered at the
-    pinned and at the new release."""
+def gone(root, old, new, more):
+    """Where the project's own files name a file or a make target that the release no longer has, or a thing of `more` ({pattern: name}).
+    `old`, `new`: the template rendered at the pinned and at the new release."""
     def files(base):
         return {str(path.relative_to(base)) for path in base.rglob("*") if path.is_file()}
 
@@ -152,10 +152,9 @@ def gone(root, old, new):
     tracked = run("git", "ls-files", "-z", cwd=root).stdout.split("\0")
     names = {Path(rel).name for rel in tracked if (root / rel).is_file()}
     lost |= {Path(rel).name: rel for rel in lost if rel.endswith(".md") and Path(rel).name not in names}  # a link inside the same folder
-    lost |= {f"make {name}": f"make {name}" for name in targets(old) - targets(new, root)}
-    if not lost:
-        return []
-    wanted = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, sorted(lost, key=len, reverse=True)))})(?![\w-])")
+    wanted = {re.escape(name): rel for name, rel in lost.items()} | more
+    wanted |= {rf"make (?:[a-z-]+\|)*{name}": f"make {name}" for name in targets(old) - targets(new, root)}  # also `make seal|unlock`
+    wanted = [(re.compile(rf"(?<![\w-])(?:{pattern})(?![\w-])"), what) for pattern, what in wanted.items()]
     # decisions are history, and the shared deny rules in the settings name what a project without sealed data lacks
     shared = {*drift.listed(new, ".foundation-managed"), ".copier-answers.yml", "docs/decisions.md", owned.SETTINGS}
     found = {}
@@ -163,9 +162,10 @@ def gone(root, old, new):
         if rel in shared or not (root / rel).is_file() or (root / rel).is_symlink():
             continue
         for n, line in enumerate((root / rel).read_text(errors="replace").splitlines(), 1):
-            for match in wanted.finditer(line):
-                found.setdefault((rel, lost[match[0]]), {})[str(n)] = True
-    return [f"{rel} names `{what}` (line {', '.join(lines)})" for (rel, what), lines in found.items()]
+            for pattern, what in wanted:
+                if pattern.search(line):
+                    found.setdefault((rel, what), {})[str(n)] = True
+    return [f"{rel} names `{what}` (line {', '.join(lines)})" for (rel, what), lines in sorted(found.items())]
 
 
 def description(answers, release, commit, touched, changelog, done, moved, names):
@@ -235,11 +235,11 @@ def has(template, pinned, release):
 def take(root, release, changed=()):
     """Update the clone at `root`: what updating.update says, what the one move of an old project leaves to look over, and which of its
     files name what is gone."""
-    moved, names = [], []
+    moved, names, more = [], [], first_move.GONE if first_move.is_due(drift.read_answers(root)) else {}
 
     def carry_over(*folders):
         done = first_move.carry_over(*folders, moved)
-        names.extend(gone(*folders))
+        names.extend(gone(*folders, more))
         return done
     return updating.update(root, release, carry_over, changed), moved, names
 

@@ -16,6 +16,7 @@ from foundation import drift, owned, policy  # noqa: E402
 FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^[ \t]*\[ *files *\][ \t]*(?:#.*)?\n(?:(?![ \t]*\[).*\n)*", re.MULTILINE)
 RULE = re.compile(r"^([a-z][a-z-]*):(?!=)((?:.*\\\n)*.*)\n((?:\t.*\n)+)", re.MULTILINE)
 
+GONE = {r"agent bundles?|agent\.(?:age|recipients)|B=agent": "agent bundle"}  # beside the files and make targets that are gone
 LEFT_OUT = ", only what is to do and what is newly allowed or refused (the rest is in CHANGELOG.md of repo-foundation)"
 
 
