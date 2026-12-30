@@ -21,9 +21,9 @@ for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "G
     os.environ.pop(_name, None)  # set by a hook or `git rebase --exec` in a worktree: the tests' git would write to the real repository
 
 
-def sh(cmd, cwd, check=True):
+def sh(cmd, cwd, check=True, timeout=None):
     # no global git config: a developer's own hooks, templates and identity stay out of the tests
-    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, check=False)
     if check and done.returncode:
         raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
@@ -430,12 +430,8 @@ class Render(unittest.TestCase):
         return config, log
 
     def hermetic(self, cmd, cwd, check=True):
-        """Like sh(), but with no global git config: the developer's own hooks and identity stay out."""
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120,
-                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, check=False)
-        if check and done.returncode:
-            raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
-        return done
+        """sh() with a time limit: a hung hook or gate fails the test instead of the run."""
+        return sh(cmd, cwd, check, timeout=120)
 
     def remote_for(self, dest):
         bare = self.tmp / "origin.git"
