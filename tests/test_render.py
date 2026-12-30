@@ -100,6 +100,8 @@ class Render(unittest.TestCase):
                 self.assertEqual((dest / "docs" / "keys-runbook.md").exists(), sealed)
                 self.assertEqual("  unlock  " in sh(["make"], dest).stdout, sealed)
                 self.assertEqual("[keys]" in (dest / "policy.toml").read_text(), sealed)
+                for step in ("gh repo create demo --private --source . --push", "the target `project-settings`"):
+                    self.assertIn(step, (dest / "README.md").read_text())
                 self.assertEqual("key-lists" in yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"], sealed)
                 for page in ("AGENTS.md", "README.md", "SECURITY.md", "docs/security.md"):
                     text = (dest / page).read_text()
