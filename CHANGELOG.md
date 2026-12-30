@@ -33,6 +33,8 @@ What moved:
   project can no longer do without one of the three. In `AGENTS.md`, a stricter rule of the project holds.
 - `tools/foundation/settings.json` has the shared deny rules and the guard's hook. An update puts them into `.claude/settings.json`, takes
   out those that the template dropped, and adds no permission.
+- `docs/guard.md` is one table: what is refused, and what to do instead. It says plainly that a Codex session has no guard until a person
+  adds `.codex/hooks.json` and trusts it there.
 - The guard goes on with a newer Python where `python3` is older than 3.11 (a Mac's Dock or launchd finds only Apple's). The hook entry stays.
 - `tools/foundation/policy.py` has the allow and deny lists of every project. `[files]` in `policy.toml` only adds to them.
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read, in a
@@ -100,7 +102,7 @@ Newly refused by the guard:
 - A write to sealed files by a pattern (`git rm '*.age'`), and to `.git/config`, `.git/hooks/` and `.git/info/scan-words`.
 - Only while there is something to lose: a command that deletes, moves or resets files (`rm -rf units/a`, `git clean -fdx`,
   `git worktree remove`, `git reset --hard`, `find . -delete`) and takes files in `unlocked/`, `private/` or `originals/`, or a sealed file that
-  is in no commit, with it, here or in another worktree. The refusal names the folders (`docs/guard.md`, "What a clean-up takes with it").
+  is in no commit, with it, here or in another worktree. The refusal names the folders (`docs/guard.md`).
   `rm -f *.toml` and `rm -rf *` are refused where they reach a file that a person changes.
 - While git is missing or slow: what needs its answer (a commit, a clean-up, an edit in another checkout). The refusal says so.
 - A recursive copy (`cp -r . /tmp/x`, `rsync -a`, `tar c`, `zip -r`) that takes files in `unlocked/`, `private/` or `originals/` along, and a command

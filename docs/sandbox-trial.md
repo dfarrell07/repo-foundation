@@ -1,7 +1,7 @@
-# Claude Code's sandbox (not switched on)
+# A trial of Claude Code's sandbox (not switched on)
 
 With `"sandbox": {"enabled": true}` in the settings, Claude Code runs the Bash commands of a session, and all that they start, inside an OS sandbox
-(Seatbelt on macOS, bubblewrap on Linux; "Bash sandboxing" in its documentation). It takes over the `Read` and `Edit` deny rules above, so an
+(Seatbelt on macOS, bubblewrap on Linux; "Bash sandboxing" in its documentation). It takes over the `Read` and `Edit` deny rules of the project, so an
 interpreter, a variable or a `make` recipe could not read `unlocked/`, `private/` and `originals/` either. It covers no file tool, no hook and no MCP server.
 That documentation says that it is no security boundary, and without `failIfUnavailable` a machine that lacks bubblewrap or socat runs every command
 without it, as may a command that failed inside. So it would come on top of the guard, not in its place.

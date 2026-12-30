@@ -731,7 +731,7 @@ def check_text(text):
         return ("sealing, unlocking and approving run in a person's terminal, not under an agent (a text that only names a step: "
                 "the Write tool, `git commit -F file`)")
     if COPIER.search(text):
-        return "an update of the shared files comes as a pull request that `make update-projects` in repo-foundation opens"
+        return "an update of the shared files comes as a pull request from repo-foundation"
     if CONFIG_WORD.search(text):
         return f"the approval store and identity files are for a person ({hint(text, DATA_HINTS)})"
     if KEY_WORD.search(text):
