@@ -6,7 +6,6 @@ the reason)."""
 
 import hashlib
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +21,6 @@ POLICY = policy.load(ROOT / "policy.toml")
 UNITS = POLICY["repo"]["units_dir"]
 MAX_BYTES = int(POLICY["files"]["max_mib"] * 1024 * 1024)
 ALLOWED = POLICY["files"]["allow"]
-PACKAGE = re.search(r"launch\.py tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
 TIMEOUT = 120
 UNIT = "e2e-unit"
 
@@ -67,8 +65,8 @@ class Repo:
         return self.git("commit", "-q", *flags, "-m", message)
 
     def check(self):
-        """What CI runs: the project's own check over the working tree."""
-        return self.run([sys.executable, "-m", f"tools.{PACKAGE}", "check"])
+        """What `make check` runs on the working tree."""
+        return self.run(["make", "check", f"PY={sys.executable}"])
 
 
 class HookCase(unittest.TestCase):
@@ -457,6 +455,14 @@ class PrePush(HookCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         gate = b.check()
         self.assertNotIn("not sealed to the current", gate.stdout + gate.stderr)
+
+    def test_a_warning_is_shown_once_by_make_check_and_by_the_commit_hook(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.bundle(self.a, "new keys\n")
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        for done in (self.a.check(), self.a.commit("Docs: add a note")):
+            self.assertEqual(done.stderr.count("still sealed to the old keys"), 1, done.stderr)
 
     def test_a_first_push_with_a_key_change_that_waits_names_the_missing_history(self):
         empty = self.tmp / "empty.git"

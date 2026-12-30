@@ -1,4 +1,4 @@
-"""The agent guard (tools/foundation/guard.py) and the settings that call it: docs/guard.md says what is and is not enforced."""
+"""The agent guard (tools/foundation/guard.py): docs/guard.md says what is and is not enforced."""
 
 import io
 import json

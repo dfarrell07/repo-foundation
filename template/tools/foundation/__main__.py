@@ -60,8 +60,6 @@ def check_all(root):
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")
                 found.append(f"{d.name}/{name}: {age.name} {said}")
             problems += found
-    for warning in warn_all(root):  # here, not in the command: `make check` and the hook call this function
-        print(f"warning: {warning}", file=sys.stderr)
     return problems
 
 
@@ -319,12 +317,15 @@ def cmd_approve(args):
     print("approved on this computer")
 
 
-def cmd_check(_args):
-    """What must hold whatever the project's own check does (`make check` and CI run this one first)."""
-    problems = policy.violations(policy.tracked(ROOT), policy.load(ROOT / "policy.toml")["files"], ROOT) + check_all(ROOT)
-    problems += owned.settings_problems(ROOT)
-    for problem in problems:
-        print(problem, file=sys.stderr)
+def cmd_check(args):
+    """What must hold whatever the project's own check does (`make check`, the commit hook and CI run this one first)."""
+    root = Path(args.content_root or ROOT).resolve()
+    files = policy.load(root / "policy.toml")["files"]
+    problems = policy.violations(policy.tracked(ROOT), files, root) + owned.settings_problems(root) + check_all(root)
+    if not policy.violations(["any/file.unlisted"], files):
+        problems.append("policy.toml: [files] allow lets every file in: name the kinds that belong here")
+    for line in [f"warning: {warning}" for warning in warn_all(root)] + problems:
+        print(line, file=sys.stderr)
     return 1 if problems else 0
 
 
@@ -366,7 +367,7 @@ def main(argv=None):
         parser.add_argument("bundle", choices=seal.BUNDLES)
         if flag:
             parser.add_argument(flag, action="store_true")
-    command("check", cmd_check)
+    command("check", cmd_check, "--content-root")  # an exported copy of the index (the commit hook)
     command("scan-message", cmd_scan_message, "file")
     command("scan-push", cmd_scan_push).add_argument("remote", nargs="?")
     command("scan-range", cmd_scan_range, "base", "head")

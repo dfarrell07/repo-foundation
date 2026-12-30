@@ -139,15 +139,14 @@ class Render(unittest.TestCase):
         for files, refused in (("allow = []\ndeny = []", {"a.csv", "a.key"}), ("", {"a.csv", "a.key"}),
                                ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"})):
             policy.write_text(text.replace("allow = []\ndeny = []", files, 1))
-            done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
-            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()}, refused, files)
+            done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()} - {"make"}, refused, files)
 
     def test_pre_commit_hook_runs_the_projects_own_package(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app")
         hook = (dest / ".githooks" / "pre-commit").read_text()
         self.assertIn("tools/foundation/launch.py tools.acme_app check", hook)
         self.assertNotIn("tools.house", hook)
-        self.assertNotIn("tools.foundation check", hook)
 
     def test_policy_allows_gitattributes_and_requirements_in(self):
         dest = self.copy("demo", project_name="demo")
@@ -966,17 +965,46 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("tools/foundation/scan is not a file of the engine", done.stderr)
 
-    def test_unlocked_data_is_refused_whatever_the_policy_says(self):
+    def test_private_data_and_keys_are_refused_whatever_the_policy_says(self):
         dest = self.copy("demo", project_name="demo")
         policy = dest / "policy.toml"
-        policy.write_text(policy.read_text().replace("allow = []", 'allow = ["**/*"]', 1))
-        note = dest / "units" / "a" / "Unlocked" / "human" / "x.md"
-        note.parent.mkdir(parents=True)
-        note.write_text("x\n")
+        policy.write_text(policy.read_text().replace("allow = []", 'allow = ["*.pem", "*.key", "identity*"]', 1))
+        names = ("units/a/Unlocked/human/x.md", "a/Private/x.md", "originals/x.md", "k/identity-b.md", "k/Server.pem", "server.key")
+        for name in names:
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            (dest / name).write_text("x\n")
         sh(["git", "add", "-f", "-A"], dest)
         done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("units/a/Unlocked/human/x.md: denied by policy", done.stdout + done.stderr)
+        for name in names:
+            self.assertRegex(done.stderr, rf"(?m)^{re.escape(name)}: denied by policy$")
+
+    def test_check_refuses_a_policy_that_allows_every_file(self):
+        dest = self.copy("demo", project_name="demo")
+        policy = dest / "policy.toml"
+        for pattern, fine in (("*.md", True), ("*", False), ("**", False), ("*.*", False)):
+            policy.write_text(re.sub(r"allow = \[.*", f'allow = ["{pattern}"]', policy.read_text(), count=1))
+            done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual((done.returncode == 0, "lets every file in" in done.stderr), (fine, not fine), pattern)
+
+    def test_the_commit_hook_and_make_check_run_the_engines_check_whatever_the_projects_own_check_does(self):
+        dest = self.hook_project()
+        (dest / "tools" / "demo" / "__main__.py").write_text("")
+        (dest / "units" / "a" / "sealed").mkdir(parents=True)
+        (dest / "units" / "a" / "sealed" / "human.age").write_text("not ciphertext\n")
+        (dest / "data.bin").write_text("x\n")
+        settings = dest / ".claude" / "settings.json"
+        fine = settings.read_text()
+        settings.write_text("{}\n")
+        sh(["git", "add", "-A"], dest)
+        settings.write_text(fine)  # what is staged counts
+        (dest / "units" / "a" / "sealed" / "human.age").unlink()
+        done = self.commit(dest, "Docs: a clean message")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not an age file", done.stderr)
+        self.assertIn('"Edit(/policy.toml)" is missing', done.stderr)
+        self.assertIn("data.bin: not allowed by policy.toml", done.stderr)
+        self.assertIn("data.bin: not allowed by policy.toml", sh(["make", "check"], dest, check=False).stderr)
 
     def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
         dest = self.copy("demo", project_name="demo")
@@ -1045,7 +1073,7 @@ class Render(unittest.TestCase):
         self.assertRegex(shared, r"(?m)^drift:.*\n\tsh \.githooks/manifest check")
         self.assertRegex(shared, r"(?m)^gate: drift check test lint")
         plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
-        for step in ("manifest check", "ruff check", "unittest discover"):
+        for step in ("manifest check", "tools.foundation check", "ruff check", "unittest discover"):
             self.assertIn(step, plan)
         self.assertIn("  install  ", sh(["make"], dest).stdout)  # help, whatever target the project puts first
         (dest / "Makefile").write_text("own: ## mine\n\ntest: own\n\tpytest\n\n" + project)
@@ -1145,7 +1173,7 @@ class Render(unittest.TestCase):
         self.assertFalse((dest / "tools" / "foundation" / "runs.py").exists())
         sh(["sh", ".githooks/manifest", "check"], dest)
         sh(["git", "add", "-A"], dest)
-        self.assertEqual(sh([sys.executable, "-m", "tools.demo", "check"], dest).returncode, 0)
+        self.assertEqual(sh(["make", "check", f"PY={sys.executable}"], dest).returncode, 0)
 
     def test_a_path_map_to_a_missing_file_fails(self):
         dest = self.copy("demo", project_name="demo")

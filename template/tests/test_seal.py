@@ -1181,10 +1181,8 @@ class Bundles(unittest.TestCase):
         git("fetch", "-q", "origin")
 
         def gate():
-            shown = io.StringIO()
-            with contextlib.redirect_stderr(shown), mock.patch.object(cli, "ROOT", self.tmp), \
-                    mock.patch.object(cli, "owners", return_value=OWNERS):
-                return [p for p in cli.check_all(self.tmp) if "human" in p], shown.getvalue()
+            with mock.patch.object(cli, "ROOT", self.tmp), mock.patch.object(cli, "owners", return_value=OWNERS):
+                return [p for p in cli.check_all(self.tmp) if "human" in p], "\n".join(cli.warn_all(self.tmp))
 
         rec = self.house / "sealed" / "human.recipients"
         old = rec.read_text()
@@ -1839,10 +1837,7 @@ class Bundles(unittest.TestCase):
         warned = seal.bundle_warnings(self.house, "human")  # allowed, but the old paper still opens the bundle: the gate says so
         self.assertEqual(len(warned), 1)
         self.assertIn("two recovery keys", warned[0])
-        shown = io.StringIO()
-        with contextlib.redirect_stderr(shown):
-            cli.check_all(self.tmp)  # what `make check` calls
-        self.assertIn("two recovery keys", shown.getvalue())
+        self.assertEqual(cli.warn_all(self.tmp), warned)  # what `make check` calls
         self.assertIn("remove-key", warned[0])
         third = keygen(self.tmp / "offline3.txt")
         seal.add_recipient(self.house, ["human"], "offline", "recovery", third)

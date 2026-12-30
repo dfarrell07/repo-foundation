@@ -63,7 +63,7 @@ class Entry(unittest.TestCase):
         self.assertNotIn("Traceback", done.stderr)
 
     def test_the_project_check_command_takes_only_check(self):
-        package = re.search(r"launch\.py tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
+        package = re.search(r"launch\.py tools\.(?!foundation )(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
         self.assertEqual(run(f"tools.{package}", "bogus").returncode, 2)
         done = run(f"tools.{package}", "check")
         self.assertRegex(done.stdout, r"check: \d+ problem")
