@@ -1251,7 +1251,7 @@ class Bundles(unittest.TestCase):
         engine.write_text("# engine changed\n")
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
-        self.assertIn("differ from HEAD", str(caught.exception))
+        self.assertIn("changed here and not committed: tools", str(caught.exception))
         # committed files of a unit that look like a repository of their own, one without any engine, do not answer for this one
         at = [f"--git-dir={self.house}"]
         git("init", "-q", "--bare", str(self.house))
@@ -1269,17 +1269,22 @@ class Bundles(unittest.TestCase):
         git("commit", "-q", "-m", "change the engine on a branch")
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
-        self.assertIn("origin/main", str(caught.exception))
+        self.assertIn("on main", str(caught.exception))
         git("replace", "refs/remotes/origin/main", "HEAD")  # what this computer shows in the place of main is not what was reviewed
-        with self.assertRaisesRegex(seal.SealError, "differ from origin/main"):
+        with self.assertRaisesRegex(seal.SealError, "this branch changes tools/foundation/seal.py"):
             seal.refuse_unreviewed_engine(self.house)
+        git("replace", "-d", "refs/remotes/origin/main")
         self.make()
         for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
-            with self.assertRaisesRegex(seal.SealError, "HEAD's engine files differ"):
+            with self.assertRaisesRegex(seal.SealError, "this branch changes tools/foundation/seal.py.*on main"):
                 operation()
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
         seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
+        git("reset", "-q", "--hard", "HEAD~1")
+        with self.assertRaisesRegex(seal.SealError, "main has a newer tools/foundation/seal.py: git pull"):  # nothing here to merge
+            seal.refuse_unreviewed_engine(self.house)
+        git("reset", "-q", "--hard", "origin/main")
         git("rm", "-q", "policy.toml")
         git("commit", "-q", "-m", "remove a file that main still has")
         with self.assertRaisesRegex(seal.SealError, "policy.toml"):

@@ -762,14 +762,18 @@ def refuse_unreviewed_engine(unit):
     dirty = _git_output(top, "status", "--porcelain", "--untracked-files=all", "--", *ENGINE_PATHS)
     if dirty:
         names = ", ".join(sorted({line[3:].split("/")[0] for line in dirty.splitlines()}))
-        raise SealError(f"engine files differ from HEAD ({names}): commit or revert them, and have the change reviewed on "
-                        "origin/main, before sealing or unlocking")
+        raise SealError(f"changed here and not committed: {names}. Sealing and unlocking run only with the tools and rules that are on "
+                        "main: undo the change, or get it merged to main and git pull")
     if _git(top, "rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode:
         raise SealError("no origin/main to compare the engine files with (git fetch origin); refusing")
     changed = _git_output(top, "diff", "--name-only", "refs/remotes/origin/main", "HEAD", "--", *ENGINE_PATHS).split()
     if changed:
-        raise SealError(f"HEAD's engine files differ from origin/main ({', '.join(changed[:3])}): merge the reviewed change into main and "
-                        "pull it before sealing or unlocking")
+        what = ", ".join(changed[:3]) + ", ..." * (len(changed) > 3)
+        ours = _git(top, "diff", "--name-only", "refs/remotes/origin/main...HEAD", "--", *ENGINE_PATHS)
+        if not ours.returncode and not ours.stdout:  # as after each update of the shared files
+            raise SealError(f"main has a newer {what}: git pull (on a branch: git merge origin/main), then repeat this step")
+        raise SealError(f"this branch changes {what}. Sealing and unlocking run only with the tools and rules that are on main: get the "
+                        "change merged to main and git pull")
 
 
 def exclude_from_backup(folder):
