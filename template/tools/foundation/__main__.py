@@ -35,8 +35,11 @@ def unit_dir(root, unit):
     base = Path(root) / seal.units_dir(root)
     if not unit:
         found = sorted(p.name for p in base.glob("*/") if p.is_dir()) if base.is_dir() else []
+        if not found:
+            raise seal.SealError(f"there is no {seal.UNIT_WORD} yet: mkdir -p {seal.units_dir(root)}/first, then docs/keys-runbook.md, "
+                                 "section 'First setup'")
         if len(found) != 1:
-            raise seal.SealError(f"which {seal.UNIT_WORD}? UNIT=<{' or '.join(found) or 'none exists yet'}>")
+            raise seal.SealError(f"which {seal.UNIT_WORD}? UNIT=<{' or '.join(found)}>")
         unit = found[0]
     if not re.fullmatch(r"[a-z][a-z0-9_-]*", unit):
         raise seal.SealError(f"the {seal.UNIT_WORD} id is lowercase letters, digits, dashes and underscores")
@@ -90,7 +93,7 @@ def setup_warnings(root):
         yield "this checkout does not run the git hooks, so no commit or push is scanned: make install-git"
     if not any(file.is_file() for file in guard.words_files(root)) and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
         yield (f"no {guard.words_files(root)[0]} on this computer: no scan looks for your private words "
-               "(docs/keys-runbook.md, section 'A new computer')")
+               "(docs/guard.md, section 'Private words')")
     if not policy.answers()["private_files"]:  # what lies there on purpose must not go into a file that everybody may read
         return
     ignored = guard.git_says(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ":(exclude).venv",
@@ -182,7 +185,7 @@ def cmd_scan_message(args):
 def need_person():
     if not sys.stdin.isatty() or os.environ.get("CLAUDECODE"):
         raise seal.SealError("this step is for a person at a terminal, with no agent program running")
-    seal.refuse_beside_agents("this step waits")
+    seal.refuse_beside_agents("this step is refused")
 
 
 def owner_bundles(unit):
@@ -217,7 +220,8 @@ def cmd_add_yubikey(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
     if args.owner not in owners():
-        raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
+        raise seal.SealError(f"{f'unknown owner {args.owner}' if args.owner else 'say whose key it is, OWNER=<name>'}: policy.toml [keys] "
+                             f"owners has {', '.join(owners()) or 'nobody yet'}; a new name goes there first, on main")
     entries = human_keys(d)
     kind = "spare" if any(entry[:2] == (args.owner, "primary") for entry in entries) else "primary"  # both open the same
     input(f"Plug in only the key to enroll ({args.owner} {kind}), then press Enter. It will ask for a PIN, then a touch. ")
@@ -323,12 +327,14 @@ def cmd_remove_key(args):
                 todo[root] = steps
         except (seal.SealError, OSError, ValueError) as e:
             unread.append(f"{e}: correct it, then there, if it has this key: make remove-key KEY={key[-8:]}")
+    if todo and not args.all:  # said now: once the key is gone here, ALL=1 finds it no more
+        print(f"Other projects on this computer have this key too: {len(todo)}. With ALL=1 this command goes on there: Ctrl-C, and add it.")
     if input(f"Remove {seal.shown(owner, kind, key)} from {', '.join(places)}? Type its last 8 characters: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing removed")
     for place, *entry, note in seal.remove_key(ROOT, key, owners(), stays):
         print(f"REMOVED {place}: {seal.shown(*entry)}  ({note})")
-    print("Next: make seal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
-    print("older backups. Change what the key could read. Another checkout of this project needs a git pull after that.")
+    print("Next: make seal (with any key that was listed until now), commit the changed files in sealed/, make backup, and destroy the")
+    print("older backups, which the key opens. Change what it could read. Another checkout of this project needs a git pull after that.")
     if stays:
         print("The other projects keep this paper. Mind where the new one goes: docs/keys-runbook.md, \"An owner leaves\".")
     elif leaves:
@@ -336,7 +342,7 @@ def cmd_remove_key(args):
     if args.all:
         return run_all([(ROOT, "seal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
     if todo:
-        print("Other projects on this computer have the same key. In each (with ALL=1, make remove-key does all of it at once):")
+        print("Other projects on this computer have the same key. What is left to do there:")
     print("".join(f"  {as_line(root, steps)}\n" for root, steps in todo.items()), end="")
     if unread:
         print("\n  ".join(["Not looked at:", *unread]))
@@ -382,7 +388,7 @@ def cmd_recovery_key(args):
     print(block)
     print("Now prove the paper: type the same passphrase once more; the block is decrypted again and compared.")
     seal.verify_paper(block, secret)
-    print(f"The paper decrypts back to the key: {seal.shown('offline', 'recovery', pub)}")
+    print(f"The paper decrypts back to the key: {seal.shown('offline', 'recovery', pub)}\nWrite this fingerprint on it.")
     add_and_say_next(d, [("offline", "recovery", pub)])
     if [kind for _, kind, _ in human_keys(d)].count("recovery") > 1:
         print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make seal.")
@@ -458,7 +464,8 @@ def cmd_seal(args):
         approve_waiting(d)
     for d, name in first:
         seal.make_unlocked(d)  # made by hand, it would be open to others, and in Time Machine
-        said = f"{d.name}/{name}: put the files into {seal.paths(d, name)[2].relative_to(ROOT)}/, then make seal, make lock"
+        said = (f"{d.name}/{name}: mkdir {seal.paths(d, name)[2].relative_to(ROOT)}, put the files into it, then make seal, make lock, and "
+                f"commit {d.relative_to(ROOT)}/sealed")
         print(seal.typed(said, d, name))
     wrote = False
     for d, name in bundles:
@@ -468,7 +475,8 @@ def cmd_seal(args):
             except seal.SealError as e:
                 raise seal.SealError(f"{d.name}/{name}: {e}") from e
             if now:
-                print(f"{d.name}/{name}: sealed, to {seal.named(human_keys(d))}")
+                files = f" {len(seal.read_tree(seal.paths(d, name)[2]))} files" if (d, name) in unlocked else ""
+                print(f"{d.name}/{name}: sealed{files}, to {seal.named(human_keys(d))}")
             wrote |= now
     if wrote:
         print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now.")
@@ -483,7 +491,8 @@ def cmd_unlock(args):
     d = unit_dir(ROOT, args.unit)
     approve_waiting(d)
     files = seal.unlock(d, args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
-    print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
+    folder = seal.paths(d, args.bundle)[2].relative_to(ROOT)
+    print(f"unlocked {len(files)} files into {folder}/ (make seal after a change, make lock when done)")
 
 
 def cmd_lock(args):
@@ -496,6 +505,8 @@ def cmd_lock(args):
 
 def backup_folder(dest):
     """Each project's own folder on the disk that holds the backups: the units of two projects often have the same names."""
+    if not dest:
+        raise seal.SealError("DEST=<a folder outside this repository> is missing: where the backup lies")
     return Path(dest) / seal.PROJECT
 
 
@@ -546,9 +557,9 @@ def main(argv=None):
     except (seal.SealError, OSError, ValueError) as e:  # a full disk, a folder or a list of words that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
-    except EOFError:  # Ctrl-D at a question
-        print("\nerror: the question got no answer, so the step stopped there", file=sys.stderr)
-        return 1
+    except (KeyboardInterrupt, EOFError):  # Ctrl-C or Ctrl-D at a question
+        print("\nstopped", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

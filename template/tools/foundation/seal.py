@@ -294,7 +294,7 @@ def check_bundle(unit, name, owners):
             problems.append(f"{where}: {age.name} is sealed to {stanza_count(data)} keys but recipients lists {len(entries)}"
                             " (re-seal: make seal)")
     elif entries:
-        problems.append(f"{where}: recipients without {age.name}")
+        problems.append(f"{where}: {rec.name} without {age.name}: nothing is sealed to these keys yet (make seal)")
     return problems
 
 
@@ -954,7 +954,7 @@ def unlock(unit, name, identity, owners):
     if not approved(unit, name):
         raise SealError(f"{rec.name} was not approved on this computer: start again, and it shows its keys")
     if plain.exists():
-        raise SealError(f"{plain} is already unlocked (make lock first)")
+        raise SealError(f"already unlocked, the files are in {plain}: make seal after a change, make lock when done")
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
     files = decrypted(unit, name, cipher, identity)
     refuse_beside_agents(f"{name} data stays locked")  # a timer may have started one while the YubiKey waited
@@ -1179,9 +1179,11 @@ def add_recipients(unit, names, entries):
 
 def keys_from(root, source):
     """(unit folder, its list) that `source` names: a unit of this project, a unit's folder, or a checkout whose units share one list."""
+    if not source:
+        raise SealError(f"say where the keys are: FROM=<a {UNIT_WORD} of this project, or the folder of another project>")
     path = Path(source).expanduser().absolute()  # whole: ALL=1 names it to steps that run in other checkouts
-    found = [d for d in (Path(root) / units_dir(root) / source, path) if source and paths(d, "human")[1].is_file()][:1]
-    if source and not found and path.is_dir():
+    found = [d for d in (Path(root) / units_dir(root) / source, path) if paths(d, "human")[1].is_file()][:1]
+    if not found and path.is_dir():
         found = [unit for unit, name, _ in key_lists(path / units_dir(path)) if name == "human"]
     if not found:
         raise SealError(f"no human.recipients in {source!r}: FROM= is a {UNIT_WORD} of this project, or a checkout of another one")

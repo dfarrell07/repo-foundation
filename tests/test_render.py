@@ -314,7 +314,7 @@ class Render(unittest.TestCase):
         for ci, wanted, said in (("", "", [f"{tool} is not installed, skipped" for tool in ("actionlint", "zizmor", "gitleaks")]),
                                  ("true", "", ["actionlint is not installed and CI or"]), ("", "1", ["actionlint is not installed and CI or"])):
             env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": ci, "LINT_EXTRA_REQUIRE": wanted}
-            done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env, check=False)
+            done = subprocess.run(["make", "lint-extra", "PY=x/python"], cwd=dest, capture_output=True, text=True, env=env, check=False)
             self.assertEqual(done.returncode == 0, len(said) == 3, done.stderr)
             for text in said:
                 self.assertIn(text, done.stdout + done.stderr)
@@ -427,7 +427,8 @@ class Render(unittest.TestCase):
         said = sh(["make", "seal"], work, check=False).stderr  # only with the .venv of its own checkout
         self.assertIn(f"the key and sealing steps run in the main checkout: {dest}.", said)
         shutil.rmtree(dest / ".venv")
-        self.assertIn("this checkout has no .venv: make install.", sh(["make", "unlock"], dest, check=False).stderr)
+        for target in ("unlock", "gate"):
+            self.assertIn("this checkout has no .venv: make install.", sh(["make", target], dest, check=False).stderr)
 
     def test_copier_does_not_go_into_the_venv_of_the_gate(self):
         dest = self.hook_project()

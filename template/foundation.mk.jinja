@@ -4,7 +4,7 @@
 VENV = .venv/bin/python
 # A git worktree without a .venv uses the one of the main checkout, as the git hooks do. sed: its path may hold a space
 MAIN_PY = $(shell p=$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && p=$${p%/*}/$(VENV) && [ -x "$$p" ] && printf %s "$$p" | sed 's|[^[:alnum:]/._-]|\\&|g')
-PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(VENV))
+PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(error this checkout has no .venv: make install))
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
@@ -19,7 +19,7 @@ install: ## create .venv from the pinned requirements and install the git hooks
 	$(PYTHON) -m venv $$(.venv/bin/python -c '' 2>/dev/null || echo --clear) .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
-	$(MAKE) install-git
+	$(MAKE) --no-print-directory install-git
 
 lock-deps: ## pin what requirements-dev.in names in requirements-dev.txt, with hashes; a pin that still fits stays (needs uv)
 	uv pip compile --quiet --universal --python-version 3.12 --generate-hashes --output-file=requirements-dev.txt requirements-dev.in

@@ -1709,6 +1709,21 @@ class Bundles(unittest.TestCase):
         self.assertIn("make seal", shown)
         self.assertNotIn(key, self.recipients_text())
 
+    def test_ctrl_c_and_a_missing_word_end_a_command_in_a_line(self):
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house):
+            for answer, words, status, said in ((KeyboardInterrupt, ["unlock", "human"], 130, "stopped"), (EOFError, ["unlock", "human"], 130, "stopped"),
+                                                (None, ["backup", ""], 1, "DEST=<a folder outside"),
+                                                (None, ["verify-backup", ""], 1, "DEST=<a folder outside"),
+                                                (None, ["add-yubikey", ""], 1, "say whose key it is, OWNER=<name>: policy.toml [keys] owners has alpha")):
+                with self.subTest(words=words), mock.patch("builtins.input", side_effect=answer), mock.patch.object(cli, "owners", return_value=OWNERS), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli.main(words), status)
+                    self.assertIn(said, err.getvalue())
+        with self.assertRaisesRegex(seal.SealError, rf"no {seal.UNIT_WORD} yet: mkdir -p {UNITS}/first, then .*First setup"):
+            (self.tmp / "new" / "tools" / "foundation").mkdir(parents=True)
+            shutil.copy(ROOT / "tools" / "foundation" / "project.toml", self.tmp / "new" / "tools" / "foundation")
+            cli.unit_dir(self.tmp / "new", "")
+
     def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
         with mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
@@ -1917,20 +1932,20 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("refused: not approved", sealed("no"))
         self.assertFalse(folder.exists())
         with mock.patch.object(seal, "exclude_from_backup") as excluded:
-            self.assertIn(f"put the files into {UNITS}/first/unlocked/human/, then make seal", sealed("yes"))
+            self.assertIn(f"mkdir {UNITS}/first/unlocked/human, put the files into it, then make seal", sealed("yes"))
             self.assertEqual((mode(folder), excluded.call_args_list), (0o700, [mock.call(folder)]))
         self.round_trip(self.first, "one")
         self.assertFalse(folder.exists())
         self.assertIn("nothing to do", sealed())
         self.assertFalse(folder.exists())
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
-        self.assertIn(f"put the files into {UNITS}/first/unlocked/inventory/", sealed("yes", bundle="inventory"))
+        self.assertIn(f"mkdir {UNITS}/first/unlocked/inventory, put the files into it", sealed("yes", bundle="inventory"))
         self.assertEqual(mode(folder), 0o700)
         folder.rmdir()
         (folder / "inventory").mkdir(parents=True)
         folder.chmod(0o755)
         (folder / "inventory" / "a.txt").write_text("cable: attic")
-        self.assertIn("first/inventory: sealed, to", sealed(bundle="inventory"))
+        self.assertIn("first/inventory: sealed 1 files, to", sealed(bundle="inventory"))
         self.assertEqual(mode(folder), 0o700)
 
     def test_unlock_asks_about_a_list_that_is_new_to_this_computer(self):
@@ -2024,9 +2039,9 @@ class OneSetOfKeys(unittest.TestCase):
         self.first_unit()
         second = self.unit(self.one, "second")
         new = self.unit(self.two, "a")
-        for source in ("", "nowhere", str(self.two)):
+        for source, said in (("", "say where the keys are: FROM="), ("nowhere", "FROM= is a"), (str(self.two), "FROM= is a")):
             with self.subTest(source=source):
-                self.assertIn("FROM= is a", self.take(new, source))
+                self.assertIn(said, self.take(new, source))
         (second / "sealed" / "human.recipients").write_text(f"# alpha primary\nage1tagpq1{'q' * 60}\n")
         self.assertIn(f"differ; name one: FROM={self.first}", self.take(new, self.one))
         self.assertIn("age refuses to seal to; nothing added", self.take(second, "first"))
@@ -2183,7 +2198,7 @@ class OneSetOfKeys(unittest.TestCase):
         note.write_text("an edit")
         before = seal.paths(second, "human")[0].read_bytes()
         said = self.seal_all()
-        self.assertTrue("first/human: sealed, to" in said and "second/human: sealed, to" in said, said)
+        self.assertTrue("first/human: sealed, to" in said and "second/human: sealed 1 files, to" in said, said)
         self.assertEqual(note.read_text(), "an edit")
         self.assertNotEqual(seal.paths(second, "human")[0].read_bytes(), before)
         self.assertIn("nothing to do", self.seal_all())
@@ -2460,7 +2475,7 @@ class OneSetOfKeys(unittest.TestCase):
         with (self.tmp / "alpha-primary").open("a") as held:
             held.write("\nmade-for-something-else")  # age asks the plugin about each key of the YubiKey
         self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, self.first, bundle="human"))
-        self.assertIn("first/human: sealed, to", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        self.assertIn("first/human: sealed 1 files, to", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
         self.step(cli.cmd_lock, self.first, bundle="human", discard=False)
         self.assertIn("refused: age failed", self.step(cli.cmd_unlock, self.first, bundle="human"))
         plug_in(self.tmp, "alpha-spare")
@@ -2585,12 +2600,6 @@ class Pure(unittest.TestCase):
                 cli.need_person()
         with mock.patch.object(cli.sys.stdin, "isatty", return_value=False), self.assertRaises(seal.SealError):
             cli.need_person()
-
-    def test_a_question_that_gets_no_answer_ends_the_step_without_a_traceback(self):
-        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=Path("x")), \
-                mock.patch.object(cli, "approve_waiting", side_effect=EOFError), contextlib.redirect_stderr(io.StringIO()) as said:
-            self.assertEqual(cli.main(["unlock", "human"]), 1)
-        self.assertIn("the question got no answer", said.getvalue())
 
     def test_unlock_needs_a_person_at_a_terminal(self):
         with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")), self.assertRaisesRegex(seal.SealError, "for a person"):
