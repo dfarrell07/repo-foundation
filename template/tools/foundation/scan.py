@@ -31,6 +31,9 @@ FILE_SHAPES = (
     ("a GitHub token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
      re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
     ("a Slack token", tuple(f"xox{kind}-" for kind in "abeprs"), re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}")),
+    # 20 or more key characters with a digit and a letter among them: `sk-learn-pipeline-helpers` in prose has no digit
+    ("an API key (sk-...)", ("sk-",),
+     re.compile(r"\bsk-(?:(?:ant|proj)-)?(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")),
 )
 
 TEXT_SUFFIXES = (".md", ".yml", ".yaml", ".toml", ".txt", ".json")
@@ -55,22 +58,12 @@ def secret_kinds(text):
     return [kind for kind, fixed, pattern in FILE_SHAPES if any(part in text for part in fixed) and pattern.search(text)]
 
 
-def secret_files(root):
-    """(path, kind) for the files under `root` (the tracked ones; every file of an exported copy that has no .git) that hold a
-    private key or a token. A hard failure wherever it is: a published secret is lost for good."""
-    tracked = tracked_paths(root)
-    if tracked is None:
-        tracked = {p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and not p.is_symlink()}
-    out = []
-    for p in sorted(tracked):
-        path = Path(root) / p
-        try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 20 * 1024 * 1024:
-                continue
-            out += [(p, kind) for kind in secret_kinds(path.read_bytes().decode("latin-1"))]
-        except OSError:
-            continue
-    return out
+def secret_files(root, paths):
+    """(path, kind) for those of the repo-relative `paths`, read under `root`, that hold a private key or a token. A hard failure wherever
+    it is: a published secret is lost for good. A file that cannot be read raises."""
+    files = ((path, Path(root) / path) for path in sorted(paths))
+    return [(path, kind) for path, file in files if file.is_file() and not file.is_symlink()
+            for kind in secret_kinds(file.read_bytes().decode("latin-1"))]
 
 
 # Between the words of a phrase in a file: at most one line break, and the next line may go on as a comment or a quote, not as a list item
@@ -124,8 +117,6 @@ def word_files(root, paths, words):
 MESSAGE_SHAPES = (
     *((kind, pattern) for kind, _, pattern in FILE_SHAPES),
     ("an age plugin identity", re.compile(r"AGE-PLUGIN-[A-Z0-9]+-1[A-Z0-9]{8,}")),
-    # 20 or more key characters with a digit and a letter among them: `sk-learn-pipeline-helpers` in prose has no digit
-    ("an API key (sk-...)", re.compile(r"\bsk-(?:(?:ant|proj)-)?(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")),
     ("a JSON web token", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     ("a credential in a URL", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]{3,}@")),
 )

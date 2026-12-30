@@ -166,6 +166,7 @@ class CommitHook(HookCase):
         self.a.write(rel, b"x" * (MAX_BYTES + 1))
         self.a.ok("add", rel)
         self.a.write(rel, b"x")  # the working copy is small again; what is staged is not
+        self.a.ok("update-index", "--skip-worktree", rel)  # how a local edit is hidden, and what a sparse checkout leaves out
         self.refused(self.a, f"{rel}: larger than")
 
     def test_a_secret_is_refused_also_when_the_temporary_folder_lies_in_another_repository(self):
@@ -229,6 +230,7 @@ KEY = "AGE-SECRET-KEY-1" + "QQQQQQQQQQQQQQQQQQQQQQQQ"  # shaped like an age secr
 SECRETS = {  # invented, and built from parts: this file must not hold one
     "an age secret key": KEY, "a private key block": "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "an AWS access key id": "AKIA" + "Q7" * 8,
     "a GitHub token": "ghp_" + "a1B2c3D4" * 5, "a Slack token": "xoxb-" + "1234567890-abc",
+    "an API key (sk-...)": "sk-" + "ant-api03-" + "a1B2c3D4" * 5,
 }
 SEALED = f"{UNITS}/{UNIT}/sealed"
 
@@ -285,6 +287,15 @@ class PrePush(HookCase):
         self.assertEqual(self.a.commit().returncode, 0)
         done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_commit_is_read_as_it_is_pushed_not_as_git_replace_shows_it(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.a.ok("commit", "-q", "-m", "Docs: a note")
+        clean = self.a.ok("rev-parse", "HEAD")
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.a.ok("replace", "HEAD", clean)
+        self.assertIn("adds an age secret key", self.push().stderr)
 
     def test_a_secret_key_in_a_file_with_nul_bytes_is_refused(self):
         self.past_the_hooks("notes/a.md", b"\0\0" + KEY.encode() + b"\0\n")  # git would print only "Binary files differ"

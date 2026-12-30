@@ -1171,16 +1171,6 @@ class Bundles(unittest.TestCase):
         self.assertIn("left by a write that was cut short: delete it", found[0])
         self.assertIn("notes.tmp: only", found[1])
 
-    def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
-        (self.tmp / "notes").mkdir()
-        for kind in ("", "PQ-"):  # a classic key and a post-quantum one, as age-keygen prints them
-            with self.subTest(kind=kind):
-                fake = f"AGE-SECRET-KEY-{kind}1" + "Q" * 20
-                (self.tmp / "notes" / "todo.bin").write_bytes(b"\x00\x01 " + fake.encode() + b" \x02")
-                problems = cli.check_all(self.tmp)
-                self.assertTrue(any("notes/todo.bin" in p and "age secret key" in p for p in problems), problems)
-                self.assertNotIn(fake, "\n".join(problems))
-
     def git_checkout(self):
         """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""
         env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
@@ -1440,13 +1430,6 @@ class Bundles(unittest.TestCase):
 
     # --- review of the first engine commits: owners, comments, proofs, the CLI order of key steps ---
 
-    def second_house(self):
-        other = self.tmp / UNITS / "y"
-        (other / "sealed").mkdir(parents=True)
-        for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
-            add_key(other, ["human"], who, kind, self.keys[who][1])
-        return other
-
     def policy_with_owners(self, line='owners = ["alpha", "beta"]'):
         (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\n{line}\n')
 
@@ -1639,10 +1622,6 @@ class Bundles(unittest.TestCase):
     # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
 
     # --- the optional inventory bundle (owner-only, like human) ------------------------------------------------------
-
-    def bundle_problems(self):
-        """check_all without the findings about the test's own identity files, which sit in the scanned folder."""
-        return [p for p in cli.check_all(self.tmp) if "holds an age secret key" not in p]
 
     def with_inventory(self, content="box-ab12: cables\n"):
         """A unit with both owner-only bundles sealed and locked."""

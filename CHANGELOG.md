@@ -26,11 +26,11 @@ To do, only where it applies:
   other blocks every merge.
 - Code under `tools/`: `launch.py` no longer finds a module at the top of the repository (move it under `tools/`), nor runs
   `tools/__init__.py`, and `multiprocessing` needs the `fork` method there. Import the scan as `tools.foundation.scan`, not by its path;
-  `names_inventory_id` is `scan_name` now, and `secret_key_files` is `secret_files`, which returns (path, kind).
+  `names_inventory_id` is `scan_name` now, and `secret_key_files` is `secret_files(root, paths)`, which returns (path, kind).
 - The project's own `check` may drop its calls of `policy.violations` and `foundation.check_all`, and its checks of what lies in `sealed/`
   or of sealed files elsewhere: the engine's check runs before it.
 - CI no longer installs `age`: a test of the project that needs it installs or skips.
-- A test or page that holds a private key block or an AWS, GitHub or Slack token builds it from parts.
+- A test or page that holds a private key block, an AWS, GitHub or Slack token or an `sk-` API key builds it from parts.
 - Unattended runs load only the project's settings: a run that relied on an "always allow" answer in `.claude/settings.local.json` gets the
   rule in `.claude/settings.json` or in `allowed`. TERM or HUP to a runner ends its run (exit status 143 or 129); a refused login or a rate
   limit is an "error". No run and no alert starts while a sealed bundle is unlocked in any project on the computer, or a damaged list of
@@ -65,7 +65,7 @@ Newly refused by the gate, the commit hook and CI:
 - A file or folder in `tools/foundation/` that is not the template's.
 - A private word in the name or the text of a tracked file, on a computer that has a list of them, unless `private_files` is true. One list
   now serves every project there, `~/.config/foundation/scan-words`, beside that of a clone in `.git/info/`.
-- A private key block or an AWS, GitHub or Slack token in a tracked file or a pushed diff.
+- A private key block, an AWS, GitHub or Slack token or an API key that starts with `sk-` in a tracked file or a pushed diff.
 - In `sealed/`: a list of keys with a comment that the tool does not write, and an `.age` or `.sealed-to` file that carries text beside what
   it does. A `*.age`, `*.recipients` or `*.sealed-to` anywhere else.
 - In CI also: a move of `_commit` in `.copier-answers.yml` to anything but a newer release, any line there that is not a plain `key: value`,

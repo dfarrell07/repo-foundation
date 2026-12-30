@@ -23,7 +23,8 @@ class HistoryError(Exception):
 
 def git(root, *args):
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=120, check=False)
+        # what `git replace` puts in the place of a commit stays on this computer: the push sends the original
+        done = subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args], capture_output=True, timeout=120, check=False)
     except (OSError, subprocess.SubprocessError) as e:
         raise HistoryError(f"git {args[0]} could not run: {e}") from e
     if done.returncode:
