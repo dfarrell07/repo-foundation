@@ -116,14 +116,6 @@ class Owned(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("call it `my-check` and add the line `check: my-check`", done.stderr)
 
-    def test_the_gate_names_deny_rules_that_are_for_another_folder_than_the_sealed_data(self):
-        for units, problems in (("units", 0), ("cars", 1)):
-            (self.tmp / "policy.toml").write_text((self.dest / "policy.toml").read_text().replace('"units"', f'"{units}"'))
-            found = self.problems(self.shared)
-            self.assertEqual(len(found), problems, found)
-        self.assertIn("units_dir is 'cars', but the deny rules", found[0])
-        self.assertIn("put the old name back here, then `make change-answers NAME=demo units_dir=cars`", found[0])  # the hook refuses the rest
-
     def test_make_check_fails_without_a_shared_deny_rule(self):
         settings = self.dest / ".claude" / "settings.json"
         self.addCleanup(settings.write_text, settings.read_text())

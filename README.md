@@ -19,7 +19,8 @@ passes only what the owner said. Only a project with sealed data still needs a p
 Two questions decide what a project gets, and the command wants both answered. `sealed`: it will hold data that would do harm if it were
 published, sealed to the owners' YubiKeys and closed to agents. `private_files`: its plain files hold private data that agents may read, so a
 push to a public repository is refused (always false with `PUBLIC=1`). The others are in [copier.yml](copier.yml) and have defaults. What the
-owner named for the start goes into `policy.toml` at once: `file_kinds="*.csv *.pdf"`, `hosts="example.org"`, `websearch=true`.
+owner named for the start goes into `policy.toml`, where a person changes it later: `file_kinds="*.csv *.pdf"`, `hosts="example.org"`,
+`websearch=true`, `owners="ada bob"`.
 
 `make change-answers NAME=car sealed=true` changes an answer later: it opens a pull request in the project that has everything the other
 answer brings, and says whether that loosens anything.

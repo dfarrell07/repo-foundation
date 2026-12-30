@@ -59,7 +59,6 @@ Newly refused by the gate, the commit hook and CI:
   command (`Bash`, `Bash(*)`, `Bash(bash:*)`).
 - A recipe in the `Makefile` for a target of `foundation.mk`, as `test:`: make leaves it out, so those tests never ran. Call it `my-test`
   and add the line `test: my-test`; the packages of a recipe for `install` go into `requirements-dev.in`.
-- A `units_dir` in `policy.toml` that is not the one in `.copier-answers.yml`: the deny rules protect the other folder.
 - Whatever `policy.toml` allows: a path in `unlocked/`, `private/` or `originals/`, a file named `identity*`, `*.pem` or `*.key`, a tracked
   `.venv/`, and an `allow` list that lets every file in.
 - A file or folder in `tools/foundation/` that is not the template's.
@@ -96,6 +95,9 @@ Newly refused by the guard (`docs/guard.md` has the whole table, with what to do
 What moved:
 - `AGENTS.md`, `.gitignore` and `.gitattributes` hold a marked block that an update rewrites and CI compares; the rest is the project's. An
   update puts the shared deny rules and the guard's hook into `.claude/settings.json`, and no permission.
+- The project's name, `units_dir`, `unit_word` and `env_prefix` are in `tools/foundation/project.toml`, a shared file, and no longer in
+  `policy.toml`; `make change-answers` changes them, and code of the project gets the folder from `seal.units_dir(root)`. The other way
+  round, `policy.toml` alone holds `owners` and `github` now: they are no questions of the template any more.
 - `[files]` in `policy.toml` only adds to the lists of every project (`tools/foundation/policy.py`). `[repo] github` names the owners'
   accounts.
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read,

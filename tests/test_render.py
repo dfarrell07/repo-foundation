@@ -104,8 +104,8 @@ class Render(unittest.TestCase):
                 (dest / "note.md").write_text("AKIA" + "ABCDEFGHIJKLMNOP\n")
                 sh(["git", "add", "-A"], dest)
                 self.assertIn("an AWS access key id", self.commit(dest, "Docs: a note").stderr)
-                self.assertEqual(tomllib.loads((dest / "tools" / "foundation" / "project.toml").read_text()),
-                                 {"sealed": sealed, "private_files": private_files})
+                said = tomllib.loads((dest / "tools" / "foundation" / "project.toml").read_text())
+                self.assertEqual((said["sealed"], said["private_files"], "units_dir" in said), (sealed, private_files, sealed))
                 self.assertEqual((dest / "docs" / "keys-runbook.md").exists(), sealed)
                 self.assertEqual("  unlock  " in sh(["make"], dest).stdout, sealed)
                 self.assertEqual("[keys]" in (dest / "policy.toml").read_text(), sealed)
@@ -197,13 +197,17 @@ class Render(unittest.TestCase):
         sh(["make", "drift"], dest)
 
     def test_the_answers_reach_the_files_that_need_them(self):
-        names = [c * 20 for c in "abcdef"]
-        dest = self.copy("acme-app", project_name="acme-app", env_prefix="ACME", unit_word="case", units_dir="plots", owners=", ".join(names),
-                         github="Alpha-1,beta")
-        policy = tomllib.loads((dest / "policy.toml").read_text())
-        self.assertEqual(policy["repo"], {"name": "acme-app", "env_prefix": "ACME", "unit_word": "case", "units_dir": "plots", "github": ["Alpha-1", "beta"]})
-        self.assertEqual(policy["keys"]["owners"], names)
-        for path, text in ((".copier-answers.yml", f"owners: {', '.join(names)}\n"),  # the drift check refuses a wrapped value
+        (self.tpl / "copier.yml").write_text((self.tpl / "copier.yml").read_text() + "\nwords:\n  type: str\n")
+        sh(["git", "commit", "-qam", "a question"], self.tpl)
+        words = " ".join(c * 20 for c in "abcdef")
+        dest = self.copy("acme-app", "HEAD", project_name="acme-app", env_prefix="ACME", unit_word="case", units_dir="plots", owners="alpha beta",
+                         github="Alpha-1 beta", words=words)
+        said = tomllib.loads((dest / "tools" / "foundation" / "project.toml").read_text())
+        self.assertEqual(said, {"name": "acme-app", "sealed": True, "private_files": False, "env_prefix": "ACME", "unit_word": "case", "units_dir": "plots"})
+        policy = tomllib.loads((dest / "policy.toml").read_text())  # what a person edits is there alone
+        self.assertEqual((policy["repo"], policy["keys"]["owners"]), ({"github": ["Alpha-1", "beta"]}, ["alpha", "beta"]))
+        self.assertNotIn("alpha", (dest / ".copier-answers.yml").read_text().lower())
+        for path, text in ((".copier-answers.yml", f"words: {words}\n"),  # the drift check refuses a wrapped value
                            (".claude/settings.json", "Read(/plots/*/unlocked/**)"), (".claude/settings.json", "~/.config/acme-app/"),
                            ("docs/guard.md", "plots/*/unlocked/**"), ("docs/keys-runbook.md", "plots/first/unlocked/"),
                            ("docs/keys-runbook.md", "CASE=<unit id>"), (".githooks/pre-commit", "launch.py tools.acme_app check"),
@@ -222,9 +226,8 @@ class Render(unittest.TestCase):
         questions = yaml.safe_load((ROOT / "copier.yml").read_text())
         jinja = Environment(extensions=["jinja2_ansible_filters.AnsibleCoreFiltersExtension"], autoescape=False)  # noqa: S701  (as copier has it)
         for question, good, bad in (("project_name", ("car", "first-project"), ("Car", "1car", "a b")), ("package", ("first_project",), ("foundation", "a-b")),
-                                    ("unit_word", ("unit", "case"), ("home", "key", "Case")), ("owners", ("", "ada", "ada, bob"), ("Ada", "ada bob")),
-                                    ("units_dir", ("units", "my_plots-2"), ("unlocked", "tools", "docs", "sealed", ".github", "Bad")),
-                                    ("github", ("", "Ada-1,bob"), ("ada bob", "@ada"))):
+                                    ("unit_word", ("unit", "case"), ("home", "key", "Case")),
+                                    ("units_dir", ("units", "my_plots-2"), ("unlocked", "tools", "docs", "sealed", ".github", "Bad"))):
             for answer in (*good, *bad):
                 said = jinja.from_string(questions[question]["validator"]).render({question: answer})
                 self.assertEqual(bool(said), answer in bad, f"{question}={answer}: {said}")

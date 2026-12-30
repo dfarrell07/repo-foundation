@@ -54,34 +54,34 @@ SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
 KEY_NAMES = ("identity*", "*.key", "*.pem")  # matched against the file name, in any folder
 
 
-def load_policy(root):
+def read_toml(path):
     try:
-        with open(Path(root) / "policy.toml", "rb") as f:
+        with open(path, "rb") as f:
             return tomllib.load(f)
     except (OSError, ValueError, RecursionError):
         return {}
 
 
+def load_policy(root):
+    return read_toml(Path(root) / "policy.toml")
+
+
+def answers(root):
+    """What this checkout answered to the template's questions: project.toml, a shared file, so no edit of it passes CI. A project of v0.5.8
+    or older has the names in policy.toml."""
+    found = read_toml(Path(root) / "tools" / "foundation" / "project.toml") or load_policy(root).get("repo")
+    return found if isinstance(found, dict) else {}
+
+
 def project_names(root):
-    """(project name, env prefix) from policy.toml [repo]; the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
-    repo = load_policy(root).get("repo")
+    """(project name, env prefix); the name picks ~/.config/<name>, the prefix <PREFIX>_CONFIG."""
     # only text counts: this runs before main(), and an error here would end with a status that lets the call through
-    name, prefix = (value if isinstance(value, str) else "" for value in
-                    ((repo.get("name"), repo.get("env_prefix")) if isinstance(repo, dict) else ("", "")))
+    name, prefix = (value if isinstance(value, str) else "" for value in map(answers(root).get, ("name", "env_prefix")))
     name = name or Path(root).resolve().name.lower()
     return name, prefix or re.sub(r"[^A-Z0-9]", "_", name.upper())
 
 
-def files_stay_private(file):
-    """The project's answer to that question of the template; without a clear no, they do."""
-    try:
-        with open(file, "rb") as f:
-            return tomllib.load(f).get("private_files") is not False
-    except (OSError, ValueError, RecursionError):
-        return True
-
-
-PRIVATE_FILES = files_stay_private(Path(__file__).with_name("project.toml"))
+PRIVATE_FILES = answers(ROOT).get("private_files") is not False  # without a clear no, they do
 PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
@@ -90,7 +90,7 @@ STORE_WHY = "the approval store, identity files and private words are for a pers
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
 MACOS_PRIVATE = re.compile(rf"^/private/(?=(?:{'|'.join(sorted(MACOS_SYSTEM))})(?:/|$))")
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
-# that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
+# that run them and policy.toml (the guard reads the allowed hosts and the words from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
 SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",),
                   ("GNUmakefile",), (".venv",),  # untracked, yet its python runs the hooks and the key commands

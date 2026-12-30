@@ -16,7 +16,7 @@ import unicodedata
 from pathlib import Path
 
 from .guard import (  # noqa: F401  (WORD_*: a project may use them)
-    BETWEEN, DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_hit, word_pattern,
+    BETWEEN, DENIED_DIRS, WORD_LEFT, WORD_RIGHT, answers, key_name, word_hit, word_pattern,
 )
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{8,}")  # an age secret key, classic or post-quantum, as age-keygen prints it
@@ -159,8 +159,8 @@ def path_words(line):
 
 
 def repo_names(root):
-    """(units folder, project name) from policy.toml [repo]. A file that cannot be read, or a bad value, is the gate's to report."""
-    repo = load_policy(root).get("repo", {})
+    """(units folder, project name). A file that cannot be read, or a bad value, is the gate's to report."""
+    repo = answers(root)
     units = repo.get("units_dir")
     return units if units and isinstance(units, str) else "units", str(repo.get("name") or Path(root).resolve().name.lower())
 

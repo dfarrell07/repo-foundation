@@ -17,16 +17,11 @@ from new_project import given
 from update_projects import AS_COMMIT, LONGEST, UpdateError, answers_of, api, bullets, drift, newest_pull, run, sealed_off, updating
 
 BRANCH = "change-answers"
-LOOSENS = {  # question: whether going from one answer to another lets somebody do or read more (docs/security.md, Limits)
-    "sealed": ("true", "false"), "private_files": ("true", "false"), "owners": None, "github": None}
 
 
 def loosens(old, new):
-    """The changed answers that an owner decides about: who may open or merge, and a protection that goes. Where nothing was sealed, nobody
-    could open anything yet."""
-    old = {**old, "owners": old.get("owners", "") if old["sealed"] == "true" else new.get("owners", "")}
-    return [f"{key} was {old.get(key) or 'empty'} and is {new.get(key) or 'empty'}" for key, step in LOOSENS.items()
-            if old.get(key, "") != new.get(key, "") and step in (None, (old.get(key), new.get(key)))]
+    """The changed answers that an owner decides about, since a protection goes."""
+    return [f"{key} was {old[key]} and is {new[key]}" for key in ("sealed", "private_files") if (old[key], new[key]) == ("true", "false")]
 
 
 def change(root, repo, old, wanted):
@@ -38,7 +33,7 @@ def change(root, repo, old, wanted):
     done = updating.update(root, old["_commit"], [f"{key}={value}" for key, value in wanted.items()])
     new = drift.read_answers(root)
     if unknown := wanted.keys() - new.keys():
-        raise UpdateError(f"the template does not ask {name} for {', '.join(sorted(unknown))}")
+        raise UpdateError(f"the template does not ask {name} for {', '.join(sorted(unknown))} (a person changes what is in policy.toml)")
     if holds and (new["sealed"] == "false" or new["units_dir"] != units):  # as the template reads the answer: `no` is false too
         raise UpdateError(f"{name} holds sealed data in {units}/, which CI lets nobody move or leave behind")
     run("git", "add", "--all", "--force", cwd=root)

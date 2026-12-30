@@ -22,7 +22,7 @@ from tools.foundation import __main__ as cli  # noqa: E402
 from tools.foundation import drift, history, policy, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
+UNITS = seal.units_dir(ROOT)  # the project's unit folder name
 OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
 for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"):
@@ -2660,24 +2660,16 @@ class Pure(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         self.assertEqual(seal.units_dir(root), "units")
-        (root / "policy.toml").write_text('[repo]\nunits_dir = "plots"\n')
+        (root / "policy.toml").write_text('[repo]\nunits_dir = "plots"\n')  # as until v0.5.8
         self.assertEqual(seal.units_dir(root), "plots")
-        (root / "policy.toml").write_text('[repo]\nunits_dir = "../x"\n')
-        with self.assertRaises(seal.SealError):
-            seal.units_dir(root)
-        for bad in ("unlocked", "private", "originals", "tools", "tests", "docs", "sealed", ".git", ".github", "Plots", "1x"):
-            (root / "policy.toml").write_text(f'[repo]\nunits_dir = "{bad}"\n')
+        file = root / "tools" / "foundation" / "project.toml"
+        file.parent.mkdir(parents=True)
+        for bad in ("../x", "unlocked", "private", "originals", "tools", "tests", "docs", "sealed", ".git", ".github", "Plots", "1x"):
+            file.write_text(f'units_dir = "{bad}"\n')
             with self.assertRaises(seal.SealError, msg=bad):
                 seal.units_dir(root)
-        (root / "policy.toml").write_text('[repo]\nunits_dir = "my_plots-2"\n')
+        file.write_text('units_dir = "my_plots-2"\n')
         self.assertEqual(seal.units_dir(root), "my_plots-2")
-
-    def test_invalid_toml_is_a_seal_error(self):
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root)
-        (root / "policy.toml").write_text("[repo\n")
-        with self.assertRaises(seal.SealError):
-            seal.units_dir(root)
 
     def test_pack_is_deterministic(self):
         self.assertEqual(seal.pack({"b": b"2", "a": b"1"}), seal.pack({"a": b"1", "b": b"2"}))

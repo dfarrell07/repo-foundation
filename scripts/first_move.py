@@ -1,6 +1,7 @@
 """The one update that takes the template's text out of files that a project owned whole: until v0.5.8 every such file was a copy that the
 project had to keep up by hand. When no project pins v0.5.8 or older, delete this file, its test and every line that names `first_move` or
-`with_engine` (updating.py, with `Update.moved` and `without`; update_projects.py; change_answers.py; project_settings.py; copier.yml)."""
+`with_engine` (updating.py, with `Update.moved` and `without`; update_projects.py; change_answers.py; project_settings.py; copier.yml).
+guard.answers reads only project.toml then."""
 
 import difflib
 import functools
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools
 from foundation import drift, owned, policy  # noqa: E402
 
 FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^[ \t]*\[ *files *\][ \t]*(?:#.*)?\n(?:(?![ \t]*\[).*\n)*", re.MULTILINE)
+REPO = re.compile(r"^\[repo\]\n(?:(?:#.*\n)*(?:name|env_prefix|unit_word|units_dir)[ \t]*=.*\n)*(?:(?:#.*\n)*github[ \t]*=.*\n)?", re.M)
 RULE = re.compile(r"^([a-z][a-z-]*):(?!=)((?:.*\\\n)*.*)\n((?:\t.*\n)+)", re.MULTILINE)
 
 GONE = {r"agent bundles?|agent\.(?:age|recipients)|B=agent": "agent bundle"}  # beside the files and make targets that are gone
@@ -82,9 +84,19 @@ def own_rules(mine, old, _new, notes):
     return mine.removeprefix(was[0]).lstrip("\n"), old
 
 
+def own_names(mine, old, new, notes):
+    """policy.toml: the names in [repo] go, since tools/foundation/project.toml has them now, from .copier-answers.yml."""
+    was = tomllib.loads(old)["repo"]
+    notes += [f"policy.toml: [repo] {key} was {value!r}, but .copier-answers.yml says {was[key]!r}, which counts now: another answer comes "
+              "with `make change-answers` in repo-foundation" for key, value in tomllib.loads(mine).get("repo", {}).items()
+              if was.get(key, value) != value]
+    return [REPO.sub(lambda _: REPO.search(new)[0], text, count=1) for text in (mine, old)]
+
+
 def own_lists(mine, old, new, notes):
     """policy.toml: [files] keeps the patterns that the shared lists lack. A shared pattern that the project had taken out of `allow` goes
     into its `deny`: an update allows nothing that the project refused."""
+    mine, old = own_names(mine, old, new, notes)
     data, was = tomllib.loads(mine), tomllib.loads(old)["files"]
     files = data["files"]
     refused = [p for p in was["allow"] if p in policy.ALLOW and p not in files["allow"]]

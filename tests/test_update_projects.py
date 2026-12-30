@@ -713,9 +713,9 @@ class UpdateProjects(unittest.TestCase):
             policy = (work / "policy.toml").read_text()
             net = policy.index("[net]")
             policy = policy[:net] + policy[net:].replace("allow = []", 'allow = ["example.org"]')
-            (work / "policy.toml").write_text(policy.replace("github = []", 'github = ["ada"]').replace("deny = []", 'deny = ["*.mine"]'))
+            (work / "policy.toml").write_text(policy.replace("github = []", 'github = ["ada"]  # why').replace("deny = []", 'deny = ["*.mine"]'))
         demo = self.project("demo", edit)
-        self.assertIn("opened https://", change("demo", "sealed=true", "owners=ada, bob", "units_dir=trips"))
+        self.assertIn("opened https://", change("demo", "sealed=true", "units_dir=trips"))
         [pull] = self.pulls()
         self.assertEqual((pull["head"]["ref"], pull["base"]), ("change-answers", "main"))
         self.assertIn("\nLoosens: no\n", pull["body"])
@@ -724,16 +724,17 @@ class UpdateProjects(unittest.TestCase):
         self.merge(demo, "change-answers")
         self.edit_pulls(state="closed", merged_at="2026-01-01T00:00:00Z")
         policy = tomllib.loads(self.show(demo, "main", "policy.toml"))
-        self.assertEqual((policy["keys"]["owners"], policy["repo"]["units_dir"], policy["repo"]["github"], policy["net"]["allow"],
-                          policy["files"]["deny"]), (["ada", "bob"], "trips", ["ada"], ["example.org"], ["*.mine"]))
+        self.assertEqual((policy["keys"]["owners"], policy["repo"]["github"], policy["net"]["allow"], policy["files"]["deny"]),
+                         ([], ["ada"], ["example.org"], ["*.mine"]))
+        self.assertIn('\nunits_dir = "trips"\n', self.show(demo, "main", "tools/foundation/project.toml"))
         work = self.tmp / "work"
         sh(["git", "clone", "-q", str(demo), str(work)], self.tmp)
         sh(["make", "gate", f"PY={sys.executable}"], work)
         self.assertIn("First setup", (work / "docs" / "keys-runbook.md").read_text())
         self.assertEqual(self.run_script(), "")  # the shared files are those of the release with these answers
 
-        change("demo", "private_files=false", "owners=ada")
-        self.assertIn("\nLoosens: yes, private_files was true and is false; owners was ada, bob and is ada\n", self.pulls()[1]["body"])
+        change("demo", "private_files=false")
+        self.assertIn("\nLoosens: yes, private_files was true and is false\n", self.pulls()[1]["body"])
         self.edit_pulls(state="closed")
         change("demo", "private_files=no", "unit_word=trip")  # a closed one is written over
         self.assertIn("\nLoosens: yes, private_files was true and is false\n", self.pulls()[2]["body"])
@@ -742,7 +743,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("\nLoosens: no\n", self.pulls()[3]["body"])
         self.edit_pulls(state="closed")
         self.assertIn("has these answers already", change("demo", "sealed=true", code=1))
-        self.assertIn("does not ask me/demo for colour", change("demo", "colour=red", code=1))
+        self.assertIn("does not ask me/demo for colour, owners (a person changes", change("demo", "colour=red", "owners=ada", code=1))
         self.assertIn("project_name names files", change("demo", "project_name=x", code=1))
         self.assertIn("me/none is no project of this template", change("none", "sealed=true", code=1))
         self.assertIn("make change-answers NAME=", change("demo", code=1))

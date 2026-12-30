@@ -61,19 +61,6 @@ private_files:
   help: "Will it hold private data that agents may read? (then the repository must stay private: a push to a public one is refused)"
   default: "{{ not with_engine|default(false) }}"  # `true`, as above
 
-github:
-  type: str
-  help: "Only with a second person: GitHub names of all owners, comma-separated; agents merge nobody else's pull requests (empty: the account that the repository belongs to). Anybody who reads the repository sees them: only with that person's consent"
-  default: ""
-  validator: "{% if github and not github|regex_search('^\\s*[A-Za-z0-9-]+\\s*(,\\s*[A-Za-z0-9-]+\\s*)*$') %}comma-separated GitHub names{% endif %}"
-
-owners:
-  type: str
-  help: "Who may open the sealed data, each with a YubiKey: comma-separated lowercase names, one is fine (empty: name them later in policy.toml)"
-  default: ""
-  when: "{{ sealed }}"
-  validator: "{% if owners and not owners|regex_search('^\\s*[a-z]+\\s*(,\\s*[a-z]+\\s*)*$') %}comma-separated lowercase letters{% endif %}"
-
 unit_word:
   type: str
   help: "The word for a sealed folder with a list of keys of its own, in make variables (UNIT=<id>). One such folder is enough for most projects: keep the default"
@@ -84,7 +71,7 @@ unit_word:
 
 units_dir:
   type: str
-  help: "Folder holding the sealed units, one sub-folder per unit (policy.toml [repo] units_dir)"
+  help: "Folder holding the sealed units, one sub-folder per unit (e.g. trips)"
   default: units
   when: "{{ sealed }}"
   validator: "{% if not units_dir|regex_search('^[a-z][a-z0-9_-]*$') or units_dir in ['unlocked', 'private', 'originals', 'tools', 'tests', 'docs', 'sealed'] or units_dir.startswith('.git') %}lowercase letters, digits, dashes, underscores; not unlocked, private, originals, tools, tests, docs, sealed{% endif %}"

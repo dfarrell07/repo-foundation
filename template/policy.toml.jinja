@@ -1,15 +1,9 @@
-# What may be tracked. One file, used by the hook, CI and `make check`.{# `hosts` and `file_kinds` are no questions: only make new-project gives them #}
+# What may be tracked. One file, used by the hook, CI and `make check`.{# github, file_kinds, hosts and owners are no questions, whose answers an update would keep beside this file: make new-project gives them once #}
 
 [repo]
-name = "{{ project_name }}"
-{% if sealed %}# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
-# config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
-env_prefix = "{{ env_prefix }}"
-unit_word = "{{ unit_word }}"
-# Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
-units_dir = "{{ units_dir }}"
-{% endif %}# The owners' GitHub accounts, whose pull requests agents may merge (AGENTS.md, rule 4). Empty: the account that the repository belongs to.
-github = [{% for name in github.split(',') | map('trim') | reject('equalto', '') %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+# The owners' GitHub accounts, whose pull requests agents may merge (AGENTS.md, rule 4). Empty: the account that the repository belongs to.
+# With a second person, both; everybody who reads the repository sees them, so only with that person's consent.
+github = [{% for name in (github | default('')).split() %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 
 [files]
 # Patterns of this project, on top of the lists ALLOW and DENY that every project has (tools/foundation/policy.py explains them). max_mib, the
@@ -37,8 +31,8 @@ allow = [{% for host in (hosts | default('')).split() %}"{{ host }}"{% if not lo
 # With sealed data, the owners of its keys follow here.
 {% if sealed %}
 [keys]
-# Owners who each need a primary key in the human and inventory bundles (lowercase letters; set from the `owners` question, empty until named).
-owners = [{% for o in owners.split(',') | map('trim') | reject('equalto', '') %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+# Owners who each need a primary key in the human and inventory bundles (lowercase letters; empty until named).
+owners = [{% for o in (owners | default('')).split() %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 # Units that an owner has retired, or single bundles ("cabin/inventory"): only these may be deleted; CI refuses any other bundle that is gone.
 retired = []
 {% endif %}

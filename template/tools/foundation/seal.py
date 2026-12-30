@@ -26,7 +26,7 @@ import zlib
 from pathlib import Path
 
 from . import policy
-from .guard import CONFIG_ENV, ENV_PREFIX, PROJECT, load_policy
+from .guard import CONFIG_ENV, ENV_PREFIX, PROJECT, answers
 
 BUNDLES = ("human", "inventory")
 KINDS = ("primary", "spare", "recovery")
@@ -65,21 +65,15 @@ def valid_units_dir(name):
 
 
 def units_dir(root):
-    """Name of the folder holding the units (units, ...): policy.toml [repo] units_dir, default "units"."""
-    try:
-        with open(Path(root) / "policy.toml", "rb") as f:
-            name = tomllib.load(f).get("repo", {}).get("units_dir", "units")
-    except FileNotFoundError:
-        name = "units"
-    except tomllib.TOMLDecodeError as e:
-        raise SealError(f"policy.toml is not valid TOML: {e}") from e
+    """Name of the folder holding the units, as the project answered; default "units"."""
+    name = answers(root).get("units_dir", "units")
     if not valid_units_dir(name):
-        raise SealError(f"policy.toml [repo] units_dir: {name!r} is not allowed (lowercase letters, digits, dashes, underscores; "
+        raise SealError(f"units_dir: {name!r} is not allowed (lowercase letters, digits, dashes, underscores; "
                         f"not one of {', '.join(RESERVED_UNITS)} or starting with .git)")
     return name
 
 
-UNIT_WORD = load_policy(Path(__file__).resolve().parents[2]).get("repo", {}).get("unit_word") or "unit"
+UNIT_WORD = answers(Path(__file__).resolve().parents[2]).get("unit_word") or "unit"
 IDENTITY_ENV = f"{ENV_PREFIX}_IDENTITY"  # names the identity file `unlock` uses
 
 

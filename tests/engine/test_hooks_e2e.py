@@ -1,6 +1,6 @@
 """The hooks end to end: a clone of this project (scripts/run_tests.py has made and committed it) and a bare origin, with
 the installed hooks, so a refusal is what git does and not what a unit test of policy.py says. All fixtures are
-invented and nothing here needs a key or `age`. The size limit and the units folder come from the project's policy.toml."""
+invented and nothing here needs a key or `age`. The size limit and the units folder are the project's own."""
 
 import hashlib
 import os
@@ -13,11 +13,11 @@ import unittest
 import venv
 from pathlib import Path
 
-from tools.foundation import policy
+from tools.foundation import policy, seal
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = policy.load(ROOT / "policy.toml")
-UNITS = POLICY["repo"]["units_dir"]
+UNITS = seal.units_dir(ROOT)
 MAX_BYTES = int(POLICY["files"]["max_mib"] * 1024 * 1024)
 TIMEOUT = 120
 UNIT = "e2e-unit"

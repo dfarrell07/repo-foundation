@@ -52,7 +52,7 @@ panel adds it as a comment. An update from repo-foundation says `no`: what its r
   file whose pull request does not name the owner who sealed it;
 {% endif %}- anything under `.claude/` that gives an agent a tool or a permission (settings, an agent, a command, a skill, a hook) or takes a deny rule away;
 - in `policy.toml` a new host, kind of file or owner's account, or a word taken out{% if sealed %}, or a change to `[keys] owners` or `retired`{% endif %};
-- in `.copier-answers.yml` `sealed` or `private_files` from true to false, or other `owners` or `github` (from false to true does not);
+- in `.copier-answers.yml` `sealed` or `private_files` from true to false (from false to true does not);
 - another template source or Python for the make targets; a wider permission or a secret for a workflow; a hook that only the project has; wider
   limits of an unattended run (`docs/runs.md`); this rule.
 

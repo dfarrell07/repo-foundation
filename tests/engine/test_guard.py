@@ -210,7 +210,7 @@ class Files(GuardCase):
             with self.subTest(path=path):
                 self.assertIsNotNone(self.path_why("Read", path))
 
-    def test_names_come_from_policy_toml(self):
+    def test_names_come_from_the_answers_and_in_an_old_project_from_policy_toml(self):
         (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\nenv_prefix = "ACME"\n')
         self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME"))
         (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\n')
@@ -220,6 +220,10 @@ class Files(GuardCase):
                     f"[repo]\nname = {'[' * 500}{']' * 500}\n"):  # an error here would switch the guard off
             (self.root / "policy.toml").write_text(odd)
             self.assertEqual(guard.project_names(self.root)[0], self.root.resolve().name.lower())
+        (self.root / "policy.toml").write_text('[repo]\nname = "mine"\n')
+        (self.root / "tools" / "foundation").mkdir(parents=True, exist_ok=True)
+        (self.root / "tools" / "foundation" / "project.toml").write_text('name = "acme-app"\nenv_prefix = "ACME"\n')
+        self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME"))
 
     def test_house_config_variable_moves_the_store(self):
         elsewhere = self.outside / "cfg"
@@ -687,10 +691,14 @@ class Shell(GuardCase):
         self.assert_blocked("Bash", {"command": "visibility=private; ls $visibility"})
 
     def test_a_project_that_does_not_say_whether_its_files_stay_private_counts_as_one_where_they_do(self):
-        file = self.root / "project.toml"
+        folder = Path(tempfile.mkdtemp(dir=self.root)) / "tools" / "foundation"
+        folder.mkdir(parents=True)
+        shutil.copy(guard.__file__, folder / "guard.py")
         for text, private in (("private_files = false", False), ("private_files = true", True), ("", True), ("= broken", True), (None, True)):
-            file.unlink(missing_ok=True) if text is None else file.write_text(text)
-            self.assertIs(guard.files_stay_private(file), private, text)
+            (folder / "project.toml").unlink(missing_ok=True) if text is None else (folder / "project.toml").write_text(text)
+            code = "import guard; print(guard.PRIVATE_FILES)"
+            said = subprocess.run([sys.executable, "-c", code], cwd=folder, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(said, f"{private}\n", text)
 
     def test_every_program_that_can_write_is_refused_beside_a_sealed_path(self):
         sealed = "houses/h/sealed/human.recipients"
