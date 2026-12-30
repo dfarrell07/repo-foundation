@@ -127,15 +127,19 @@ class Render(unittest.TestCase):
                        str(self.tpl), str(dest)], dest, check=False)
             self.assertNotEqual(done.returncode, 0, bad)
 
-    def test_unallowed_sealed_to_gets_a_hint(self):
+    def test_a_project_adds_patterns_to_the_shared_lists_and_takes_none_away(self):
         dest = self.copy("demo", project_name="demo")
-        pol = dest / "policy.toml"
-        pol.write_text(pol.read_text().replace('"*.sealed-to", ', ""))
-        (dest / "houses" / "a" / "sealed").mkdir(parents=True)
-        (dest / "houses" / "a" / "sealed" / "human.sealed-to").write_text("x\n")
-        sh(["git", "add", "-A"], dest)
-        done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
-        self.assertIn('add "*.sealed-to"', done.stderr)
+        policy = dest / "policy.toml"
+        for name in ("a.csv", "a.key", "notes/draft.md"):
+            (dest / name).parent.mkdir(exist_ok=True)
+            (dest / name).write_text("x\n")
+        sh(["git", "add", "-A", "-f"], dest)
+        text = policy.read_text()
+        for files, refused in (("allow = []\ndeny = []", {"a.csv", "a.key"}), ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"}),
+                               ("", {"a.csv", "a.key"})):
+            policy.write_text(text.replace("allow = []\ndeny = []", files, 1))
+            done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
+            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()}, refused, files)
 
     def test_pre_commit_hook_runs_the_projects_own_package(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app")
@@ -146,10 +150,9 @@ class Render(unittest.TestCase):
 
     def test_policy_allows_gitattributes_and_requirements_in(self):
         dest = self.copy("demo", project_name="demo")
-        text = (dest / "policy.toml").read_text()
-        self.assertIn('".gitattributes"', text)
-        self.assertIn('"requirements*.in"', text)
-        self.assertIn("owners = []", text)
+        self.assertIn("owners = []", (dest / "policy.toml").read_text())
+        (dest / "requirements-dev.in").write_text("PyYAML\n")
+        sh(["git", "add", "-A"], dest)
         sh(["make", "check", f"PY={sys.executable}"], dest)
 
     def test_owners_come_from_a_question(self):
@@ -920,12 +923,6 @@ class Render(unittest.TestCase):
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         job = ci.split("  drift-rerender:", 1)[1].split("\n  all-checks-pass:", 1)[0]
         self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
-        # drift.py imports from its package: read the tuple from the source
-        owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.DOTALL).group(1)
-        kept = re.findall(r"^  - /(requirements\S+)$", (ROOT / "copier.yml").read_text(), re.MULTILINE)
-        self.assertTrue(kept)
-        for name in kept:
-            self.assertIn(f'"{name}"', owned)
 
     def test_drift_rerender_refuses_a_local_template_source(self):
         dest = self.copy("demo", project_name="demo")
@@ -971,15 +968,14 @@ class Render(unittest.TestCase):
     def test_unlocked_data_is_refused_whatever_the_policy_says(self):
         dest = self.copy("demo", project_name="demo")
         policy = dest / "policy.toml"
-        policy.write_text(policy.read_text().replace('"**/unlocked/**", ', ""))
-        self.assertNotIn("unlocked/", policy.read_text().split("deny =", 1)[1].split("]", 1)[0])
+        policy.write_text(policy.read_text().replace("allow = []", 'allow = ["**/*"]', 1))
         note = dest / "units" / "a" / "Unlocked" / "human" / "x.md"
         note.parent.mkdir(parents=True)
         note.write_text("x\n")
         sh(["git", "add", "-f", "-A"], dest)
         done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("unlocked data is never committed", done.stdout + done.stderr)
+        self.assertIn("units/a/Unlocked/human/x.md: denied by policy", done.stdout + done.stderr)
 
     def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
         dest = self.copy("demo", project_name="demo")

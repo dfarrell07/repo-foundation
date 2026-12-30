@@ -12,6 +12,8 @@ A release no longer needs an edit by hand:
   rewrites; Dependabot leaves the two pins alone (`exclude-paths`). `requirements-lint.in` and `requirements-audit.in` are gone.
 - `help`, `install`, `check` and `test` are in `foundation.mk`, which the `Makefile` includes last, so the shared recipe wins over one of the same
   name; a prerequisite (`check: my-check`) still adds to it. Without the engine, `lint`, `drift` and `gate` are there too.
+- The allow and deny lists that every project has are in `tools/foundation/policy.py`; `[files]` in `policy.toml` holds only what the project adds.
+  A project can no longer take a shared deny pattern away, and refuses a path that the shared list allows with a deny pattern of its own.
 
 The engine is shorter. What a project can notice:
 - `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
@@ -37,7 +39,7 @@ The engine is shorter. What a project can notice:
   only what lets agents do something that is refused today, protects sealed data or keys less, or changes who can open them; with the engine, every
   pull request says so in a line `Loosens: ...` (`docs/security.md`, Limits). The owner of all projects decided this for all of them. `AGENTS.md` is the project's: take over rules 4 and 5 and the section "Updating from the template" by hand, and drop any list of files there that waits for an owner.
 - CI refuses a pull request that moves `_commit` in `.copier-answers.yml` to anything but a newer release of the template.
-- A path in an `unlocked/` folder is refused whatever `policy.toml` says, a file or folder in `tools/foundation/` that is not the template's fails
+- A file or folder in `tools/foundation/` that is not the template's fails
   `make drift` (Python takes a folder `scan/` for `scan.py`), `.foundation-paths` cannot move a workflow or the
   engine's `__init__.py` (remove such a line before the update), and no package in `.venv` runs code of
   its own when a sealing command starts.

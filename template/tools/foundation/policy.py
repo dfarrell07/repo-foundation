@@ -1,4 +1,5 @@
-"""Tracked-file policy: what may be committed (policy.toml [files]). One data file, used by the hook, CI and `make check`."""
+"""Tracked-file policy: what may be committed, for the hooks, CI and `make check`. Every project has the lists below; [files] in its
+policy.toml adds its own patterns to them."""
 
 import fnmatch
 import os
@@ -7,14 +8,28 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+# Globs, whatever the case: a pattern without "/" matches the basename, one with "/" the full path; "*" never crosses "/", "**/" matches
+# zero or more directories. A path passes when a pattern of an allow list matches it and none of a deny list does.
+ALLOW = ("*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
+         ".gitattributes", ".githooks/*", ".claude/settings.json", "tools/foundation/settings.json", "foundation.manifest", "foundation.mk",
+         ".foundation-managed", ".foundation-paths", "requirements*.txt", "requirements*.in")
+DENY = ("**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*")
+MAX_MIB = 5
+
 
 def load(path):
+    """policy.toml, with the lists of every project in front of its own."""
     try:
         with open(path, "rb") as f:
-            return tomllib.load(f)
+            found = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         from .seal import SealError
         raise SealError(f"{path} is not valid TOML: {e}") from e
+    files = found.setdefault("files", {})
+    files["allow"] = [*ALLOW, *files.get("allow", [])]
+    files["deny"] = [*DENY, *files.get("deny", [])]
+    files.setdefault("max_mib", MAX_MIB)
+    return found
 
 
 def _match(pattern, path):
@@ -66,8 +81,8 @@ def shadows_makefile(path):
 def violations(paths, files_policy, root=None):
     """Problems for these repo-relative paths: not allowed, denied, or over the size cap. Case-insensitive globs."""
     allow = [a.lower() for a in files_policy["allow"]]
-    deny = [d.lower() for d in files_policy.get("deny", [])]
-    cap = int(files_policy.get("max_mib", 10)) * 1024 * 1024
+    deny = [d.lower() for d in files_policy["deny"]]
+    cap = int(files_policy["max_mib"]) * 1024 * 1024
     out = []
     for p in paths:
         low = p.lower()
@@ -75,13 +90,10 @@ def violations(paths, files_policy, root=None):
             out.append(f"{p}: denied by policy (make reads it before Makefile)")
         elif low.startswith(".venv/"):
             out.append(f"{p}: denied by policy (each checkout makes its own .venv, and what is in it runs with every command)")
-        elif "unlocked" in low.split("/")[:-1]:  # whatever the pull request's own policy.toml says
-            out.append(f"{p}: denied by policy (unlocked data is never committed)")
         elif any(_match(d, low) for d in deny):
             out.append(f"{p}: denied by policy")
         elif not any(_match(a, low) for a in allow):
-            hint = ' (add "*.sealed-to" to allow; policy.toml is not updated by copier update)' if low.endswith(".sealed-to") else ""
-            out.append(f"{p}: not allowed by policy.toml [files] allow{hint}")
+            out.append(f"{p}: not allowed by policy.toml [files] allow")
         elif root is not None and _size(Path(root) / p) > cap:
-            out.append(f"{p}: larger than {files_policy.get('max_mib', 10)} MiB")
+            out.append(f"{p}: larger than {files_policy['max_mib']} MiB")
     return out

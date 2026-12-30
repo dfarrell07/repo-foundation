@@ -9,13 +9,11 @@ unit_word = "{{ unit_word }}"
 # Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
 units_dir = "{{ units_dir }}"
 
-# Globs (case-insensitive): a pattern without "/" matches the basename, one with "/" the full path; "*" never crosses "/",
-# "**/" matches zero or more directories. A path passes when it matches allow and not deny.
 [files]
-allow = ["*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
-         ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", ".foundation-paths", "foundation.mk", "requirements*.txt", "requirements*.in", ".gitattributes"]
-deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*", "GNUmakefile"]  # a lowercase makefile is refused in the code too: make reads both before Makefile
-max_mib = 5
+# Patterns of this project, on top of the lists ALLOW and DENY that every project has (tools/foundation/policy.py explains them). max_mib, the
+# largest file, is 5 where it is not set here.
+allow = []
+deny = []
 
 [scan]
 # Sealed words: a commit message, branch name or web request holding one as a whole part (`_`, `-` and a camelCase step separate parts, a

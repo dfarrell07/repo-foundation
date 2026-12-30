@@ -11,15 +11,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
+from tools.foundation import policy
+
 ROOT = Path(__file__).resolve().parents[1]
 SKIP = shutil.ignore_patterns(".git", ".venv", "__pycache__", "unlocked", "private", "originals")
-POLICY = tomllib.loads((ROOT / "policy.toml").read_text())
+POLICY = policy.load(ROOT / "policy.toml")
 UNITS = POLICY["repo"]["units_dir"]
-MAX_BYTES = int(POLICY["files"].get("max_mib", 10) * 1024 * 1024)
+MAX_BYTES = int(POLICY["files"]["max_mib"] * 1024 * 1024)
 ALLOWED = POLICY["files"]["allow"]
 PACKAGE = re.search(r"launch\.py tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
 TIMEOUT = 120
