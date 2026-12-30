@@ -44,7 +44,9 @@ def rendered(folder):
 
 def run(job):
     home, name = job
-    env = {**os.environ, "PYTHONPATH": f"{home}:{home / 'tests'}", "GIT_CONFIG_GLOBAL": os.devnull}  # not the developer's hooks
+    # a make in a test is not one below this repository's own, which would announce the folders it enters
+    env = {name: value for name, value in os.environ.items() if name not in ("MAKELEVEL", "MAKEFLAGS", "MFLAGS")}
+    env |= {"PYTHONPATH": f"{home}:{home / 'tests'}", "GIT_CONFIG_GLOBAL": os.devnull}  # not the developer's hooks
     try:
         done = subprocess.run([sys.executable, "-m", "unittest", name], cwd=home, env=env, capture_output=True, text=True, check=False,
                               timeout=LIMIT)
