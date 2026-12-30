@@ -329,24 +329,6 @@ def cmd_add_keys(args):
     add_and_say_next(d, new)
 
 
-def cmd_remove_owner(args):
-    """An owner leaves: take their keys out of every bundle and out of policy.toml owners. The data they could read stays
-    readable to them in old clones and history, so the next step lists what to rotate."""
-    need_person()
-    current = owners()
-    if args.name not in current:
-        raise seal.SealError(f"{args.name} is not an owner; policy.toml [keys] owners lists {', '.join(current) or 'nobody'}")
-    if len(current) < 2:
-        raise seal.SealError("the last owner cannot be removed")
-    if input(f"Remove every key of {args.name} from the bundles of every {seal.UNIT_WORD}? Type the name: ").strip() != args.name:
-        raise seal.SealError("not confirmed; nothing removed")
-    for unit, bundle, who, kind, key in seal.remove_owner(ROOT, args.name):
-        print(f"REMOVED {unit}/{bundle}: {seal.shown(who, kind, key)}")
-    print(f"{args.name} is out of policy.toml owners. Next: commit that change, have it merged to main, pull, make reseal, commit.")
-    print("Then replace the paper that they may have, in every project that shares it (make recovery-key). What they could read stays")
-    print("readable to them in old clones and backups: change it (docs/keys-runbook.md, section 'An owner leaves').")
-
-
 def cmd_remove_key(args):
     """One key is lost or retired: take it out of every list of the project and say what to do next."""
     need_person()
@@ -542,7 +524,6 @@ def main(argv=None):
     command("add-yubikey", cmd_add_yubikey, "owner", "kind")
     add_keys = command("add-keys", cmd_add_keys, "source")
     add_keys.add_argument("--paper", choices=("same", "own"), default="same")
-    command("remove-owner", cmd_remove_owner, "name")
     command("recovery-key", cmd_recovery_key)
     command("add-inventory", cmd_add_inventory)
     for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("approve", cmd_approve), command("reseal", cmd_reseal)):

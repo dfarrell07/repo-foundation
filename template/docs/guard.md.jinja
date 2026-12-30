@@ -9,7 +9,7 @@ calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does
 
 ## What is refused, and what to do instead
 
-The guard refuses `make {% if sealed %}seal|reseal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|add-keys|recovery-key|remove-key|remove-owner|{% endif %}foundation-update`
+The guard refuses `make {% if sealed %}seal|reseal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|add-keys|recovery-key|remove-key|{% endif %}foundation-update`
 and `python3 -m tools.foundation`, in any spelling. These are for a person at a terminal{% if sealed %} (`docs/keys-runbook.md`){% endif %}. The rest:
 
 | Refused | Instead |

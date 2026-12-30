@@ -1412,11 +1412,14 @@ class Bundles(unittest.TestCase):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
-        self.policy_with_owners()
-        self.assertEqual(seal.remove_owner(self.tmp, "beta"), [("x", "human", "beta", "primary", self.keys["beta"][1])])
-        self.assertEqual(cli.owners(self.tmp), ["alpha"])
-        self.assertEqual(seal.units_dir(self.tmp), UNITS)
-        self.assertIn(self.keys["offline"][1], (self.house / "sealed" / "human.recipients").read_text())  # recovery stays
+        beta = self.keys["beta"][1]
+        with self.assertRaisesRegex(seal.SealError, "If the owner leaves, take the name out"):
+            seal.remove_key(self.tmp, beta, OWNERS)
+        self.spare_for("beta")
+        spare = cli.human_keys(self.house)[-1][2]
+        for key, kind in ((beta, "primary"), (spare, "spare")):  # no spare becomes a primary
+            self.assertEqual(seal.remove_key(self.tmp, key, ["alpha"]), [("x/human", "beta", kind, key, "removed")])
+        self.assertEqual([key for *_, key in cli.human_keys(self.house)], [self.keys["alpha"][1], self.keys["offline"][1]])
         seal.approve(self.house, "human", ["alpha"])
         seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
         self.assertTrue(seal.seal(self.house, "human", ["alpha"]))
@@ -1437,84 +1440,15 @@ class Bundles(unittest.TestCase):
     def policy_with_owners(self, line='owners = ["alpha", "beta"]'):
         (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\n{line}\n')
 
-    def test_remove_owner_covers_every_unit_and_the_policy(self):
-        other = self.second_house()
-        (other / "sealed" / "inventory.recipients").write_bytes((other / "sealed" / "human.recipients").read_bytes())
-        self.policy_with_owners()
-        removed = seal.remove_owner(self.tmp, "beta")
-        self.assertEqual(sorted((u, b) for u, b, _, _, _ in removed), [("x", "human"), ("y", "human"), ("y", "inventory")])
-        for house in (self.house, other):
-            for rec in (house / "sealed").glob("*.recipients"):
-                self.assertNotIn(self.keys["beta"][1], rec.read_text())
-                self.assertIn(self.keys["alpha"][1], rec.read_text())
-        self.assertEqual(cli.owners(self.tmp), ["alpha"])
-
-    def test_remove_owner_changes_nothing_when_a_later_file_cannot_be_read_or_written(self):
-        other = self.second_house()
-        rec = other / "sealed" / "human.recipients"
-        whole = rec.read_text()
-        self.policy_with_owners()
-        files = [self.tmp / "policy.toml", rec, self.house / "sealed" / "human.recipients"]
-        for text in (whole.replace("# beta primary\n", ""),  # a key of nobody: whether it is the leaving owner's is unknown
-                     whole + f"# beta spare\n{self.keys['beta'][1]}\n"):  # the same key twice
-            rec.write_text(text)
-            before = [p.read_bytes() for p in files]
-            with self.subTest(text=text), self.assertRaisesRegex(seal.SealError, "^y/human: .*; nothing was removed"):
-                seal.remove_owner(self.tmp, "beta")
-            self.assertEqual([p.read_bytes() for p in files], before)
-        rec.write_text(whole)
-        before, real = [p.read_bytes() for p in files], seal._stage
-        with mock.patch.object(seal, "_stage", side_effect=lambda path, data: real(path, data) if path.name != "policy.toml" else 1 / 0):
-            with self.assertRaises(ZeroDivisionError):  # the last file cannot be written
-                seal.remove_owner(self.tmp, "beta")
-        self.assertEqual([p.read_bytes() for p in files], before)
-        self.assertEqual([p for p in self.tmp.rglob("*.tmp")], [])
-
-    def test_a_remove_owner_cut_short_can_be_run_again(self):
-        self.second_house()
-        self.policy_with_owners()
-        real, renames = os.replace, []
-
-        def second_fails(src, dst):
-            renames.append(dst)
-            if len(renames) == 2:
-                raise OSError("disk full")
-            real(src, dst)
-
-        with mock.patch.object(seal.os, "replace", side_effect=second_fails), self.assertRaises(OSError):
-            seal.remove_owner(self.tmp, "beta")
-        self.assertEqual([unit for unit, *_ in seal.remove_owner(self.tmp, "beta")], ["y"])  # policy.toml still named the owner: it is last
-        self.assertEqual(cli.owners(self.tmp), ["alpha"])
-
-    def test_remove_owner_reads_either_kind_of_quotes_and_leaves_other_files_alone(self):
-        other = self.second_house()
-        without = other / "sealed" / "human.recipients"  # beta has no key here; the line ends are another editor's
-        without.write_bytes(f"# alpha primary\r\n{self.keys['alpha'][1]}".encode())
-        before = without.read_bytes()
-        self.policy_with_owners("owners = ['alpha', \"beta\"]")
-        seal.remove_owner(self.tmp, "beta")
-        self.assertEqual(cli.owners(self.tmp), ["alpha"])
-        self.assertEqual(without.read_bytes(), before)
-
-    def test_remove_owner_changes_nothing_when_the_owners_line_cannot_be_edited(self):
-        other = self.second_house()
-        before = {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")}
-        for line in ('owners = [\n  "alpha",\n  "beta",\n]', 'owners = ["alpha", "beta"]  # both\n[billing]\nowners = ["beta"]',
-                     'owners = ["alpha", "beta" #]\n]'):
-            self.policy_with_owners(line)
-            with self.subTest(line=line), self.assertRaisesRegex(seal.SealError, "single-line `owners"):
-                seal.remove_owner(self.tmp, "beta")
-            self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
-
     def test_a_blank_line_between_a_label_and_its_key_does_not_hide_the_key(self):
         rec = self.house / "sealed" / "human.recipients"
         rec.write_text(f"# alpha primary\n{self.keys['alpha'][1]}\n# beta primary\n\n{self.keys['beta'][1]}\n\n"
                        f"# offline recovery\n{self.keys['offline'][1]}\n")
         self.policy_with_owners()
-        self.assertEqual([r[4] for r in seal.remove_owner(self.tmp, "beta")], [self.keys["beta"][1]])
+        self.assertEqual([r[3] for r in seal.remove_key(self.tmp, self.keys["beta"][1], ["alpha"])], [self.keys["beta"][1]])
         text = rec.read_text()
         self.assertNotIn(self.keys["beta"][1], text)
-        self.assertNotIn("# beta primary", text)
+        self.assertNotIn("# beta primary\n", text)
         self.assertIn(self.keys["alpha"][1], text)
         self.assertIn(self.keys["offline"][1], text)
 
@@ -1522,7 +1456,7 @@ class Bundles(unittest.TestCase):
         recovery = keygen(self.tmp / "beta-paper.txt")
         add_key(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
         self.policy_with_owners()
-        self.assertEqual([r[4] for r in seal.remove_owner(self.tmp, "beta")], [self.keys["beta"][1]])
+        self.assertEqual([r[3] for r in seal.remove_key(self.tmp, self.keys["beta"][1], ["alpha"])], [self.keys["beta"][1]])
         self.assertIn(recovery, self.recipients_text())
 
     def test_the_proof_of_a_new_key_fails_when_the_decrypted_challenge_differs(self):
@@ -1796,7 +1730,7 @@ class Bundles(unittest.TestCase):
         self.assertIn(pub, self.recipients_text("human"))
         self.assertIn(pub, self.recipients_text("inventory"))
 
-    def test_remove_key_and_remove_owner_cover_inventory(self):
+    def test_remove_key_covers_inventory(self):
         self.policy_with_owners()
         _, spare = self.spare_for("alpha")
         self.with_inventory()
@@ -1806,9 +1740,6 @@ class Bundles(unittest.TestCase):
         for name in seal.BUNDLES:
             self.assertNotIn(primary, self.recipients_text(name))
             self.assertIn(f"# alpha primary\n{spare}", self.recipients_text(name))
-        removed = seal.remove_owner(self.tmp, "alpha")
-        self.assertIn(("x", "inventory", "alpha", "primary", spare), removed)
-        self.assertNotIn(spare, self.recipients_text("inventory"))
 
     def test_the_gate_fails_when_inventory_and_human_keys_differ(self):
         self.policy_with_owners()
@@ -1931,17 +1862,12 @@ class Bundles(unittest.TestCase):
         steps = (
             (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup"}, [], "a primary or a spare"),
             (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare"}, [], "unknown owner"),
-            (cli.cmd_remove_owner, {"name": "nobody"}, [], "is not an owner"),
-            (cli.cmd_remove_owner, {"name": "alpha"}, ["alph"], "not confirmed"),
         )
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
         for step, args, answers, said in steps:
             with self.subTest(step=step.__name__, args=args), mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
                 with self.assertRaisesRegex(seal.SealError, said):
                     self.run_cli_step(step, types.SimpleNamespace(unit="x", **args), answers)
-        with mock.patch.object(cli, "owners", return_value=["alpha"]), mock.patch.object(cli, "need_person"):
-            with self.assertRaisesRegex(seal.SealError, "the last owner"):
-                cli.cmd_remove_owner(types.SimpleNamespace(name="alpha"))
         for made in (subprocess.CompletedProcess([], 1, "", "Public key: age1" + "q" * 30), subprocess.CompletedProcess([], 0, "", "")):
             with self.subTest(made=made), mock.patch.object(seal, "run_tool", return_value=made):
                 with self.assertRaisesRegex(seal.SealError, "nothing added"):

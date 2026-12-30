@@ -8,7 +8,7 @@ PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(VENV))
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal reseal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal reseal unlock lock backup approve add-inventory add-yubikey add-keys remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -119,9 +119,6 @@ add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human 
 
 add-keys: ## UNIT= (or ALL=1) FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
 	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)" $(everywhere)
-
-remove-owner: ## NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
-	$(F) remove-owner "$(NAME)"
 
 remove-key: ## KEY=<its last 8 characters> [ALL=1]  a key is lost or retired: take it out of every bundle of every unit (a lost primary is replaced by its owner's spare)
 	$(F) remove-key "$(KEY)" $(everywhere)

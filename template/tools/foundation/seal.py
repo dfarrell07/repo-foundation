@@ -1394,7 +1394,8 @@ def remove_key(root, key, owners):
     """Take one key out of every list of the project, so losing one key never locks its owner out. Returns [("<unit>/<bundle>", owner, kind,
     key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
     without a spare, or for the only recovery key, the removal is refused until a replacement is in the list (enroll or make it
-    first, remove the old one after). Nothing is written unless every list ends with no new problem."""
+    first, remove the old one after). Whoever is no longer in `owners` leaves, and needs none. Nothing is written unless every list ends
+    with no new problem."""
     if not RECIPIENT.fullmatch(key):
         raise SealError("not an age public key")
     files, removed, refused = [], [], []
@@ -1409,7 +1410,7 @@ def remove_key(root, key, owners):
         lines, note, wanted = [*_drop_key(text.splitlines(), key), removed_mark(*hit[0])], "removed", ""
         if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
             wanted = "that is the only recovery key of this list: add the new one first (make recovery-key"
-        elif kind == "primary" and not any(o == who and k == "primary" for o, k, _ in rest):
+        elif kind == "primary" and who in owners and not any(o == who and k == "primary" for o, k, _ in rest):
             spare = next((e for e in rest if e[0] == who and e[1] == "spare"), None)
             if spare:
                 lines[_label_and_key(lines, spare[2])[0]] = f"# {who} primary"
@@ -1424,7 +1425,8 @@ def remove_key(root, key, owners):
         files.append((rec, ("\n".join(lines) + "\n").encode()))
         removed.append((f"{unit.name}/{name}", who, kind, key, note))
     if refused:
-        raise SealError("; ".join(refused) + ". Nothing was removed")
+        raise SealError("; ".join(refused) + ". Nothing was removed. If the owner leaves, take the name out of [keys] owners in "
+                        "policy.toml first")
     if not removed:
         raise SealError("that key is not a recipient of any bundle")
     _replace_all(files)
@@ -1462,39 +1464,6 @@ def verify_paper(armored, secret):
     done = run_tool(["age", "-d"], input=armored.encode(), stdout=subprocess.PIPE)
     if done.returncode or done.stdout.decode(errors="replace").strip() != secret:
         raise SealError("the paper copy does not decrypt back to the recovery key (wrong passphrase?); nothing added")
-
-
-def remove_owner(root, owner):
-    """An owner leaves: drop their keys, with their labels, from every bundle of every unit (a recovery key stays), and their name from
-    policy.toml [keys] owners. Everything is read and checked before the first file is written. Returns [(unit, bundle, who, kind,
-    key)]. Each bundle must then be approved, unlocked, re-sealed and locked: until then the old keys still open its ciphertext."""
-    policy, files, removed = policy_without_owner(root, owner), [], []
-    for unit, name, rec in key_lists(Path(root) / units_dir(root)):
-        text = rec.read_text()
-        lines = text.splitlines()
-        try:
-            gone = [e for e in parse_recipients(text) if e[0] == owner and e[1] != "recovery"]
-            for _, _, key in gone:
-                lines = _drop_key(lines, key)
-        except SealError as e:
-            raise SealError(f"{unit.name}/{name}: {e}; nothing was removed") from e
-        if gone:
-            files.append((rec, ("\n".join(lines) + "\n").encode()))
-            removed += [(unit.name, name, *entry) for entry in gone]
-    _replace_all([*files, (Path(root) / "policy.toml", policy)])  # last: while the owner is listed there, the command can be run again
-    return removed
-
-
-def policy_without_owner(root, owner):
-    """The bytes of policy.toml with `owner` taken out of the one-line `owners = [...]` under [keys]; refuses any other shape."""
-    text = (Path(root) / "policy.toml").read_text()
-    want = [n for n in tomllib.loads(text).get("keys", {}).get("owners", []) if n != owner]
-    line = "owners = [" + ", ".join(f'"{n}"' for n in want) + "]"
-    new = re.sub(r"(?ms)(^\[keys\][ \t]*$.*?)^owners\s*=\s*\[[^\]\n]*\][ \t]*$", lambda m: m[1] + line, text, count=1)
-    with contextlib.suppress(tomllib.TOMLDecodeError):
-        if new != text and tomllib.loads(new)["keys"]["owners"] == want:  # else the line that matched was not the one TOML reads
-            return new.encode()
-    raise SealError("policy.toml has no single-line `owners = [...]` with that name under [keys]; edit it by hand")
 
 
 def prove_key(recipient, identity):
