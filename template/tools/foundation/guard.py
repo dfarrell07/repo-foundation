@@ -803,13 +803,16 @@ def decide(event, root=ROOT):
         where = text_field(tool_input, "path", required=False)
         pattern = text_field(tool_input, "pattern")  # Glob: a path glob; Grep: a regular expression, not checked
         glob_filter = text_field(tool_input, "glob", required=False)  # Grep's file filter
-        found = check_path(where, cwd, False, root) if where else None
+        base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
+        found = check_path(where or ".", cwd, False, root)  # without a path the search starts in cwd, which may be a protected folder
+        if tool == "Glob" and not found:  # the folder the glob starts in, followed through links: `notes/*.md` where notes -> private
+            found = check_path(pattern_start(pattern), base, False, root) or (
+                None if GLOB_CHARS.search(pattern) else check_path(pattern, base, False, root))
         for text in (pattern if tool == "Glob" else None, glob_filter):
             leaves_out = tool == "Grep" and text and re.fullmatch(r"![^\s,!]+", text)  # one glob: a list may also hold one to search
             found = found or (check_pattern(text) if text and not leaves_out else None)
         if found:
             return found
-        base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command")
