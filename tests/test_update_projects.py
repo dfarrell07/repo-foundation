@@ -425,15 +425,15 @@ class UpdateProjects(unittest.TestCase):
             (work / ".foundation-paths").write_text("# elsewhere\ndocs/runs.md docs/ops/runs.md  # why\n")
             sh(["sh", ".githooks/manifest", "update", "--force"], work)
             (work / "docs" / "own.md").write_text("[Drill](restore-drill.md) and `make agent-key`,\nas docs/restore-drill.md says. make agent-keys\n"
-                                                    "`make seal|agent-key|remove-owner`\nagent bundle, sealed/agent.age\nuser-agent bundles\n")
+                                                    "`make seal|unlock|\n  agent-key|remove-owner`\nagent bundle, sealed/agent.age\nuser-agent bundles\n")
         old = self.project("old", edit, "v0.5.0")
         lite = self.project("lite", ref="v0.5.8", answers=["with_engine=false"])
         self.assertIn("me/old: docs/runs.md: missing here", self.run_script(code=1))  # until it merges
         self.assertTrue(self.pulls()[2]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[2]["body"][-900:])
         [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()[1:]]
         self.assertEqual(moved.split("correct them here:\n")[1].split("\n\n")[0],
-                         "- docs/own.md names `agent bundle` (line 4)\n- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1, 3)\n"
-                         "- docs/own.md names `make remove-owner` (line 3)")
+                         "- docs/own.md names `agent bundle` (line 5)\n- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1, 4)\n"
+                         "- docs/own.md names `make remove-owner` (line 4)")
         self.assertNotIn("no longer has", clean)
         looked = moved.split("Moved once")[1].split("\n\n")[0]
         self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])

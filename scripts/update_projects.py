@@ -153,7 +153,8 @@ def gone(root, old, new, more):
     names = {Path(rel).name for rel in tracked if (root / rel).is_file()}
     lost |= {Path(rel).name: rel for rel in lost if rel.endswith(".md") and Path(rel).name not in names}  # a link inside the same folder
     wanted = {re.escape(name): rel for name, rel in lost.items()} | more
-    wanted |= {rf"make (?:[a-z-]+\|)*{name}": f"make {name}" for name in targets(old) - targets(new, root)}  # also `make seal|unlock`
+    wanted |= {rf"(?:make |[a-z-]+\|){name}|{name}(?=\|[a-z])": f"make {name}"  # also in `make seal|unlock`, which may be wrapped
+               for name in targets(old) - targets(new, root)}
     wanted = [(re.compile(rf"(?<![\w-])(?:{pattern})(?![\w-])"), what) for pattern, what in wanted.items()]
     # decisions are history, and the shared deny rules in the settings name what a project without sealed data lacks
     shared = {*drift.listed(new, ".foundation-managed"), ".copier-answers.yml", "docs/decisions.md", owned.SETTINGS}
