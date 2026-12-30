@@ -581,7 +581,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual((sh(["git", "for-each-ref"], demo).stdout, self.pulls()), (refs, []))
         self.assertIn("not the newest release", self.run_script("v0.0.1", str(demo), script="rehearse.py", code=1))
 
-    def test_the_settings_are_compared_and_set_only_when_asked(self):
+    def test_the_settings_are_compared_and_added_only_when_asked(self):
         def settings():
             return json.loads((self.state / "settings.json").read_text())
 
@@ -597,34 +597,60 @@ class UpdateProjects(unittest.TestCase):
         self.other("private", answers.format("true"), private=True)
         self.other("unrelated", "")
         said = run(code=1)
-        self.assertEqual(said.count(" differs\n"), 7)
+        lines = [line for line in said.splitlines() if "me/private" not in line]
+        self.assertEqual(len(lines), 7)
+        self.assertIn("me/hooks-only: ruleset foundation: main is missing: deletion, non_fast_forward, pull_request", lines)
+        self.assertIn('me/demo: workflows of outside pull requests: approval_policy: "first_time_contributors", not "all_external_contributors"',
+                      lines)
         self.assertIn("me/private: private, and this account's plan has no rulesets", said)
         self.assertNotIn("unrelated", said)
         self.assertEqual(settings(), {})
 
-        self.assertEqual(run("--apply").count(": set\n"), 7)
-        self.assertNotIn("differs", run())
+        self.assertEqual(run("--apply").count(" (set now)\n"), 7)
+        self.assertNotIn("ruleset foundation", run())
         rules = {(key.split("/")[1], value["name"]): {rule["type"]: rule.get("parameters") for rule in value["rules"]}
                  for key, value in settings().items() if "rulesets" in key}
         self.assertEqual({key: set(value) for key, value in rules.items()}, {
-            ("foundation", "main"): {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
-            ("foundation", "releases"): {"deletion", "update"},
-            ("demo", "main"): {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
-            ("hooks-only", "main"): {"deletion", "non_fast_forward", "pull_request"}})
-        self.assertEqual(rules["demo", "main"]["pull_request"]["required_approving_review_count"], 0)
-        self.assertEqual(rules["demo", "main"]["required_status_checks"]["required_status_checks"],
+            ("foundation", "foundation: main"): {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
+            ("foundation", "foundation: releases"): {"deletion", "update"},
+            ("demo", "foundation: main"): {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
+            ("hooks-only", "foundation: main"): {"deletion", "non_fast_forward", "pull_request"}})
+        self.assertEqual(rules["demo", "foundation: main"]["pull_request"]["required_approving_review_count"], 0)
+        self.assertEqual(rules["demo", "foundation: main"]["required_status_checks"]["required_status_checks"],
                          [{"context": "All Checks Pass", "integration_id": 15368}])
 
         known = settings()
         key = next(key for key, value in known.items() if key.startswith("me/demo/rulesets/"))
+        known["me/demo/rulesets/99"] = json.loads(json.dumps({**known[key], "name": "main"}))  # of somebody else
         known[key]["node_id"] = "added by GitHub"
+        parts = {rule["type"]: rule.get("parameters") for rule in known[key]["rules"]}
+        parts["pull_request"].update(required_approving_review_count=2, require_code_owner_review=True, allowed_merge_methods=["squash"])
+        parts["required_status_checks"]["required_status_checks"].append({"context": "Mine", "integration_id": 1})
+        known[key]["rules"].append({"type": "required_signatures"})
         (self.state / "settings.json").write_text(json.dumps(known))
-        self.assertNotIn("differs", run())
+        self.assertNotIn("me/demo", run())  # stricter
+
+        strict = json.loads(json.dumps(known))
         known[key]["bypass_actors"] = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+        known[key]["enforcement"] = "disabled"
+        known[key]["rules"] = [rule for rule in known[key]["rules"] if rule["type"] != "deletion"]
+        parts = {rule["type"]: rule.get("parameters") for rule in known[key]["rules"]}
+        del parts["required_status_checks"]["required_status_checks"][0]
         (self.state / "settings.json").write_text(json.dumps(known))
-        self.assertIn("me/demo: ruleset main: differs\n", run(code=1))
+        [said] = [line for line in run(code=1).splitlines() if "me/demo" in line]
+        for what in ('enforcement: "disabled", not "active"', 'bypass_actors: [{"actor_id": 5', 'rules: {"type": "deletion"} is missing',
+                     '"All Checks Pass", "integration_id": 15368} is missing'):
+            self.assertIn(what, said)
+        self.assertNotIn("signatures", said)
         run("--apply")
-        self.assertEqual((settings()[key]["bypass_actors"], len(settings())), ([], len(known)))
+
+        def flat(ruleset):
+            return {**ruleset, "node_id": "", "rules": sorted(json.dumps(rule, sort_keys=True) for rule in ruleset["rules"])}
+        now = settings()
+        checks = next(rule for rule in now[key]["rules"] if rule["type"] == "required_status_checks")["parameters"]["required_status_checks"]
+        checks.reverse()
+        self.assertEqual({k: flat(v) if "rules" in v else v for k, v in now.items()},
+                         {k: flat(v) if "rules" in v else v for k, v in strict.items()})
 
 
 if __name__ == "__main__":

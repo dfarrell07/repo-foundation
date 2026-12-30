@@ -1,4 +1,5 @@
-"""Compare the GitHub settings of this template and of every project made from it with what the design needs, and set them with APPLY=1.
+"""Compare the GitHub settings of this template and of every project made from it with what the design needs, and add with APPLY=1 what is
+missing.
 
     make project-settings [APPLY=1]
 
@@ -6,13 +7,16 @@
 deleted or force-pushed. No approval is asked for: agents share the owner's account, and GitHub lets nobody approve a pull request of
 their own. A release tag of the template cannot be moved or deleted, because the projects pin it. In a public repository no workflow runs
 for a pull request from outside before an owner allows it. Pushing other branches, as Dependabot and the update script do, stays free.
-It changes nothing else. A free account has no such rules for a private repository: that is said and is no failure.
+The rules are in rulesets of this script's own, "foundation: main" and "foundation: releases". It lowers no value in them that somebody
+raised and touches no other ruleset; GitHub asks for all that any of them asks for. A free account has no such rules for a private
+repository: that is said and is no failure.
 """
 
 import argparse
+import json
 import sys
 
-from update_projects import TEMPLATE, answers_of, api, repositories
+from update_projects import TEMPLATE, UpdateError, answers_of, api, repositories
 
 GITHUB_ACTIONS = 15368  # the id of the app: a status of the same name from anything else does not count
 OUTSIDERS = {"approval_policy": "all_external_contributors"}
@@ -29,62 +33,87 @@ def rulesets(template, with_ci):
     checks = {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": False,  # a branch need not be rebased on each merge before its own
         "required_status_checks": [{"context": "All Checks Pass", "integration_id": GITHUB_ACTIONS}]}}
-    yield ruleset("main", "branch", "~DEFAULT_BRANCH", {"type": "deletion"}, {"type": "non_fast_forward"}, pull_request,
+    yield ruleset("foundation: main", "branch", "~DEFAULT_BRANCH", {"type": "deletion"}, {"type": "non_fast_forward"}, pull_request,
                   *([checks] if with_ci else []))
     if template:
-        yield ruleset("releases", "tag", "refs/tags/v*", {"type": "deletion"}, {"type": "update"})
+        yield ruleset("foundation: releases", "tag", "refs/tags/v*", {"type": "deletion"}, {"type": "update"})
 
 
-def holds(want, have):
-    """Whether GitHub's answer has all that is wanted; it adds fields of its own to an object, and gives lists in any order."""
+def raised(want, have, at, said):
+    """`have` with what it lacks of `want`: a stricter value stays, and so does what only `have` has. Each change goes into `said`."""
     if isinstance(want, dict):
-        return isinstance(have, dict) and all(key in have and holds(value, have[key]) for key, value in want.items())
-    if isinstance(want, list):
-        return isinstance(have, list) and len(want) == len(have) and all(any(holds(w, h) for h in have) for w in want)
-    return want == have
+        have = have or {}
+        return {**have, **{key: raised(value, have.get(key), f"{at} {key}".strip(), said) for key, value in want.items()}}
+    if isinstance(want, list) and want and isinstance(have, list):
+        out = list(have)
+        for item in want:
+            kind = item.get("type") if isinstance(item, dict) else None
+            same = next((n for n, h in enumerate(out) if h == item or kind and h.get("type") == kind), None)
+            if same is None:
+                out.append(item)
+                said.append(f"{at}: {json.dumps(item)} is missing")
+            elif kind:
+                out[same] = raised(item, out[same], kind, said)
+        return out
+    new = max(want, have) if type(want) is type(have) and isinstance(want, int) else want
+    if new != have:  # an empty list too: nobody passes by, and no branch is left out
+        said.append(f"{at}: {json.dumps(have)}, not {json.dumps(new)}")
+    return new
 
 
 def differences(repo, template, with_ci):
-    """What differs in one repository: its name, and the call that sets it."""
+    """What one repository lacks: in words, and the call that adds it."""
     name = repo["full_name"]
     if not repo["private"]:
-        path = f"repos/{name}/actions/permissions/fork-pr-contributor-approval"
-        if not holds(OUTSIDERS, api(path)):
-            yield "workflows of outside pull requests", (path, "PUT", OUTSIDERS)
-    there = {found["name"]: found["id"] for found in api(f"repos/{name}/rulesets?per_page=100")}
+        path, said = f"repos/{name}/actions/permissions/fork-pr-contributor-approval", []
+        raised(OUTSIDERS, api(path), "", said)
+        if said:
+            yield "workflows of outside pull requests: " + "; ".join(said), (path, "PUT", OUTSIDERS)
+    path = f"repos/{name}/rulesets"
+    there = {found["name"]: found["id"] for found in api(f"{path}?per_page=100")}
     for want in rulesets(template, with_ci):
-        path = f"repos/{name}/rulesets"
         if want["name"] not in there:
-            yield f"ruleset {want['name']}", (path, "POST", want)
-        elif not holds(want, api(f"{path}/{there[want['name']]}")):
-            yield f"ruleset {want['name']}", (f"{path}/{there[want['name']]}", "PUT", want)
+            yield f"ruleset {want['name']} is missing: " + ", ".join(rule["type"] for rule in want["rules"]), (path, "POST", want)
+            continue
+        own, said = f"{path}/{there[want['name']]}", []
+        new = raised(want, api(own), "", said)
+        if said:
+            yield f"ruleset {want['name']}: " + "; ".join(said), (own, "PUT", {key: new[key] for key in want})
+
+
+def settle(repo, template, with_ci, apply):
+    """Print what one repository lacks, and add it if asked to. Whether something is still missing."""
+    name = repo["full_name"]
+    try:
+        missing = False
+        for what, (path, method, fields) in differences(repo, template, with_ci):
+            if apply:
+                api(path, "--method", method, fields=fields)
+            missing = not apply
+            print(f"{name}: {what}{' (set now)' if apply else ''}")
+        return missing
+    except UpdateError as e:
+        if "Upgrade to GitHub Pro" not in str(e):
+            raise
+        print(f"{name}: private, and this account's plan has no rulesets for it, so GitHub does not protect main there")
+        return False
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--apply", action="store_true", help="set what differs")
+    parser.add_argument("--apply", action="store_true", help="add what is missing")
     apply = parser.parse_args().apply
     status = 0
     for repo in repositories():
-        name = repo["full_name"]
         try:
-            template = TEMPLATE.lower().endswith(f"/{name}".lower())
+            template = TEMPLATE.lower().endswith(f"/{repo['full_name']}".lower())
             answers = None if template else answers_of(repo)
-            if not template and not answers:
-                continue
-            for what, (path, method, fields) in differences(repo, template, template or answers.get("with_engine") != "false"):
-                if apply:
-                    api(path, "--method", method, fields=fields)
-                else:
-                    status = 1
-                print(f"{name}: {what}: {'set' if apply else 'differs'}")
+            if template or answers:
+                status |= settle(repo, template, template or answers.get("with_engine") != "false", apply)
         except Exception as e:  # the others are still looked at
-            if "Upgrade to GitHub Pro" in str(e):
-                print(f"{name}: private, and this account's plan has no rulesets for it, so GitHub does not protect main there")
-                continue
             status = 1
-            print(f"{name}: {type(e).__name__}: {e}", file=sys.stderr)
-    return status
+            print(f"{repo['full_name']}: {type(e).__name__}: {e}", file=sys.stderr)
+    return int(status)
 
 
 if __name__ == "__main__":
