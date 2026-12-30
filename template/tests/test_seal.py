@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import drift, seal  # noqa: E402
+from tools.foundation import drift, history, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
@@ -28,7 +28,9 @@ OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
 for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"):
     os.environ.pop(_name, None)  # set by a hook or `git rebase --exec` in a worktree: the tests' git would write to the real repository
-GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # the developer's git config never leaks in
+# the developer's git config never leaks in: not their files, the default ignore file, or settings handed down in the environment
+GIT_ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_PARAMETERS": "", "GIT_CONFIG_COUNT": "0", "XDG_CONFIG_HOME": os.devnull}
+GIT_ENV = {**os.environ, **GIT_ISOLATED}
 
 
 def keygen(path):
@@ -198,6 +200,29 @@ class Bundles(unittest.TestCase):
             seal.lock(self.house, "human")
         self.assertIn("Do not seal it", str(caught.exception))
         self.assertTrue(seal.lock(self.house, "human", discard=True))
+
+    def test_a_working_copy_deleted_by_hand_leaves_nothing_that_vouches_for_the_next_one(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        shutil.rmtree(self.human())
+        self.assertFalse(seal.lock(self.house, "human"))
+        self.make("only this")  # a new folder, not the bundle's content
+        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+            seal.seal(self.house, "human", OWNERS)
+
+    def test_an_unlock_cut_short_after_a_copy_was_deleted_by_hand_is_not_sealed(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        shutil.rmtree(self.human())
+
+        def half(folder, files):
+            folder.mkdir()
+            raise KeyboardInterrupt
+
+        with mock.patch.object(seal, "write_tree", side_effect=half), self.assertRaises(KeyboardInterrupt):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
+        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+            seal.seal(self.house, "human", OWNERS)
 
     def test_unapproved_recipient_change_blocks_unlock(self):
         self.make()
@@ -387,6 +412,58 @@ class Bundles(unittest.TestCase):
         rec.write_text(before.rstrip("\n"))  # a file without a last newline
         seal.add_recipient(self.house, ["human"], "alpha", "spare", "age1" + "q" * 30)
         self.assertEqual(len(seal.parse_recipients(rec.read_text())), 4)
+
+    def test_what_cannot_be_read_is_never_left_out_without_a_word(self):
+        self.make()
+        (self.human() / "scans").mkdir()
+        (self.human() / "scans" / "passport.txt").write_text("page one")
+        (self.house / "sealed" / "old").mkdir()
+        folders = [self.human() / "scans", self.house / "sealed" / "old", self.house / "sealed"]
+        real = {name: getattr(os, name) for name in ("scandir", "listdir")}  # patched, not chmod: root reads everything
+
+        def unreadable(name, blocked):
+            def look(path="."):
+                if Path(path) == blocked:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real[name](path)
+            return mock.patch.object(os, name, look)
+
+        def when_blocked(folder, call):
+            with unreadable("scandir", folder), unreadable("listdir", folder):
+                return call()
+
+        with self.assertRaises(PermissionError):
+            when_blocked(folders[0], lambda: seal.seal(self.house, "human", OWNERS))
+        self.assertFalse((self.house / "sealed" / "human.age").exists())
+        seal.seal(self.house, "human", OWNERS)
+        self.assertIn("cannot be read", when_blocked(folders[1], lambda: seal.check_sealed_folder(self.house))[0])
+        dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest)
+        seal.backup(self.tmp, dest)
+        for call in (lambda: seal.backup(self.tmp, dest), lambda: seal.verify_backup(dest, self.tmp)):
+            with self.assertRaises(PermissionError):
+                when_blocked(folders[2], call)
+
+    def test_a_lost_or_empty_ciphertext_is_not_backed_up_over_the_good_copy(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest)
+        seal.backup(self.tmp, dest)
+        age = self.house / "sealed" / "human.age"
+        copy = dest / age.relative_to(self.tmp)
+        kept = copy.read_bytes()
+        for damage in (lambda: age.write_bytes(b""), age.unlink):
+            damage()
+            with self.assertRaisesRegex(seal.SealError, "is missing or is not the one that was sealed"):
+                seal.backup(self.tmp, dest)
+            self.assertEqual(copy.read_bytes(), kept)
+
+    def test_a_full_disk_is_an_error_line_not_a_traceback(self):
+        shown = io.StringIO()
+        with mock.patch.object(cli, "cmd_check", side_effect=OSError(28, "No space left on device")), contextlib.redirect_stderr(shown):
+            self.assertEqual(cli.main(["check"]), 1)
+        self.assertIn("error: [Errno 28] No space left on device", shown.getvalue())
 
     def test_backup_refuses_the_repository_itself_and_an_empty_one(self):
         with self.assertRaisesRegex(seal.SealError, "outside the repository"):
@@ -1169,6 +1246,23 @@ class Bundles(unittest.TestCase):
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
+    def test_an_ignored_ds_store_in_sealed_is_skipped_and_a_leftover_write_is_named(self):
+        git = self.git_checkout()
+        store, left = self.house / "sealed" / ".DS_Store", self.house / "sealed" / "human.age.a_1b2c3d.tmp"
+        store.write_text("Finder")
+        self.assertIn(".DS_Store: only", "\n".join(seal.check_sealed_folder(self.house)))
+        (self.tmp / ".gitignore").write_text(".DS_Store\n*.tmp\n")
+        self.assertEqual(seal.check_sealed_folder(self.house), [])
+        git("add", "-f", str(store))  # tracked, it is no longer ignored
+        self.assertIn(".DS_Store: only", "\n".join(seal.check_sealed_folder(self.house)))
+        git("rm", "-q", "--cached", str(store))
+        left.write_text("half")
+        (left.parent / "notes.tmp").write_text("plain")
+        found = seal.check_sealed_folder(self.house)
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("left by a write that was cut short: delete it", found[0])
+        self.assertIn("notes.tmp: only", found[1])
+
     def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
         fake = "AGE-SECRET-KEY-1" + "Q" * 20
         (self.tmp / "notes").mkdir()
@@ -1179,7 +1273,7 @@ class Bundles(unittest.TestCase):
 
     def git_checkout(self):
         """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""
-        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        env = mock.patch.dict(os.environ, GIT_ISOLATED)
         env.start()
         self.addCleanup(env.stop)
 
@@ -1231,6 +1325,13 @@ class Bundles(unittest.TestCase):
         self.assertTrue(any("not sealed to the current recipients" in p for p in gate()[0]))
         stale = {p.name: p.read_bytes() for p in rec.parent.iterdir()}
 
+        def take_the_way_out():  # for an owner's leaving, when seal refuses until it is on main
+            way_out = re.search(r"git checkout [0-9a-f]{12} -- .*", gate()[0][0]).group()
+            subprocess.run(["sh", "-c", way_out], cwd=self.tmp, check=True, capture_output=True)
+            self.assertEqual(gate()[0], [])
+
+        take_the_way_out()
+
         # and it still fails once that is merged, on main itself, whether as a merge commit or as a commit on top
         def commit(message, *args):
             git("add", "-A")
@@ -1262,10 +1363,76 @@ class Bundles(unittest.TestCase):
         git("merge", "-q", "--no-ff", "-m", "merge", "side")
         self.assertEqual(rec.read_text(), new)
         self.assertTrue(merged())
+        # a merge that waits for its commit (a conflict elsewhere) is judged as the merge it becomes, whichever side is main
+        for main, ours, theirs, refused in (("side", "changed", "side", False), ("changed", "side", "changed", True), ("changed", "changed", "side", True)):
+            git("push", "-q", "-f", "origin", f"{main}:main")
+            git("fetch", "-q", "origin")
+            git("checkout", "-q", "-B", "work", ours)
+            git("merge", "-q", "--no-ff", "--no-commit", theirs)
+            with self.subTest(main=main, ours=ours):
+                self.assertEqual(rec.read_text(), new)
+                self.assertEqual(any("not sealed to the current recipients" in p for p in gate()[0]), refused)
+            git("merge", "--abort")
+        # main's text changed too, before its key change: the way out of the conflict puts main's newest text back, not the older common one
+        git("checkout", "-q", "-B", "main", "changed~1")
+        (self.human() / "codes.yml").write_text("main's content")
+        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
+        commit("main's edit")
+        rec.write_text(new)
+        commit("key change")
+        git("push", "-q", "-f", "origin", "main")
+        git("fetch", "-q", "origin")
+        git("checkout", "-q", "-B", "work", "side")
+        with self.assertRaises(subprocess.CalledProcessError):
+            git("merge", "-q", "main")
+        git("checkout", "--ours", UNITS)
+        git("add", "-A")
+        take_the_way_out()
+        git("reset", "-q", "--hard")
         git("checkout", "-q", "-B", "main", "side")  # a bundle that main had before the key change is merged into it only waits
         git("merge", "-q", "--no-ff", "-m", "merge", "changed")
         self.assertEqual(rec.read_text(), new)
         self.assertFalse(merged())
+
+    def test_a_shown_signature_does_not_change_what_is_read_from_the_log(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        git = self.git_checkout()
+        gpg = self.tmp / "bin" / "gpg"  # stands in for the real one, which would write to the developer's key folder
+        gpg.parent.mkdir()
+        gpg.write_text("#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\necho '-----BEGIN PGP SIGNATURE-----'\n")
+        gpg.chmod(0o755)
+        os.environ["PATH"] = f"{gpg.parent}{os.pathsep}{os.environ['PATH']}"  # restored by env.stop
+        git("config", "commit.gpgSign", "true")
+        git("config", "log.showSignature", "true")
+        git("add", UNITS)
+        git("commit", "-q", "-m", "sealed")
+        self.assertIn("GNUPG", seal._git(self.tmp, "log", "-1", "--format=%H").stdout)  # what git shows with that setting
+        git("push", "-q", "origin", "main")
+        self.assertEqual(history.message_of(self.tmp, "HEAD").strip(), "sealed")
+        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        rel = f"{UNITS}/x/sealed/human.age"
+        self.assertTrue(seal.ciphertext_from_main(self.tmp, rel, self.tmp / rel))
+
+    def test_a_key_change_in_a_clone_without_the_history_of_main_names_what_is_missing(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        git = self.git_checkout()
+        git("add", "-A")
+        git("commit", "-q", "-m", "sealed")
+        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        git("commit", "-q", "-am", "key change")
+        git("push", "-q", "origin", "main")
+        shallow = self.tmp / "shallow"
+        origin = seal._git(self.tmp, "remote", "get-url", "origin").stdout.strip()
+        git("clone", "-q", "--depth", "1", "-b", "main", f"file://{origin}", str(shallow))
+        git("update-ref", "-d", "refs/remotes/origin/main")
+        for root in (shallow, self.tmp):
+            with self.subTest(root=root), mock.patch.object(cli, "ROOT", root), mock.patch.object(cli, "owners", return_value=OWNERS), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                found = [p for p in cli.check_all(root) if "human" in p]
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("lacks origin/main or part of its history", found[0])
 
     def test_an_owner_who_leaves_follows_the_runbook_with_a_gate_that_stays_green(self):
         """The change (keys and policy.toml) is merged first: the gate only warns while the bundle waits for its seal."""
@@ -1322,6 +1489,19 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
         self.assertIn("differ from HEAD", str(caught.exception))
+        # committed files of a unit that look like a repository of their own, one without any engine, do not answer for this one
+        at = [f"--git-dir={self.house}"]
+        git("init", "-q", "--bare", str(self.house))
+        empty = seal._git(self.tmp, *at, "hash-object", "-w", "-t", "tree", os.devnull).stdout.strip()
+        commit = seal._git(self.tmp, *at, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", "-m", "x", empty).stdout.strip()
+        for ref in ("HEAD", "refs/remotes/origin/main"):
+            git(*at, "update-ref", ref, commit)
+        git(*at, "config", "core.bare", "false")
+        git(*at, "config", "core.worktree", ".")
+        with self.assertRaises(seal.SealError):
+            seal.refuse_unreviewed_engine(self.house)
+        for name in ("HEAD", "config"):
+            (self.house / name).unlink()
         git("add", "tools")
         git("commit", "-q", "-m", "change the engine on a branch")
         with self.assertRaises(seal.SealError) as caught:
@@ -1433,6 +1613,22 @@ class Bundles(unittest.TestCase):
                 seal.remove_owner(self.tmp, "beta")
         self.assertEqual([p.read_bytes() for p in files], before)
         self.assertEqual([p for p in self.tmp.rglob("*.tmp")], [])
+
+    def test_a_remove_owner_cut_short_can_be_run_again(self):
+        self.second_house()
+        self.policy_with_owners()
+        real, renames = os.replace, []
+
+        def second_fails(src, dst):
+            renames.append(dst)
+            if len(renames) == 2:
+                raise OSError("disk full")
+            real(src, dst)
+
+        with mock.patch.object(seal.os, "replace", side_effect=second_fails), self.assertRaises(OSError):
+            seal.remove_owner(self.tmp, "beta")
+        self.assertEqual([unit for unit, *_ in seal.remove_owner(self.tmp, "beta")], ["y"])  # policy.toml still named the owner: it is last
+        self.assertEqual(cli.owners(self.tmp), ["alpha"])
 
     def test_remove_owner_reads_either_kind_of_quotes_and_leaves_other_files_alone(self):
         other = self.second_house()
@@ -1722,7 +1918,7 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         self.with_inventory()
         self.spare_for("alpha")  # added to human only
-        found = [p for p in cli.check_all(self.tmp) if "differ" in p]
+        found = [p for p in cli.check_all(self.tmp) if "its keys differ" in p]
         self.assertEqual(len(found), 1)
         self.assertIn("x/inventory: its keys differ from the human bundle's", found[0])
 
@@ -2026,6 +2222,7 @@ class Pure(unittest.TestCase):
         for name in ("../x", "/etc/x", "a//b", "./a"):
             with self.assertRaises(seal.SealError):
                 seal.unpack(seal.pack({name: b"x"}))
+        self.assertFalse(seal.safe_name("photo-\udcff.jpg"))  # a byte that is not UTF-8, as Python names it
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as t:
             i = tarfile.TarInfo("l")

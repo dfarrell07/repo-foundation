@@ -82,7 +82,7 @@ class Runs(Base):
         self.assertIn("--allowedTools Read Bash(make todo:*)", said)
         self.assertIn("--append-system-prompt " + limits, said)
         self.assertIn("KEY=unset", said)
-        self.assertIn("--setting-sources project,local --strict-mcp-config", said)
+        self.assertIn("--setting-sources project --strict-mcp-config", said)
         self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
         self.assertIn("no for or while loop, pipe", limits)
         (self.root / "log").write_text("")

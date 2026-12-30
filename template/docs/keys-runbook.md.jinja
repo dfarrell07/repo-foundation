@@ -55,6 +55,7 @@ each one afterwards. `make check` fails when the two lists of keys differ.
 `make seal` refuses when the `.age` file changed since you unlocked (the other owner's commit arrived). Copy your edits out,
 `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply them, `make seal {{ unit_word | upper }}=<unit id> B=human`.
 After an interrupted seal, further edits make `make seal` refuse (nothing is overwritten); if they are your own edits, `make seal {{ unit_word | upper }}=<unit id> B=human FORCE=1`.
+If git reports a conflict, or a push is refused because a removed key may open the bundle, see "Merge conflict on a `.age` file".
 
 ## A key is lost or retired
 
@@ -116,7 +117,7 @@ Delete `recovery.key` and the restored files when done.
 ## Update the foundation
 
 A release arrives as a pull request on a branch `foundation-vX.Y.Z`, which the `update-projects` target of repo-foundation's own Makefile
-opens. It says what is left to do by hand. An owner reads and merges it. To do the same here by hand, `make foundation-update` (or `V=vX.Y.Z` for a named release) needs a clean working tree. It runs `copier update`, marks conflicts inline,
+opens. It says what is left to do by hand. Agents review and merge it (`docs/security.md`, Limits). To do the same here by hand, an owner runs `make foundation-update` (or `V=vX.Y.Z` for a named release) on a clean working tree. It runs `copier update`, marks conflicts inline,
 rewrites `foundation.manifest` (its first line names the template release) and then prints how the files copier never overwrites differ
 from a fresh render of the new release: `policy.toml`, `Makefile`, `.claude/settings.json`, `AGENTS.md` and the other project-owned
 files. Review `git diff`, take over by hand what you want from that diff, run `make gate`, commit. The changelog of repo-foundation names the
@@ -124,7 +125,22 @@ hand edits that a release needs.
 
 At v0.5.0 to v0.5.6, `make install` leaves the tree dirty (it makes two files executable): `git restore .githooks/manifest .githooks/pyfind`.
 
+## A new owner joins
+
+The name and the keys go to `main` in one change: a listed owner without a primary key in every bundle fails `make check`, and CI.
+
+1. On a branch, add the name (lowercase letters) to `policy.toml` `[keys] owners`.
+2. For each {{ unit_word }}, the new owner enrolls their primary and then their spare: `make add-yubikey {{ unit_word | upper }}=<unit id>
+   OWNER=<name> KIND=primary`, then `KIND=spare`. `make check` names every {{ unit_word }} still without their key.
+3. Commit `policy.toml` and the `.recipients` files, and get them merged to `main`, then pull.
+4. For each {{ unit_word }}, someone who could already open it checks the new keys' fingerprints with the new owner, runs `make approve
+   {{ unit_word | upper }}=<unit id>`, then `make unlock`, `make seal` and `make lock` for each bundle. Only then can the new keys open it.
+5. Commit the resealed bundles and get them to `main`; until the new owner pulls them, their keys open nothing.
+6. The other computers run `make approve` after pulling, again after checking the keys.
+
 ## An owner leaves
+
+Have every sealed edit merged to `main` first: until this change is on `main`, `make seal` refuses.
 
 1. `make remove-owner NAME=<owner>` (type the name to confirm): it drops that owner's primary and spare keys from the
    bundles of every {{ unit_word }} (the offline recovery key stays) and the name from `policy.toml` `[keys] owners`.
@@ -164,6 +180,14 @@ fingerprint with the person who holds the key, in person or by phone (a pull req
 
 ## Merge conflict on a `.age` file
 
-`make seal` refuses while `human.age` or `human.sealed-to` is unmerged (the same for `inventory`, with `B=inventory`). Resolve it by hand: copy your edits out of
-`unlocked/human/`, `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`, take one side of the conflict (`git checkout --theirs` or `--ours`, then
-`git add`), `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply your edits, `make seal {{ unit_word | upper }}=<unit id> B=human`.
+A bundle changed on `main` while an edit of yours was not pushed yet. Do not resolve it with a new seal: your older text would stay in the
+history, a key that was removed meanwhile would open it, and the push is refused. The same way out works when git merged without a conflict
+and the push is refused (then there is no merge to abort). For `inventory`, use `B=inventory`.
+
+1. `git merge --abort`. If the bundle is locked, `make unlock {{ unit_word | upper }}=<unit id> B=human`. Copy your edits out of `unlocked/human/` to a folder
+   outside the repository, then `make lock {{ unit_word | upper }}=<unit id> B=human DISCARD=1`.
+2. `git branch aside` keeps your commits on this computer (never push it), then `git reset --hard origin/main`. Bring back the commits that
+   touch no bundle with `git cherry-pick`.
+3. Repeat a key change of your own, if you had one. `make approve {{ unit_word | upper }}=<unit id>`, `make unlock {{ unit_word | upper }}=<unit id> B=human`, re-apply your edits
+   by hand (the other owner's are in these files now), `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`, commit, push.
+4. Delete the copy of your edits and the branch (`git branch -D aside`).

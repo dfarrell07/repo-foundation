@@ -32,7 +32,11 @@ for a person. Neither replaces file permissions.
      protected.
    - Any other tool: every field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or
      `target` (`sourceFile`, `dest_uri`; not `file_text`), is checked like a file path. A `path` field that is not text
-     (or a list of text) is refused. An empty or null one counts as left out, and an `http(s)` address outside a `path` field is not a file.
+     (or a list of text) is refused. An empty or null one counts as left out, and an `http(s)` address outside a `path`
+     field is not a file. A `file:` address, in a field with any name, is checked as the file it names (`%61` is read as `a`).
+     A tool counts as writing unless its name starts with a reading word (`read`, `get`, `list`, `search` and the like, also after `git_`,
+     `file_` or `directory_`) and holds no writing one (`update`, `copy`; `edit` or `write` also in the name of the server). A review
+     comment on GitHub only reads the file that it names.
    - Bash, Monitor, PowerShell: see below.
    - Input that is not valid JSON, or a checked tool call with a missing or retyped field, is blocked. So is a crash of
      the guard or a missing Python (the hook command ends in `|| exit 2`; other failure statuses would let the call through).
@@ -49,20 +53,21 @@ for a person. Neither replaces file permissions.
   descend from the pinned commit in the template repository). Writes to everything
   under `tools/foundation/` (`seal.py`, the scans, the drift check; also by `git checkout`, `git restore`, `git rm`, `rm -r tools/foundation`
   or `rm -r tools`; the project's own `tools/report.py` is not the engine, and a branch `fix/tools` is fine) and a restore of the whole tree
-  from another revision (`git checkout <rev> -- .`, `git restore --source=<rev> .`, `:/`, or a pattern such as `t*/foundation`),
-  `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and `GNUmakefile` are refused like the guard: the guard reads the allowed
-  hosts, the words and the project name from `policy.toml`, so an agent that could edit it would loosen the guard. An existing project adds the matching
-  `Edit(...)` deny rules by hand.
+  from another revision (`git checkout <rev> .`, also after `--`, `git restore --source=<rev> .`, `:/`, or a pattern
+  that can match such a file: `**`, `[a-z]*`, `p*`, `t*/foundation`; `docs/*` and `*.md` are fine), `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and `GNUmakefile` are refused like the
+  guard: the guard reads the allowed hosts, the words and the project name from `policy.toml`, so an agent that could edit it would loosen
+  the guard. An existing project adds the matching `Edit(...)` deny rules by hand.
 - Web access needs a listed host: WebFetch, `curl` and `wget` only reach hosts under `[net] allow` in `policy.toml` (a host and its
   sub-domains). The host is read as curl reads it (a URL with a backslash, whitespace or a `?` or `#` before an `@` does not pass),
   and `curl` and `wget` may be given only the flags listed in the guard (harmless ones such as `-sSL`, `-o file`, `-H 'Accept: x'`,
   `-X GET`, `--max-time 5`, in the `--flag value` and `--flag=value` forms) and listed URLs. Any other flag is refused, so a proxy, a
   `--connect-to`, `--resolve`, config, input-file or URL flag (`-K`, `--url`, `-x`, `--socks5=...`, `wget -i`), a bare host and an extra
   word all are, and so is a command that sets a proxy variable (`ALL_PROXY=`, `https_proxy=`), `CURL_HOME=`, `XDG_CONFIG_HOME=`,
-  `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: ask the owner to
-  extend the list); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
+  `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: extend the
+  list in repo-foundation); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits `[net] allow`.
 - Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
-  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml` as a whole part (`_`, `-`, `.`, spaces and a
+  text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml`, or from the untracked `.git/info/scan-words` (one on a
+  line, shared by all worktrees; a file that cannot be read blocks the call), as a whole part (`_`, `-`, `.`, spaces and a
   camelCase step separate parts, and a plural `s` counts, so `alarm_panel`, `alarmPanel` and `alarms` hit and `alarmist` does not). The refusal never
   repeats the word. The default lists are empty: the owner fills `[scan] words` (words about the sealed data) and `[identifiers] words` (names that must not leave).
 
@@ -71,16 +76,18 @@ for a person. Neither replaces file permissions.
 Not stopped by the guard, so not claimed: an agent that edits `Makefile` recipes, `.github/workflows/ci.yml` or any project-owned file
 that a hook, a make target or CI later runs (a pull request controls those, see `docs/security.md`); a command that builds a file name
 at run time; and anything done through an interpreter. The backstop for a skipped or edited hook is the CI scan of the pushed range
-(`make scan-range`), run by the required check on the pull request, and the owner's review. That scan runs the code in the pull request
-itself, so it holds only while the owner reads changes to `ci.yml`, `Makefile` and `tools/foundation/`.
+(`make scan-range`; CI calls the engine itself), run by the required check on the pull request, and the review. That scan runs the code in the
+pull request itself, so it holds only while changes to `ci.yml` and `tools/foundation/` are reviewed (`docs/security.md`, Limits).
 
 The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that
 has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),
 a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes the seal, unlock, lock, approve or key commands, or
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
-the plain commands an agent writes by habit. It does not stop a command that builds the name at run time, quotes it
-apart, uses a glob or a variable, goes through an interpreter or another program, or changes the directory first. A
-quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One more thing is skipped, narrowly:
+the plain commands an agent writes by habit, also when a backslash (in PowerShell a backtick) wraps them over several lines, or when a
+quoted word holds a `;`, `|` or `&` (`sed -i 's|a|b|' policy.toml`).
+It does not stop a command that builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program,
+or changes the directory first. A quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One
+more thing is skipped, narrowly:
 
 - Absolute paths under `/tmp`, `/var`, `/usr`, `/opt`, `/etc` and the macOS system paths: only a plain one, with no `..`
   part, brace, `*`, `?`, `[`, `$`, `~`, backtick, backslash or quote character.
@@ -89,17 +96,35 @@ A plain command is read more leniently. Plain means that the guard understands e
 shell to expand but a glob inside a word, separators, a redirect to a file, a heredoc with a quoted delimiter. No `$`, backtick, backslash,
 comment, brace, `$(...)` (but for `-m "$(cat <<'EOF' ...)"`) or `..` part, and nothing in `.git/` or a Git config file. PowerShell is never plain. In such a command:
 
-- A worktree under `.claude/worktrees/` and the notes under `~/.claude/projects/` are not the settings or the engine, unless a program like `cp` or `rsync` could put it over a shared file. `python3 -m ruff check`, `mypy` and `compileall` without other options, the project's `check` or `report` through `launch.py` without options, and a `cp` to a
-  file directly in `/tmp` only read.
-- When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python module and
-  the like), these are text and are not checked: the message of `git commit`, `git tag` and `gh pr|issue|release`, `git log --grep`, the pattern
-  of a search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. One program
-  or option that is not listed (`sh`, `xargs`, `grep -e`), or a make target or python module after a command that saved a file, and the whole
-  command is checked as it is written.
+- A worktree under `.claude/worktrees/` and the notes under `~/.claude/projects/` are not the settings or the engine, unless a program like
+  `cp`, `unzip` or `git apply` could put a file over a shared one (`unzip -l` and `git apply --check` only read). `python3 -m ruff check`, `mypy` and `compileall` without other options,
+  the project's `check` or `report` through `launch.py` without options, and a `cp` to a file directly in `/tmp` only read.
+- When every program and option in it is on the guard's list (`OPTIONS`, `QUIET`, `RUNNER`: git, gh, grep, rg, ls, cat, make, a python
+  module and the like), these are text and are not checked: the message of `git commit` and `git tag`, a text of `gh pr|issue|release` that
+  names no denied folder, key file or config folder (GitHub publishes it at once, and no scan reads it), `git log --grep`, the pattern of a
+  search, a `jq` filter, a folder that `--exclude-dir`, `ls --ignore` or `find -not -path` leaves out, and the body of a heredoc. In a text
+  for `gh` a folder counts when it is written as one (`private/`, `/private`), not the bare word.
 
-`[scan]` and `[identifiers]` words are looked for in all of it. A message that is refused goes into a file: `git commit -F file`, or
-`gh ... --body-file file`. Read-only commands over `.claude` that use a writing
-program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose output is redirected, and the like) may be refused too: read the file with Read.
+The whole command is checked as it is written when one of these holds:
+
+- A program or option is not listed (`sh`, `xargs`, `grep -e`).
+- A make target or python module follows a command that saved a file.
+- A heredoc, or any redirect after it, fills a file that may be run later: every file but a page (`.md`, `.txt`, `.rst`) and a message
+  directly in `/tmp` that the same command gives to `git commit -F` or `gh ... --body-file`.
+- A heredoc, or any redirect after it, fills a file outside `/tmp`, and `git commit`, `push`, `merge` or `pull` follows (they run the hooks).
+- `gh` reads a text from a file (`-F`, `--body-file`, `--notes-file`), and a heredoc in the command names a folder or file as above. A file
+  written in an earlier call is not read.
+
+When only the text of a heredoc is refused, write that file in a call of its own with the Write tool. That tool checks the path, not the
+text, so this check stops a habit and is not a boundary.
+
+A message in `-m "$(cat <<'EOF' ...)"` that quotes an option such as `"head -n 5"` is text when its quotes and brackets come in pairs and it
+holds no `'`, `$`, backslash or backtick. Otherwise the refusal names `git commit -F file`: an older bash (3.2, on a Mac) could end the text early.
+
+Protected words are looked for in all of it: leave such a word out, do not move it to a file. A commit message that is
+refused for another reason goes into a file (`git commit -F file`, which the commit hook scans); a `gh` text leaves out the name of the
+folder or key file. Read-only commands over `.claude` that use a writing program (`tar`, `python3`, `awk`, or a recursive `grep -r` whose
+output is redirected, and the like) may be refused too: read the file with Read.
 
 Reading the guard and the settings is allowed (`cat`, `sed -n`, `git diff`, `python3 -I tools/foundation/guard.py <
 event.json`); a redirect into them, `cp`, `mv`, `tee`, `sed -i` and the like in a command that names them (`.claude`
@@ -112,9 +137,10 @@ with or without a slash, `guard.py`) or that follows a `cd` into them are refuse
 
 - Whether Glob and Grep skip git-ignored folders by default is not verified here, so do not rely on a search from the
   project root missing `unlocked/`; the guard checks the search path and glob, not the files a search would find.
-- MCP and other tools that take no path field are not looked at.
-- Between the check and the use, a path can change (a race). Settings and the guard are plain files in the project; a
-  person reviews changes to them.
+- MCP and other tools that take no path field and no `file:` address are not looked at. Nor is a `file:` address in a nested object, a
+  `view-source:file:` one, or a plain absolute path in a field whose name does not say that it holds a path.
+- Between the check and the use, a path can change (a race). Settings and the guard are plain files in the project;
+  changes to them are reviewed (`docs/security.md`, Limits).
 - A bare unquoted word such as `private` in prose (`echo private`) is refused too, as is a shell command that names
   `make lock` in a quoted `sh -c` string.
 - The hook has no timeout setting here. If Claude Code's own hook timeout expires, or the guard cannot start in time, the

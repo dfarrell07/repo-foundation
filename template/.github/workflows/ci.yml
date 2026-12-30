@@ -7,8 +7,8 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+concurrency:  # a newer run of a pull request cancels the older one; a push to main has its own group: its commits are scanned only once
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -30,16 +30,20 @@ jobs:
           python-version: '3.12'
       - name: Install age for the sealed-bundle tests
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age shellcheck
+      - name: Check the shared files, the tracked paths and the sealed bundles (before anything of the project runs)
+        run: |
+          sh .githooks/manifest check
+          python -I -P tools/foundation/launch.py tools.foundation check
+      - name: Scan every commit of the pull request or push (the pre-push scan)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python -I -P tools/foundation/launch.py tools.foundation scan-range "$BASE" "$HEAD_SHA"
       - name: Install and run the gate
         run: |
           python -m venv .venv
           .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt -r requirements-lint.txt
           make gate
-      - name: Scan every commit of the pull request or push (the pre-push scan)
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: make scan-range BASE="$BASE" HEAD="$HEAD_SHA"
 
   lint-extra:
     name: Lint extra
@@ -99,7 +103,7 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-drift.txt
       - name: Render the template at the pinned commit and compare the shared files
-        run: make drift-rerender
+        run: .venv/bin/python -I -P tools/foundation/launch.py tools.foundation drift-rerender
 
   all-checks-pass:
     name: All Checks Pass

@@ -61,15 +61,18 @@ def mapped(root):
     return found
 
 
-UNMAPPABLE = (".githooks/", "tests/")  # the hooks and the shared tests stay where the template puts them: a moved test no longer runs
+# These stay where the template puts them: a moved hook, workflow or test no longer runs, and without its __init__.py Python would take a
+# file tools/foundation.py for the engine.
+UNMAPPABLE = (".githooks/", ".github/", "tests/", "tools/foundation/__init__.py")
 
 
 def unmappable(root, rel, to):
-    """Why a `.foundation-paths` entry is refused, or None: the same rules as .githooks/manifest (no hook or test moves, a relative target
-    without a `..` part or a leading `-`, no symlink, nothing resolving outside the checkout, no second copy at the template path)."""
+    """Why a `.foundation-paths` entry is refused, or None: the same rules as .githooks/manifest (nothing UNMAPPABLE moves, a relative
+    target without a `..` part or a leading `-`, no symlink, nothing outside the checkout, no second copy at the template path)."""
     target = Path(root) / to
     if rel.startswith(UNMAPPABLE) or Path(to).is_absolute() or ".." in Path(to).parts or any(p.startswith("-") for p in Path(to).parts):
-        return "the hooks and the tests stay in place; a target is relative, has no .. part and does not start with -"
+        return ("the hooks, the workflows, the tests and the engine's __init__.py stay in place; a target is relative, has no .. part and "
+                "does not start with -")
     folder = target.parent.resolve()
     if target.is_symlink() or Path(root).resolve() not in (folder, *folder.parents):
         return "a target is not a symlink and does not resolve outside the checkout"
@@ -101,7 +104,7 @@ def compare(root, fresh):
 
 
 def mapped_notes(root):
-    """One line per shared file that `.foundation-paths` keeps elsewhere: the owner sees each at review."""
+    """One line per shared file that `.foundation-paths` keeps elsewhere: a reviewer sees each."""
     return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
 
 
@@ -125,7 +128,7 @@ def check_source_unchanged(root, src, commit=None):
     point the render at another template. Without an `origin/main` ref it is skipped on a developer machine, but in CI (the `CI` variable
     is set) it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template. Only when
     origin/main has neither an answers file nor the engine (the pull request that adds the foundation) is the comparison skipped, with a
-    note naming the adopted source, which the owner checks by hand; an origin/main with the engine but no answers file is refused."""
+    note naming the adopted source, which a reviewer checks; an origin/main with the engine but no answers file is refused."""
     main = "refs/remotes/origin/main"
 
     def git(*args):
@@ -173,7 +176,22 @@ def rerender(root):
     """Problems after rendering the template again at the commit named in .copier-answers.yml; raises SealError when the render fails."""
     with tempfile.TemporaryDirectory() as tmp:
         # tasks are skipped: the render runs no code of the template; --trust is only what copier asks for a template that has tasks
-        return compare(root, fresh_render(root, tmp))
+        fresh = fresh_render(root, tmp)
+        check_release(root)
+        return compare(root, fresh)
+
+
+def check_release(root):
+    """A pull request moves the pin only forward, to a release: what a release loosens was judged in the template, an older one brings back
+    its holes, and nobody has judged another branch. Where origin/main has no answers file there is no pin to compare with."""
+    done = subprocess.run(["git", "-C", str(root), "show", "refs/remotes/origin/main:.copier-answers.yml"], capture_output=True, text=True,
+                          errors="replace", check=False, timeout=60)
+    if done.returncode:
+        return
+    pinned, now = parse_answers(done.stdout, "origin/main's .copier-answers.yml").get("_commit"), read_answers(root)
+    commit = now["_commit"]
+    if commit != pinned and not (pinned and re.fullmatch(r"v\d+\.\d+\.\d+", commit) and descends(now["_src_path"], pinned, commit, "HEAD")):
+        raise SealError(f"drift: {commit} is not shown to be a release of the template that is newer than origin/main's {pinned}; refusing")
 
 
 # Files copier writes once and never touches again (copier.yml `_skip_if_exists`); an update shows how each differs from a fresh render.
@@ -235,13 +253,13 @@ def newest_release(src):
     return "v" + ".".join(max(tags, key=lambda tag: tuple(map(int, tag))))
 
 
-def descends(src, old, new):
-    """Whether `new` is `old` or a descendant of it in the template repository (a clone of `src`). False also when that cannot be shown
-    (no network, an unknown ref)."""
+def descends(src, *refs):
+    """Whether each of `refs` is the one before it or a descendant of it in the template repository (a clone of `src`; HEAD is its main
+    branch). False also when that cannot be shown (no network, an unknown ref)."""
     with tempfile.TemporaryDirectory() as tmp:
         try:
             for cmd in (["clone", "--quiet", "--bare", "--filter=blob:none", "--", clone_url(src), tmp],
-                        ["--git-dir", tmp, "merge-base", "--is-ancestor", old, new]):
+                        *(["--git-dir", tmp, "merge-base", "--is-ancestor", *pair] for pair in zip(refs, refs[1:], strict=False))):
                 subprocess.run(["git", *cmd], capture_output=True, check=True, timeout=300)
         except (OSError, subprocess.SubprocessError):
             return False

@@ -62,7 +62,98 @@ class GuardCase(unittest.TestCase):
         self.assertIsNone(self.why(tool, tool_input, cwd), (tool, tool_input))
 
 
+class Codex(GuardCase):
+    """Codex edits files by patch (the paths are in its header lines) and runs commands through exec_command."""
+
+    def patch(self, *headers):
+        return {"command": "*** Begin Patch\n" + "".join(f"*** {h}\n+x\n" for h in headers) + "*** End Patch\n"}
+
+    def test_a_patch_is_checked_by_every_file_it_names(self):
+        for headers in (("Update File: policy.toml",), ("Update File: notes/a.md", "Move to: .githooks/pre-commit"),
+                        ("Delete File: private/a.pdf",), ("Update File: notes/a.md", "Add File: tools/foundation/guard.py")):
+            with self.subTest(headers=headers):
+                self.assert_blocked("apply_patch", self.patch(*headers))
+        self.assert_allowed("apply_patch", self.patch("Update File: notes/a.md", "Move to: notes/b.md"))
+        self.assert_allowed("Edit", self.patch("Update File: notes/a.md"))  # Codex may name it Edit
+        self.assert_blocked("apply_patch", {"command": "no headers"})
+        indented = self.patch("Add File: notes/a.md", "Delete File: notes/b.md")["command"].replace(
+            "*** Delete File: notes/b.md", "  *** Update File: policy.toml")
+        self.assert_blocked("apply_patch", {"command": indented})
+        self.assert_blocked("exec_command", {"cmd": f"apply_patch <<'EOF'\n{indented}EOF"})
+
+    def test_an_unlisted_tool_has_its_paths_checked_beside_its_command(self):
+        self.assert_blocked("mcp__files__text_editor", {"command": "create", "path": "policy.toml", "file_text": "x"})
+        self.assert_allowed("mcp__files__text_editor", {"command": "create", "path": "notes/a.md", "file_text": "x"})
+
+    def test_the_folder_a_command_runs_in_counts(self):
+        self.assert_blocked("exec_command", {"cmd": "rm pre-commit", "workdir": ".githooks"})
+        self.assert_blocked("exec_command", {"cmd": "rm python3", "workdir": ".venv/bin"})
+        patch = "*** Begin Patch\n*** Update File:%sx\n+x\n*** End Patch\n"
+        for gap in ("  .venv/", " \t.venv/", "  policy.toml\n*** Update File: ", " .venv/", "  /../private/"):
+            self.assert_blocked("apply_patch", {"command": patch % gap})
+        self.assert_blocked("apply_patch", {"command": patch % " ", "workdir": ".githooks"})
+        inner = "apply_patch <<'EOF'\n" + patch % " " + "EOF"
+        for before in ("# *** Begin Patch\ncd .venv/bin && ", "(cd notes) && cd .venv/bin && "):
+            self.assert_blocked("exec_command", {"cmd": before + inner})
+        self.assert_blocked("NotebookEdit", {"notebook_path": "private/a.ipynb", "command": patch % " notes/"})
+        self.assert_blocked("exec_command", {"command": "true", "cmd": "rm -rf .venv"})
+        self.assert_blocked("mcp__shell__run", {"command": ["rm", "-rf", ".venv"]})
+        self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
+        for command in ("bash -c 'patch .venv/pyvenv.cfg < p'", "FOO=1 patch .venv/pyvenv.cfg", "time shred .venv/x",
+                        "timeout 10 patch .venv/x", "sudo -E patch .venv/x", "if ! patch .venv/x; then :; fi",
+                        "ls | xargs -n 1 rmdir .venv", "ls | xargs -I {} shred .venv/{}",
+                        "find .venv -execdir rmdir {} +", '"rm" -rf .venv', "python3 -c \"subprocess.run(['rm','.venv/x'])\""):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        self.assert_blocked("mcp__shell__run", {"command": ["bash", "-lc", "patch .venv/x < p"]})
+        body = "*** Begin Patch\n*** Update File: notes/a.md\n" + "+cd notes\n" * 13 + "*** End Patch\n"
+        self.assert_allowed("Bash", {"command": f"apply_patch <<'E'\n{body}E\n"})
+        # one field must not hide another: a heredoc or a quote opened in one reaches into no other
+        self.assert_blocked("exec_command", {"command": "cat <<'X'", "cmd": "rm -rf .venv", "chars": "X"})
+        self.assert_blocked("exec_command", {"command": "echo '", "cmd": "rm -rf .venv"})
+        self.assert_blocked("apply_patch", {"command": patch % " notes/", "input": patch % " .venv/"})
+        with self.assertRaises(ValueError):
+            self.why("mcp__shell__run", {"command": ["rm", "-rf", ".venv", 1]})
+        self.assert_blocked("exec_command", {"cmd": "(cd notes) && cd tools && cd foundation && " + inner})
+        patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: pre-commit\n+x\n*** End Patch\nEOF"
+        self.assert_blocked("exec_command", {"cmd": patch, "workdir": ".githooks"})
+        self.assert_blocked("Bash", {"command": f"cd .githooks && {patch}"})
+        self.assert_allowed("exec_command", {"cmd": patch, "workdir": "notes"})
+        self.assert_blocked("Bash", {"command": f"cd -- .githooks 2>/dev/null && {patch}"})
+        self.assert_blocked("exec_command", {"cmd": "echo x > python3", "workdir": ".venv/bin"})
+
+    def test_exec_command_and_any_tool_carrying_a_command_is_a_shell(self):
+        self.assert_blocked("exec_command", {"cmd": "git commit --no-verify -m x"})
+        self.assert_allowed("exec_command", {"cmd": "git status"})
+        self.assert_blocked("write_stdin", {"chars": "git push --no-verify\n"})
+        self.assert_allowed("write_stdin", {"chars": "ls\n"})
+
+
 class Files(GuardCase):
+    def test_the_venv_is_not_written_even_through_a_link_that_leaves_the_project(self):
+        (self.root / ".venv" / "bin").mkdir(parents=True)
+        (self.root / ".venv" / "bin" / "python3").symlink_to(sys.executable)
+        for path in (".venv/lib/python3.12/site-packages/x.pth", ".venv/bin/python3"):
+            self.assert_blocked("Write", {"file_path": str(self.root / path)})
+        for command in ("ln -sf /usr/bin/true .venv/bin/python3", "cp notes/a.md .venv/bin/python3", "rm .venv/bin/python3",
+                        "echo x > .venv/x.pth", "rm -rf .venv", "/bin/cp notes/a.md .venv/bin/python3", "/bin/rm -rf .venv",
+                        "install -m755 notes/a.md .venv/bin/python3", "sed -i s/a/b/ .venv/pyvenv.cfg", "find .venv -delete",
+                        "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3",
+                        "cd .venv/bin && echo x > python3", "cd .venv && echo x >> pyvenv.cfg", "curl -o.venv/x.pth $MIRROR",
+                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "/bin/RM -rf .venv",
+                        "patch .venv/pyvenv.cfg < notes/p", "echo x | sponge .venv/x.pth", "shred -u .venv/bin/python3",
+                        "cd .venv && find . | xargs rm", "ginstall notes/a.md .venv/bin/python3",
+                        "true\ninstall notes/a.md .venv/bin/python3", "command install notes/a.md .venv/bin/python3"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt", ".venv/bin/pip install ruff",
+                        ".venv/bin/python -m pytest -k patch", ".venv/bin/ruff check patch/",
+                        ".venv/bin/python -m pytest --ignore=touch", ".venv/bin/pytest -k 'shred or sponge'",
+                        "sed -n 1p .venv/pyvenv.cfg", "cd .venv && ls", "cd .venv && ls 2>&1",
+                        "uv pip install --python .venv/bin/python ruff"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_denied_places_for_every_file_tool(self):
         for tool in ("Read", "Write", "Edit", "NotebookEdit"):
             for path in (
@@ -229,6 +320,12 @@ class Files(GuardCase):
                         self.assertIsNotNone(self.nested_why(tool, wt / rel, wt, cwd))
         self.assertIsNotNone(self.nested_why("Write", self.root / ".claude/settings.json", wt, wt))
         self.assertIsNotNone(self.nested_why("Write", self.root / "tools/foundation/guard.py", wt, wt))
+        for tool, path in (("EnterWorktree", ".claude/worktrees/wt"), ("mcp__git__git_status", wt), ("mcp__git__git_commit", f"{wt}/")):
+            self.assert_allowed(tool, {"path": str(path)})
+        for tool, path in (("EnterWorktree", ".claude"), ("mcp__git__git_add", wt / ".claude"), ("mcp__fs__x", wt / "tools/foundation/guard.py"),
+                           ("mcp__fs__x", ".claude/worktrees"), ("mcp__fs__delete", wt), ("mcp__fs__copy", wt)):
+            with self.subTest(tool=tool, path=path):
+                self.assert_blocked(tool, {"path": str(path)})
 
     def nested_why(self, tool, path, root, cwd):
         return guard.decide({"tool_name": tool, "tool_input": {KEY_FIELD[tool]: str(path)}, "cwd": str(cwd)}, root)
@@ -276,16 +373,45 @@ class Files(GuardCase):
                                  ("mcp__fs__x", {"file": "private/a"}), ("mcp__fs__x", {"sources": ["notes/a.md", "private/a"]}),
                                  ("mcp__fs__x", {"uri": "file:///x/private/a"}), ("mcp__fs__x", {"target": "houses/h/unlocked/x"}),
                                  ("mcp__fs__x", {"sourceFile": "private/a"}), ("mcp__fs__x", {"source": "https://x\n/../../private/a"}),
-                                 ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"})):
+                                 ("mcp__fs__write", {"destination": "houses/h/sealed/x.age"}),
+                                 *((f"mcp__fs__{name}", {"path": path}) for path in (".claude/settings.json", "houses/h/sealed/x.age", "policy.toml")
+                                   for name in ("copy", "update", "insert", "x", "get_or_create", "readAndReplace", "readme", "chmod",
+                                                "open_for_writing", "openOrTouch", "find_and_modify", "add_comment")),
+                                 ("mcp__text-editor__open", {"path": "houses/h/sealed/x.age"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_blocked(tool, tool_input)
         for tool, tool_input in (("mcp__fs__read", {"path": "notes/a.md"}), ("mcp__gh__get", {"path": ""}), ("mcp__gh__list", {"path": None}),
                                  ("mcp__docs__get", {"uri": "https://x.example/private/a"}), ("Other", {"url": "https://x", "paths": []}),
                                  ("mcp__fs__x", {"file_text": "private/a is prose"}), ("mcp__fs__x", {"profile": "private"}),
                                  ("mcp__fs__x", {"source": {"type": "url"}, "target": 5}), ("LSP", {"filePath": "notes/a.md"}),
-                                 ("mcp__fs__read", {"path": "houses/h/sealed/x.age"})):
+                                 *((f"mcp__fs__{name}", {"path": "houses/h/sealed/x.age"}) for name in (
+                                     "read", "readFile", "get_file_info", "list", "get_asset", "directory_tree", "trace_path", "analyze_file", "lint",
+                                     "git_diff", "add_comment_to_pending_review", "add_reply_to_pull_request_comment")),
+                                 ("mcp__fs__copy", {"path": "notes/a.md"}), ("LSP", {"filePath": "tools/foundation/seal.py"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
+        self.assert_allowed("mcp__fs__read", {"uri": "file:///private/var/folders/x/T/a.md"})  # macOS: where /var really is
+        for uri, tool in (("file:///private/var/folders/x/T/private/a", "read"), ("file:///private/x", "read"),
+                          (f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),
+                          (f"file://{self.home}/.config/house/x", "read"), ("file:notes/%2e%2e/private%2Fa", "read"),
+                          (f"file://{self.root}/notes/server.key?x#y", "read"), (f"file://{self.root}/.claude/settings.json", "write"),
+                          (f"file://{self.root}/policy%2Etoml", "write"),
+                          ("file:///private/var/../../../policy.toml", "write"),  # `..` climbs no higher than it did
+                          ("file:///$NOT_SET_ANYWHERE/x", "read")):
+            with self.subTest(uri=uri):
+                self.assert_blocked(f"mcp__fs__{tool}", {"uri": uri})
+        # a second `file:` is part of the name: a `..` after it must not hide the folder before it
+        self.assert_blocked("mcp__fs__read", {"uri": "file:///private/var/file:/../../secret.txt"})
+        self.assert_blocked("mcp__fs__read", {"uri": f"file://{self.root}/priv%61te/file:/../secret.txt"})
+        for tool in ("read", "write"):
+            self.assert_allowed(f"mcp__fs__{tool}", {"uri": f"file://{self.root}/notes/a%20b.md#L3"})
+        (self.root / "file:").symlink_to(".")  # the text is now a path that a tool can follow into the project
+        self.assert_blocked("mcp__fs__read", {"uri": "file:///private/var/a"})
+        (self.root / "file:").unlink()
+        for tool_input in ({"url": f"file://{self.root}/private/a"}, {"href": "file:priv%61te/a"}, {"urls": [f"file://{self.root}/private/a"]}):
+            self.assert_blocked("mcp__web__open", tool_input)
+        for tool_input in ({"url": f"file://{self.root}/notes/a.md"}, {"body": "file: the private/ folder"}, {"body": "file:line of `x`"}):
+            self.assert_allowed("mcp__web__open", tool_input)
         with self.assertRaises(ValueError):
             self.why("LSP", {})
 
@@ -561,6 +687,33 @@ class Shell(GuardCase):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
 
+    def test_the_words_a_person_keeps_in_the_git_folder_are_refused_too(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                           cwd=self.root, check=True, capture_output=True, env=GIT_ENV)
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-qm", "t", "--allow-empty")
+        git("worktree", "add", "-q", str(self.outside / "wt"), "-b", "other")
+        for root in (self.root, self.outside / "wt"):
+            (root / "policy.toml").write_text('[net]\nallow = ["websearch"]\n')
+        words = self.root / ".git/info/scan-words"
+        words.parent.mkdir(exist_ok=True)
+        words.write_text("# not this\n  Elm Street \n\n")
+        calls = [("WebSearch", {"query": "elm street"}),
+                 *(("Bash", {"command": command}) for command in ("git checkout -b fix/elm-street", "git commit -m 'on Elm Street'"))]
+        for root in (self.root, self.outside / "wt"):
+            for tool, tool_input in calls:
+                why = guard.decide({"tool_name": tool, "tool_input": tool_input, "cwd": str(root)}, root)
+                with self.subTest(tool=tool, tool_input=tool_input, root=root.name):
+                    self.assertIsNotNone(why)
+                    self.assertNotIn("elm", why.lower())
+        self.assert_allowed("Bash", {"command": "git commit -m 'not this, elms'"})
+        words.write_bytes(b"Elm Street \xff")
+        with self.assertRaisesRegex(ValueError, "scan-words cannot be read"):  # which blocks
+            self.why(*calls[0])
+        self.assert_allowed("Bash", {"command": "ls notes"})
+
     BLOCKED = (
         "cat private/a.pdf", "ls houses/h/unlocked", "cat ./houses/h/unlocked/human/a.txt", "cat ../private/a.pdf",
         "cd private && cat a.pdf", "cd 'originals'", "grep -r x originals/", "cp notes/a.md private/a.md",
@@ -619,11 +772,33 @@ class Shell(GuardCase):
         "python3 -m copier -r v0.3.0 update", "python3 -m copier --vcs-ref v0.3.0 update --trust", "copier -q recopy",
         # restoring the whole tree, or a pattern that reaches the engine, brings back an old guard
         "git checkout HEAD~3 -- .", "git restore --source=HEAD~3 .", "git restore -s HEAD~3 .", "git checkout v0.1.0 -- :/", "git checkout HEAD~3 -- ./",
+        "git checkout HEAD~3 .", "git checkout HEAD~3 :/", "git checkout HEAD~3 '*'", "git checkout -f HEAD~3 .", "git checkout main ./",
+        "git checkout - .", "git checkout - -- .",
         "git restore --source=X -- ':(top)'", "git checkout HEAD~3 -- 't*/foundation'", "git checkout HEAD~3 -- 'tools/f*'", "git restore --source=X 't*'",
         "rm -r 't*/foundation'", "rm -rf ./tools", "git rm -r ./tools/",
         "git checkout HEAD~3 -- ':!docs'", "git restore --source=HEAD~3 ':(top,exclude)docs'", "sudo -u git git rm -r .", "sudo -u git git checkout HEAD~3 -- .",
         "python3 -m copier update", "python3 -m copier copy gh:a/b out",
         "python3 -m copier --vcs-ref v0.3.0 update", ".venv/bin/copier copy gh:a/b out", "git -C 'a b' commit -sn -m x",
+        "git commit -m 'a; b' -n", 'git commit -sm "a & b" -n', "git commit -m 'a\n\nb' -n", "(git commit -m 'a; b' -n)",
+        'git commit -m "$(cat <<\'E\'\na; b\nE\n)" -n',
+        "git checkout HEAD~3 :", "git checkout HEAD~3 -- :/:", "git checkout HEAD~3 .//", "git checkout HEAD~3 docs/..",
+        "(git checkout HEAD~3 .)", "git checkout HEAD~3 ':(icase).'", "git checkout HEAD~3 ':/!docs'", "git restore -Ws HEAD~3 .",
+        "git restore --sou=HEAD~3 .",
+        # a `$(...)` before the command, itself with a git in it or not
+        *(f"git {option} {command}" for option in ("-C $(pwd)", "-C $(git rev-parse --show-toplevel)", "-C `pwd`", "--work-tree $(echo $(pwd))",
+                                                   "-c user.name=$(id)")
+          for command in ("checkout HEAD~1 -- .", "restore --source=HEAD~1 .", "rm -r .", '"commit" -m x -n')),
+        *(f"git -C 'a b' checkout HEAD~3 '{pattern}'" for pattern in ("**", ":/**", "./**", ":(top,glob)**", "*/*", "**/*", "?*", "[a-z]*", "[[:alpha:]]*",
+                                                             ":(icase)T*", "\\t*", ".*", "p*", "*.mk", "[]t]ools/*", "[!]x]ools/*")),
+        "git restore -s HEAD~3 '**'", "git rm -r '**'",
+        # a separator in a quoted word does not end the command
+        *(command.format(name) for name in ("policy.toml", ".claude/settings.json", "tools/foundation/seal.py", ".githooks/pre-push")
+          for command in ("sed -i 's|a|b|' {}", "sed 's/a/b/;s/c/d/' -i {}", "sed -i 's|a|b|\ns|c|d|' {}", "sed 's|a|b|w {}' x", "cp \"a & b\" {}",
+                          "perl -pi -e 's|a|b|' {}", "awk -i inplace 'a;b' {}", "git checkout 'HEAD^{{/a;b}}' -- {}", "rm 'a;b' {}")),
+        "git checkout 'HEAD^{/a;b}' .", "make HOUSE='a;b' unlock", "age -i 'a;b' -d x.age", "copier -r 'a|b' update",
+        "ls # don't\nsed -i 's|a|b|' policy.toml", "cat > x.sh <<'E'\nit's\nE\nsed -i 's|a|b|' policy.toml", "git commit -m \"a\\\"b; c\" -n",
+        *(f'git commit -m "$(cat <<\'E\'\n{text}\nE\n)"{end}' for text, end in (
+            ('Read "head -n 5" (fast)', " -n"), ('Read ) " -n "x', ""), ('Read # ( "a"\n) " -n "x', ""), ('Say "x" (`a` -n b)', " -n"))),
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -646,6 +821,11 @@ class Shell(GuardCase):
         "cp x tools/new.py", "git switch feature/tools", "git checkout -- .", "git restore .", "git checkout HEAD~1 -- src",
         "git commit -s -m 'Docs: copier update steps'", "git commit -s -m 'Docs: the alias.x setting'", "gh pr create --title 'Docs: copier update' --body 'alias.x'",
         "git log --grep='copier update'", "pip install --require-hashes -r requirements-drift.txt", "python3 -m copier --version", "git -C 'my dir' commit -s -F msg.txt",
+        "sed -n 's|a|b|p' policy.toml", "sed -i 's|policy|b|' docs/a.md", "sed -n 1p x/w/policy.toml", "sed 's|private|x/y|' notes/a.md",
+        'gh pr create --title x --body "a; $X policy.toml; cp x"', 'git commit -m "Change $X policy.toml\n\nrun cp x"',
+        "cat > x.sh <<'E'\nit's policy.toml\ncp a b\nthat's\nE", "cat policy.toml | python3 -c 'import sys; print(1)'",
+        "git checkout HEAD~3 '*.md'", "git checkout HEAD~3 'docs/[a-z]*'", "git restore '**'", "git checkout -- '**'", "git rm 'docs/*'",
+        "git checkout docs/..", "git restore -SW .", "git restore --staged .", "(git checkout HEAD~1 -- docs)",
         "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
     )
 
@@ -661,11 +841,30 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_a_command_wrapped_over_two_lines_is_read_as_one(self):
+        for command in ("git commit \\\n -n -m x", "make \\\nunlock B=human", "sed -i s/a/b/ x \\\n  policy.toml", "make un\\\nlock",
+                        "git checkout HEAD~3 \\\n -- tools/foundation", "age -i k \\\n -d x.age", "gh \\\n gist create a.md",
+                        "# a note \\\nmake \\\n unlock", "cat <<'E'\nx\\\nE\nmake \\\nunlock\nE", "echo '\\\n'; make unlock"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        for command in ("make check \\\n B=1", "gh pr create --title x \\\n  --body 'a plain body' \\\n  --base main",
+                        "echo a\\\\\ngit status", "cat > docs/a.md <<'E'\nmake \\\n unlock\nE"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
+    def test_a_command_wrapped_with_a_backtick_is_read_as_one_in_powershell(self):
+        for command in ("make `\n unlock", "git commit `\r\n -n -m x", "make un`\nlock"):
+            self.assert_blocked("PowerShell", {"command": command})
+        self.assert_allowed("PowerShell", {"command": "git log `\n -n 3"})
+
     def test_a_message_the_shell_may_expand_is_refused_with_a_hint(self):
         for command in ('git commit -m "Docs: $X private/ folder"', "gh pr create --title t --body \"$X originals/ here\""):
             with self.subTest(command=command):
                 self.assertIn("git commit -F", self.why("Bash", {"command": command}))
         self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
+        self.assertIn("git commit -F", self.why("Bash", {"command": 'git commit -m "$(cat <<\'E\'\nDon\'t "head -n 5" (`x`)\nE\n)"'}))
+        for command in ("cat > docs/x.sh <<'E'\n# not private/\nE", "cat > docs/a.md <<'E'\nprivate/\nE\ngit commit -m x"):
+            self.assertIn("in a call of its own", self.why("Bash", {"command": command}))
 
     def test_writing_commands_that_name_the_guard_or_settings_are_refused(self):
         for command in ("curl -o .claude/settings.json http://x", "wget -O guard.py http://x", "node -e 'x' .claude/s",
@@ -698,13 +897,17 @@ class Shell(GuardCase):
         "sha256sum houses/h/sealed/*.age > /tmp/sums", "git log -- houses/h/sealed/ > /tmp/hist", "jq '.items[] | {k: .a.key}' x.json",
         "jq -r 'to_entries[] | .value.key' x.json", "git commit -m 'Docs: the private/ folder'",
         'git commit -sm "Docs: describe the private/ folder"', "git commit -m 'a' -m 'b originals/'", "git tag -a v1 -m 'private/ notes'",
-        "gh pr create --title 'x' --body 'run make unlock and read private/' --base main",
+        "gh pr create --title 'x' --body 'run make unlock, a private step' --base main",
         "git add . && git commit -m 'Docs: make unlock is the owner step'",
         "python3 -m unittest && git commit -m 'Docs: the private/ folder'", "git commit -m 'Docs: make sure reviewers approve'",
         "git commit -m 'Docs: head -n 5'", "git commit -m 'CI: install tools'",
         'git commit -s -m "$(cat <<\'EOF\'\nCI: x\n\nInstall "tools"; don\'t make seal.\nEOF\n)"',
         "cat > docs/a.md <<'EOF'\nRun make unlock; it's private.\nEOF",
-        "gh pr create --title 'Docs' --body '- describe the private/ folder'",
+        "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit commit -s -F /tmp/m",
+        "cat <<'EOF' > /tmp/m\nDocs: the private/ folder\nEOF\ngit commit -s -F /tmp/m",
+        "cat > docs/a.md <<'EOF'\nThe private/ folder.\nEOF\nwc -c docs/a.md && sha256sum docs/a.md && echo 'a --o'",
+        "cat > docs/a.md <<'EOF'\nThe private/ folder.\nEOF\ngit add docs/a.md",
+        "gh pr create --title 'Docs' --body '- describe make unlock'",
         "source .venv/bin/activate && git commit -m 'Docs: explain make unlock'",
         "git add source/x.py && git commit -m 'Docs: explain make unlock'", "cp policy.toml /tmp/policy.bak",
         "cp tools/foundation/guard.py /tmp/foundation-guard.py", 'python3 -m ruff check "tools"',
@@ -713,15 +916,27 @@ class Shell(GuardCase):
         "git add -A && git commit -s -m 'Docs: explain make unlock' && git push -u origin HEAD",
         "make gate && git commit -m 'Docs: make unlock'", "cat units/h/sealed/a.age 2>err.txt", "cat units/h/sealed/a.age 2>/dev/null",
         "git commit -m 'Docs: the private/ folder' 2>&1 | tail -3", "cp a .claude/worktrees/x/docs/a.md",
+        "cp -r docs/x .claude/worktrees/x/docs/", "cp a .claude/worktrees/x/.github/a.yml",
+        "cd .claude/worktrees/x && git commit -m 'Docs: apply it'",
         "cd .claude/worktrees/x && git status && git commit -m 'Docs: the private/ folder'",
         "make gate > /tmp/log 2>&1 && git commit -m 'Docs: the private/ folder'", "git -C .claude/worktrees/x diff --stat",
         "git commit -m x -- '-n'",
         'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
         "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
+        "cat > docs/x.sh <<'EOF'\nmake check\nEOF", "cat > docs/a.rst <<'EOF'\nThe private/ folder.\nEOF\ncat docs/a.rst > /tmp/a.txt",
+        "cat > /tmp/m <<'EOF'\nmake unlock is the owner step\nEOF\ngh pr create -t x -F /tmp/m",
+        "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit -C .claude/worktrees/x commit --file=/tmp/m",
+        'git commit -m "$(cat <<\'EOF\'\nRead "head -n 5" (fast, "tail -n 5") (#12)\nEOF\n)"',
+        "gh pr create -t 'Fix the private method; see docs/a.md' -b 'public/private networks, locked/unlocked, item.key, the identity.'",
+        "cd .claude/worktrees/x && unzip -l a.zip", "cd .claude/worktrees/x && git apply --check /tmp/x.patch",
+        "git -C .claude/worktrees/x apply --check /tmp/x.patch", "git commit -m 'a; b' && head -n 5 x",
     )
     # What two reviews tried against that: each of these reads sealed data, runs a sealing command, skips a hook or changes the engine
     NOT_PLAIN = (
         "python3 -I -P tools/foundation/launch.py tools.check seal human", "cp -r tools/. .claude/worktrees/w/tools/",
+        "cp -r x/. .claude/worktrees/w/.", "cp -r x .claude/worktrees/w//", "cp -r x .claude/worktrees/w/./",
+        "unzip x.zip -d .claude/worktrees/w", "cd .claude/worktrees/w && unzip x.zip", "git -C .claude/worktrees/w apply x.patch",
+        "cd .claude/worktrees/w && git apply x.patch",
         "chmod -R a-w .claude/worktrees/w/tools", "shred -u ~/.claude/projects/p/memory/MEMORY.md",
         "git commit --allow-empty -m 'make unlock' && python3 x.py --config=.git/COMMIT_EDITMSG",
         "git commit --allow-empty -m <(cat<private/a>/tmp/o)", "git commit -m x>private/a", "gh pr comment 1 --body x<private/a",
@@ -748,7 +963,12 @@ class Shell(GuardCase):
         "git commit -m 'x'\nsort -m 'private/a'", 'git commit -m "$(cat <<\'EOF\'\nx\nEOF\ncat private/a\ncat <<\'EOF\'\ny\nEOF\n)"',
         "cat > run.sh <<'EOF'\ncat private/a\nEOF\nbash run.sh", "ls;# 'x\n' ; git commit -m '; cat private/a; echo '",
         "git commit -m 'x' # '\ngit commit -m '; cat private/a; '", "cat <<EOF > /tmp/x\n$(cat private/a)\nEOF",
-        "git commit -t 'private/a'", "cat > notes/x <<'EOF'\nx\nEOF\ncat private/a", "cat > .claude/x <<'EOF'\nx\nEOF",
+        "cat > Makefile <<'E'\nseal:\n\tmake seal\nE\ngit commit -m x", "cat <<'E' >> tools/x.py\nopen('private/a')\nE\ngit push",
+        "cat > tools/x.py <<'E'\nopen('private/a')\nE\ngit add -A && git -C . merge b",
+        "git commit -t 'private/a'", "gh pr create --title x --body 'see private/a'", "gh issue create -t 'the originals/ folder' -b x",
+        "gh release create v1 --notes='has server.key'", "gh pr comment 1 -b 'in ~/.config/house'",
+        'gh pr create -t x -b "$(cat <<\'E\'\nsee private/a\nE\n)"',
+        "cat > notes/x <<'EOF'\nx\nEOF\ncat private/a", "cat > .claude/x <<'EOF'\nx\nEOF",
         "git commit -m 'x' -n", "echo '; git commit -m '; cat private/a; echo ''",
         "cat > notes/a.md <<'EOF'\nmake seal\nEOF\nbash notes/a.md", "cat > a.txt <<'EOF'\ncat private/a\nEOF\n. ./a.txt",
         "cat > a.md <<'EOF'\nopen('private/a')\nEOF\npython3 a.md", "git commit -m 'make seal' && git log -1 --format=%B | sh",
@@ -810,6 +1030,8 @@ class Shell(GuardCase):
         "cat > /tmp/l <<'E'\nprivate/a\nE\ngit add -f --pathspec-from-file=/tmp/l",
         "cat > /tmp/l <<'E'\nprivate/a\nE\ngit add -f --pathspec-fr /tmp/l",
         'cat >> .git/config <<\'E\'\n[diff]\nexternal = "cat private/a #"\nE\ngit diff',
+        "sha256sum -c <<'E'\n0  private/a\nE", "cat > /tmp/l <<'E'\n0  private/a\nE\nsha256sum --check /tmp/l",
+        "sha256sum -bc - <<'E'\n0  private/a\nE", "wc --files0-from=- <<'E'\nprivate/a\nE", "wc -l --files0 - <<'E'\nprivate/a\nE",
         "cat > /tmp/l <<'E'\nprivate/a\nE\ndate -f /tmp/l", 'jq -n \'import "./private/a" as $d; $d\'', "ls -I --ignore private",
         "ls notes --ignore private", "git grep --exclude private x",
         "python3 manage.py shell <<'E'\nimport subprocess\nsubprocess.run('make unlock', shell=True)\nE",
@@ -826,6 +1048,18 @@ class Shell(GuardCase):
         "cd ~/.claude/projects/foo && rm -rf memory", "truncate -s 0 ~/.claude/projects/foo/memory/MEMORY.md",
         'git commit -m "$(cat <<\'EOF\'\n1) Refuse `make unlock`\nEOF\n)"',
         'git commit -m "$(cat <<\'EOF\'\n1) Say "; make unlock; "\nEOF\n)"',
+        # a file that a heredoc fills may be run later, unless it is a page or a message
+        "cat > docs/x.sh <<'EOF'\ncat private/a\nEOF", "cat <<'EOF' > docs/x.py\nopen('houses/h/unlocked/a')\nEOF",
+        "cat > docs/x <<'EOF'\ncp /tmp/g tools/foundation/guard.py\nEOF", "cat > rules.mk <<'EOF'\nx:\n\tmake unlock\nEOF",
+        "cat > /tmp/x.sh <<'EOF'\ncat private/a\nEOF", "cat > /tmp/m <<'EOF'\ncat private/a\nEOF\ngit commit -F /tmp/x",
+        "cat > /tmp/l.md <<'EOF'\nopen('private/a')\nEOF\ncat /tmp/l.md > tools/x.py",
+        "cat > /tmp/l.md <<'EOF'\nopen('private/a')\nEOF\ncat /tmp/l.md > docs/x.md\ngit commit -m x",
+        # what `gh` publishes from a file written here
+        "cat > /tmp/m <<'EOF'\nsee private/a\nEOF\ngh pr create -t x -F /tmp/m", "gh pr comment 1 --body-file - <<'EOF'\nserver.key\nEOF",
+        "cat > /tmp/m.md <<'EOF'\n~/.config/house\nEOF\ngh release create v1 --notes-file=/tmp/m.md",
+        "gh pr create -t x -b 'the /private folder'", "gh pr create -t x -b 'houses/h/unlocked'", "gh pr create -t x -b 'notes/item.key'",
+        "gh pr create -t x -b 'identity-human.txt'",
+        "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
     )
 
     def test_a_plain_command_is_not_refused_for_text_it_only_carries(self):
@@ -841,9 +1075,16 @@ class Shell(GuardCase):
     def test_a_long_command_of_any_shape_is_read_in_a_moment(self):
         for command in ("echo '" + '{"a":"x/y"},' * 7000 + "' > notes/x.json", "x " + "," * 90000, "'" * 90001, ",/" * 45000, "a* " * 30000,
                         ".claude/worktrees/" * 5000, "a/" * 45000 + "x", "git commit -m " + "'a'" * 30000 + "(", "cat <<'E'\n" * 9000):
-            start = time.monotonic()
+            start = time.process_time()
             guard.said(command)
-            self.assertLess(time.monotonic() - start, 3, command[:40])
+            self.assertLess(time.process_time() - start, 3, command[:40])
+        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;", "sed 's/x/w ", "<<E ", "<<'E'\n"):
+            start = time.process_time()
+            guard.check_command("$X " + command * (60000 // len(command)))
+            self.assertLess(time.process_time() - start, 3, command)
+        for command in ("git -C git commit -n -m x", "git -C /x/git commit --no-verify",
+                        "git -c a=b git -C git checkout HEAD~3 -- .githooks"):
+            self.assert_blocked("Bash", {"command": command})
 
     def test_malformed_commands(self):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):
@@ -854,7 +1095,9 @@ class Shell(GuardCase):
         for command in ("cd .claude && echo x > settings.json", "cd tools/foundation; echo x >> notes"):
             self.assert_blocked("Bash", {"command": command})
         for command in ("cd .claude && ls 2>/dev/null", "cd .githooks && ls 2>&1", "cat t*/foundation", "ls tools/*",
-                        "git checkout main", "git checkout main -- docs", "git restore docs/a.md", "git clean -n docs"):
+                        "git checkout main", "git checkout main -- docs", "git checkout .", "git checkout -f .",
+                        "git checkout main docs", "git checkout --theirs .", "git checkout -b x main", "git checkout -",
+                        "git restore docs/a.md", "git clean -n docs"):
             self.assert_allowed("Bash", {"command": command})
 
     def test_quoting_does_not_hide_a_skipped_hook_or_a_protected_word(self):
