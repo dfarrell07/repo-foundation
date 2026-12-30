@@ -361,7 +361,8 @@ def names_denied_folder(text):
         if plain_system_path(word):
             continue  # /tmp/x/private/y, /private/var/folders/...
         if "{" not in word and ".." not in word:
-            word = MACOS_PRIVATE.sub("/", word)  # one with a glob or a variable
+            word = MACOS_PRIVATE.sub("/", re.sub(r"^(?:-\w|--[\w-]+=)(?=/)", "", word))  # one with a glob or a variable, or behind `-d`
+        word = re.sub(r"^-[Cdt](?=\w)", "", word)  # `tar -Cprivate`, `patch -dprivate`
         if DENIED_DIRS & {part.casefold() for part in re.split(r"[/\\=,:{}\s()$`]", word)}:
             return True
     return False
