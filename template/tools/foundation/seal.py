@@ -356,7 +356,7 @@ def check_bundle(unit, name, owners):
         entries = parse_recipients(rec.read_text())
     except SealError as e:
         return [f"{where}: {e}"]
-    problems = [f"{where}: {p}" for p in check_recipients(name, entries, owners)]
+    problems = [f"{where}: {p}" for p in check_recipients(name, entries, owners) + removed_keys(unit, entries)]
     if name == "inventory" and paths(unit, "human")[1].exists():
         try:
             human = parse_recipients(paths(unit, "human")[1].read_text())
@@ -618,7 +618,7 @@ def recipient_changes(unit, name, raw=None):
     for k, (o, kind) in now.items():
         if before.get(k) == (o, kind):
             continue
-        gone = removed_from(k, paths(unit, name)[1])
+        gone = removed_from(k, unit)
         note = f" (was {' '.join(before[k])})" if k in before else ""
         if gone:
             note += f" WARNING: removed before from {gone} as lost or retired"
@@ -645,33 +645,53 @@ def removed_mark(owner, kind, key):
     return f"# removed {owner} {kind} {fingerprint(key)}"
 
 
-def removed_from(key, *recs):
-    """The list that says it dropped this key, among `recs` and those approved on this computer; "" when none does."""
-    places = [paths(place.rpartition("/")[0], place.rpartition("/")[2])[1] for place in approved_lists()]
-    for rec in (*recs, *places):
-        with contextlib.suppress(OSError):  # not there yet, or the checkout is gone
-            if re.search(rf"^# removed \S+ \S+ {fingerprint(key)}$", rec.read_text(), re.M):
-                return f"{rec.parents[1].resolve()}/{rec.stem}"
+def key_lists(units):
+    """[(unit folder, bundle, its list of keys)] of every unit in a units folder."""
+    return [(unit, name, paths(unit, name)[1]) for unit in sorted(Path(units).glob("*/")) for name in BUNDLES
+            if paths(unit, name)[1].exists()]
+
+
+def _marked(key, rec):
+    return re.search(rf"^# removed \S+ \S+ {fingerprint(key)}$", rec.read_text(), re.M)
+
+
+def removed_from(key, unit):
+    """The list that says it dropped this key, among those of this checkout and those approved on this computer; "" when none does."""
+    for folder, name, rec in key_lists(Path(unit).parent):
+        if _marked(key, rec):
+            return f"{folder.resolve()}/{name}"
+    for place in approved_lists():
+        folder, _, name = place.rpartition("/")
+        with contextlib.suppress(OSError):  # the checkout is gone
+            if _marked(key, paths(folder, name)[1]):
+                return place
     return ""
+
+
+def removed_keys(unit, entries):
+    """Problems for the keys that another change, merged or typed by hand, brought back after a list of this checkout dropped them."""
+    lists = key_lists(Path(unit).parent)
+    found = [(entry, f"{folder.name}/{name}") for entry in entries for folder, name, rec in lists if _marked(entry[2], rec)]
+    return [f"{shown(*entry)} was removed from {place} as lost or retired: make remove-key KEY={entry[2][-8:]} (if it is neither, "
+            "delete its `# removed` line)" for entry, place in found]
 
 
 def refuse_removed(unit, entries):
     for entry in entries:
-        gone = removed_from(entry[2], paths(unit, "human")[1])
+        gone = removed_from(entry[2], unit)
         if gone:
             raise SealError(f"{shown(*entry)} was removed from {gone} as lost or retired; nothing added. Remove it from the list "
                             "you took it from as well (make remove-key). If it is neither, delete its `# removed` line")
 
 
-def other_lists(unit, key):
-    """The lists of other units and projects that hold this key now, among those approved on this computer."""
+def other_lists(root, key):
+    """The unit folders of other checkouts whose lists hold this key now: every unit of each checkout that has a list approved here."""
+    folders = {Path(place).parents[1] for place in approved_lists()} - {(Path(root) / units_dir(root)).resolve()}
     out = []
-    for place in approved_lists():
-        folder, _, name = place.rpartition("/")
-        with contextlib.suppress(OSError):  # the checkout is gone
-            if Path(folder) != Path(unit).resolve() and key in paths(folder, name)[1].read_text().split():
-                out.append(place)
-    return out
+    for folder in sorted(folders):
+        with contextlib.suppress(OSError):
+            out += [unit for unit, _, rec in key_lists(folder) if key in rec.read_text().split()]
+    return list(dict.fromkeys(out))
 
 
 def approve(unit, name, owners, raw=None):
@@ -904,7 +924,7 @@ def seal(unit, name, owners, force=False):
         raise SealError(f"no {rec.name}: add keys first (make add-yubikey, or make add-keys FROM=... for keys that another list has)")
     raw = rec.read_bytes()  # read once: what is checked, found approved and sealed to are these same bytes
     parsed = parse_recipients(raw.decode(errors="replace"))
-    problems = check_recipients(name, parsed, owners)
+    problems = check_recipients(name, parsed, owners) + removed_keys(unit, parsed)
     if problems:
         raise SealError("; ".join(problems))
     if not approved(unit, name, raw):
@@ -1181,7 +1201,7 @@ def keys_from(root, source):
     path = Path(source).expanduser()
     found = [d for d in (Path(root) / units_dir(root) / source, path) if source and paths(d, "human")[1].is_file()][:1]
     if source and not found and path.is_dir():
-        found = sorted(rec.parents[1] for rec in (path / units_dir(path)).glob("*/sealed/human.recipients"))
+        found = [unit for unit, name, _ in key_lists(path / units_dir(path)) if name == "human"]
     if not found:
         raise SealError(f"no human.recipients in {source!r}: FROM= is a {UNIT_WORD} of this project, or a checkout of another one")
     lists = [parse_recipients(paths(d, "human")[1].read_text()) for d in found]
@@ -1190,28 +1210,28 @@ def keys_from(root, source):
     return found[0], lists[0]
 
 
-def find_key(unit, given):
-    """The key of this unit that is `given` or ends with it."""
-    recs = [paths(unit, name)[1] for name in BUNDLES]
-    listed = {key: f"{owner} {kind} {key[-8:]}" for rec in recs if rec.exists() for owner, kind, key in parse_recipients(rec.read_text())}
+def find_key(root, given):
+    """(the key of this project that is `given` or ends with it, how people read it, the lists that have it)."""
+    listed = {}
+    for unit, name, rec in key_lists(Path(root) / units_dir(root)):
+        for owner, kind, key in parse_recipients(rec.read_text()):
+            listed.setdefault(key, (shown(owner, kind, key), []))[1].append(f"{unit.name}/{name}")
     found = [key for key in listed if len(given) >= 8 and key.endswith(given)]
     if len(found) != 1:
-        raise SealError(f"KEY= is a key of this list or its last 8 characters: {', '.join(listed.values()) or 'it has none'}")
-    return found[0]
+        raise SealError("KEY= is a key of this project or its last 8 characters: "
+                        + ("\n  ".join(["", *(said for said, _ in listed.values())]) or "it has none"))
+    return found[0], *listed[found[0]]
 
 
-def remove_key(unit, key, owners):
-    """Take one key out of every bundle that lists it, so losing one key never locks its owner out. Returns [(bundle, owner, kind,
+def remove_key(root, key, owners):
+    """Take one key out of every list of the project, so losing one key never locks its owner out. Returns [("<unit>/<bundle>", owner, kind,
     key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
-    without a spare, or for the only recovery key, the removal is refused until a replacement is in the file (enroll or make it
-    first, remove the old one after). Nothing is written unless every bundle ends with no new problem."""
+    without a spare, or for the only recovery key, the removal is refused until a replacement is in the list (enroll or make it
+    first, remove the old one after). Nothing is written unless every list ends with no new problem."""
     if not RECIPIENT.fullmatch(key):
         raise SealError("not an age public key")
-    files, removed = [], []
-    for name in BUNDLES:
-        _, rec, _, _ = paths(unit, name)
-        if not rec.exists():
-            continue
+    files, removed, refused = [], [], []
+    for unit, name, rec in key_lists(Path(root) / units_dir(root)):
         text = rec.read_bytes().decode()
         entries = parse_recipients(text)
         hit = [e for e in entries if e[2] == key]
@@ -1219,21 +1239,25 @@ def remove_key(unit, key, owners):
             continue
         who, kind, _ = hit[0]
         rest = [e for e in entries if e[2] != key]
-        lines, note = [*_drop_key(text.splitlines(), key), removed_mark(*hit[0])], "removed"
+        lines, note, wanted = [*_drop_key(text.splitlines(), key), removed_mark(*hit[0])], "removed", ""
         if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
-            raise SealError("that is the only recovery key: make the new one first (make recovery-key), then remove the old one")
-        if kind == "primary" and not any(o == who and k == "primary" for o, k, _ in rest):
+            wanted = "that is the only recovery key of this list: add the new one first (make recovery-key"
+        elif kind == "primary" and not any(o == who and k == "primary" for o, k, _ in rest):
             spare = next((e for e in rest if e[0] == who and e[1] == "spare"), None)
-            if not spare:
-                raise SealError(f"{who} has no spare key to take over: enroll a replacement first "
-                                f"(make add-yubikey OWNER={who} KIND=primary), then remove the lost key")
-            lines[_label_and_key(lines, spare[2])[0]] = f"# {who} primary"
-            note = f"promoted {who}'s spare to primary (enroll a new spare when you can)"
+            if spare:
+                lines[_label_and_key(lines, spare[2])[0]] = f"# {who} primary"
+                note = f"promoted {who}'s spare to primary (enroll a new spare when you can)"
+            else:
+                wanted = f"{who} has no other key in this list: add one first (make add-yubikey OWNER={who} KIND=primary"
         left = check_recipients(name, parse_recipients("\n".join(lines)), owners)
-        if set(left) - set(check_recipients(name, entries, owners)):
-            raise SealError(f"{name}: removing it would leave: " + "; ".join(left))
+        if wanted:
+            refused.append(typed(f"{unit.name}/{name}: {wanted}, or make add-keys FROM=<a {UNIT_WORD} that has it>)", unit))
+        elif set(left) - set(check_recipients(name, entries, owners)):
+            refused.append(f"{unit.name}/{name}: removing it would leave: " + "; ".join(left))
         files.append((rec, ("\n".join(lines) + "\n").encode()))
-        removed.append((name, who, kind, key, note))
+        removed.append((f"{unit.name}/{name}", who, kind, key, note))
+    if refused:
+        raise SealError("; ".join(refused) + ". Nothing was removed")
     if not removed:
         raise SealError("that key is not a recipient of any bundle")
     _replace_all(files)
@@ -1278,22 +1302,18 @@ def remove_owner(root, owner):
     policy.toml [keys] owners. Everything is read and checked before the first file is written. Returns [(unit, bundle, who, kind,
     key)]. Each bundle must then be approved, unlocked, re-sealed and locked: until then the old keys still open its ciphertext."""
     policy, files, removed = policy_without_owner(root, owner), [], []
-    for unit in sorted(p for p in (Path(root) / units_dir(root)).glob("*/") if p.is_dir()):
-        for name in BUNDLES:
-            rec = paths(unit, name)[1]
-            if not rec.exists():
-                continue
-            text = rec.read_text()
-            lines = text.splitlines()
-            try:
-                gone = [e for e in parse_recipients(text) if e[0] == owner and e[1] != "recovery"]
-                for _, _, key in gone:
-                    lines = _drop_key(lines, key)
-            except SealError as e:
-                raise SealError(f"{unit.name}/{name}: {e}; nothing was removed") from e
-            if gone:
-                files.append((rec, ("\n".join(lines) + "\n").encode()))
-                removed += [(unit.name, name, *entry) for entry in gone]
+    for unit, name, rec in key_lists(Path(root) / units_dir(root)):
+        text = rec.read_text()
+        lines = text.splitlines()
+        try:
+            gone = [e for e in parse_recipients(text) if e[0] == owner and e[1] != "recovery"]
+            for _, _, key in gone:
+                lines = _drop_key(lines, key)
+        except SealError as e:
+            raise SealError(f"{unit.name}/{name}: {e}; nothing was removed") from e
+        if gone:
+            files.append((rec, ("\n".join(lines) + "\n").encode()))
+            removed += [(unit.name, name, *entry) for entry in gone]
     _replace_all([*files, (Path(root) / "policy.toml", policy)])  # last: while the owner is listed there, the command can be run again
     return removed
 

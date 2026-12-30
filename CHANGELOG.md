@@ -122,8 +122,9 @@ Keys:
   `<PREFIX>_IDENTITY=<file>` still names a key file, for the paper key.
 - `make add-keys FROM=<unit or checkout>` takes over the owners' keys, and the paper key unless `PAPER=own`, from another unit or project, so that
   nobody enrolls a YubiKey twice. `make approve` marks the keys that this computer approved for another list.
-- `make remove-key KEY=` takes the last 8 characters of a key, names the other lists on this computer that still hold it, and leaves a
-  `# removed` line, so that `make add-keys` cannot bring it back.
+- `make remove-key KEY=` takes the last 8 characters of a key, removes it from every unit of the project or from none, names the other checkouts
+  on this computer that still have it, and leaves a `# removed` line: `make add-keys` cannot bring the key back, `make seal` refuses it in every
+  list of the checkout, and `make check` names it.
 - Fingerprints are 20 characters in groups of four (12 before): 48 bits were few enough to make a second key for.
 - `B=` is `human` unless you say `B=inventory`, and the printed next steps hold the `UNIT=` and `B=` that they need.
 - The key commands say what a list still lacks instead of "Next: make approve", and `make approve` checks that before it asks.

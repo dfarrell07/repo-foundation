@@ -1336,7 +1336,7 @@ class Bundles(unittest.TestCase):
         seal.unlock(self.house, "human", self.keys["offline"][0], OWNERS)  # the paper recovery key opens it
         new = self.tmp / "alpha2.txt"
         add_key(self.house, ["human"], "alpha", "spare", keygen(new))
-        seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+        seal.remove_key(self.tmp, self.keys["alpha"][1], OWNERS)
         seal.approve(self.house, "human", OWNERS)
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
         seal.lock(self.house, "human")
@@ -1711,8 +1711,8 @@ class Bundles(unittest.TestCase):
         _, spare = self.spare_for("alpha")
         self.with_inventory()
         primary = self.keys["alpha"][1]
-        done = seal.remove_key(self.house, primary, OWNERS)
-        self.assertEqual([d[0] for d in done], ["human", "inventory"])
+        done = seal.remove_key(self.tmp, primary, OWNERS)
+        self.assertEqual([d[0] for d in done], ["x/human", "x/inventory"])
         for name in seal.BUNDLES:
             self.assertNotIn(primary, self.recipients_text(name))
             self.assertIn(f"# alpha primary\n{spare}", self.recipients_text(name))
@@ -1743,8 +1743,8 @@ class Bundles(unittest.TestCase):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
-        removed = seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
-        self.assertEqual([(r[0], r[1], r[2]) for r in removed], [("human", "alpha", "primary")])
+        removed = seal.remove_key(self.tmp, self.keys["alpha"][1], OWNERS)
+        self.assertEqual([(r[0], r[1], r[2]) for r in removed], [("x/human", "alpha", "primary")])
         self.assertIn("promoted", removed[0][4])
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
         self.assertIn(f"# alpha primary\n{spare_key}", self.recipients_text())
@@ -1760,30 +1760,30 @@ class Bundles(unittest.TestCase):
     def test_a_primary_without_a_spare_cannot_be_removed_before_a_replacement_exists(self):
         before = self.recipients_text()
         with self.assertRaises(seal.SealError) as caught:
-            seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
+            seal.remove_key(self.tmp, self.keys["alpha"][1], OWNERS)
         self.assertIn("add-yubikey", str(caught.exception))
         self.assertEqual(self.recipients_text(), before)
 
     def test_remove_key_covers_every_bundle_and_refuses_an_unknown_key(self):
         self.rec_path().write_text(self.recipients_text())
         _, key = self.spare_for("alpha", ("human", "inventory"))
-        removed = seal.remove_key(self.house, key, OWNERS)
-        self.assertEqual(sorted(r[0] for r in removed), ["human", "inventory"])
+        removed = seal.remove_key(self.tmp, key, OWNERS)
+        self.assertEqual(sorted(r[0] for r in removed), ["x/human", "x/inventory"])
         self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("inventory"))
         with self.assertRaises(seal.SealError) as caught:
-            seal.remove_key(self.house, "age1" + "z" * 30, OWNERS)
+            seal.remove_key(self.tmp, "age1" + "z" * 30, OWNERS)
         self.assertIn("not a recipient", str(caught.exception))
         with self.assertRaisesRegex(seal.SealError, "not an age public key"):
-            seal.remove_key(self.house, "alpha", OWNERS)
+            seal.remove_key(self.tmp, "alpha", OWNERS)
         rec = self.house / "sealed" / "human.recipients"
         rec.write_text(rec.read_text() + f"# beta spare\n{self.keys['beta'][1]}\n")
         with self.assertRaisesRegex(seal.SealError, "more than once"):
-            seal.remove_key(self.house, self.keys["beta"][1], OWNERS)
+            seal.remove_key(self.tmp, self.keys["beta"][1], OWNERS)
 
     def test_the_recovery_key_is_replaced_with_one_old_and_one_new_during_the_swap(self):
         new = keygen(self.tmp / "offline2.txt")
         with self.assertRaises(seal.SealError) as caught:
-            seal.remove_key(self.house, self.keys["offline"][1], OWNERS)  # the only recovery key goes only with a replacement
+            seal.remove_key(self.tmp, self.keys["offline"][1], OWNERS)  # the only recovery key goes only with a replacement
         self.assertIn("only recovery key", str(caught.exception))
         add_key(self.house, ["human"], "offline", "recovery", new)
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])  # old + new: allowed
@@ -1795,8 +1795,8 @@ class Bundles(unittest.TestCase):
         third = keygen(self.tmp / "offline3.txt")
         add_key(self.house, ["human"], "offline", "recovery", third)
         self.assertTrue(any("recovery" in p for p in seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS)))
-        seal.remove_key(self.house, third, OWNERS)
-        removed = seal.remove_key(self.house, self.keys["offline"][1], OWNERS)
+        seal.remove_key(self.tmp, third, OWNERS)
+        removed = seal.remove_key(self.tmp, self.keys["offline"][1], OWNERS)
         self.assertEqual([r[2] for r in removed], ["recovery"])
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])
         self.assertEqual(seal.bundle_warnings(self.house, "human"), [])
@@ -1813,16 +1813,16 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal, "check_recipients", side_effect=refuse_inventory):
             with self.assertRaises(seal.SealError):
-                seal.remove_key(self.house, key, OWNERS)
+                seal.remove_key(self.tmp, key, OWNERS)
         self.assertEqual((self.recipients_text("human"), self.recipients_text("inventory")), before)
 
-    def run_cmd_remove_key(self, answer, key, unit="x"):
+    def run_cmd_remove_key(self, answer, key):
         asked = []
-        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house), \
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "ROOT", self.tmp), \
                 mock.patch.object(cli, "owners", return_value=OWNERS), \
                 mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or answer), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            cli.cmd_remove_key(mock.Mock(unit=unit, key=key))
+            cli.cmd_remove_key(mock.Mock(key=key))
         self.asked = asked[0]
         return out.getvalue()
 
@@ -1831,10 +1831,9 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             self.run_cmd_remove_key("nope", key)
         self.assertIn(key, self.recipients_text())
-        shown = self.run_cmd_remove_key(key[-8:], key, unit=None)  # no --unit: the one unit is used, and the prompt names it
-        self.assertNotIn("None", self.asked)
-        self.assertIn(self.house.name, self.asked)
-        self.assertIn("REMOVED human: alpha spare", shown)
+        shown = self.run_cmd_remove_key(key[-8:], key)
+        self.assertIn(f"alpha spare {key[:12]}...{key[-8:]}  fingerprint {seal.fingerprint(key)} from x/human?", self.asked)
+        self.assertIn("REMOVED x/human: alpha spare", shown)
         self.assertIn("make approve", shown)
         self.assertNotIn(key, self.recipients_text())
 
@@ -2138,7 +2137,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn(f"WARNING: removed before from {self.first}/human as lost or retired", shown)
         self.assertIn("Compare the fingerprint", shown)
 
-    def test_a_new_paper_reaches_the_other_lists_but_a_second_one_does_not(self):
+    def test_a_new_paper_reaches_the_other_lists_while_the_old_one_is_replaced(self):
         self.first_unit()
         plug_in(self.tmp, "beta-primary")
         other = self.unit(self.two, "a")
@@ -2147,11 +2146,58 @@ class OneSetOfKeys(unittest.TestCase):
             self.step(cli.cmd_approve, unit, "yes")
         new = keygen(self.tmp / "paper2.txt")
         add_key(self.first, ["human"], "offline", "recovery", new)
-        self.assertIn("no key of alpha, beta that is not", self.take(other, self.one))  # both papers are in use
+        self.assertIn("Next: make approve", self.take(other, self.one))  # both papers are in use
         self.step(cli.cmd_remove_key, self.first, self.paper[-8:], key=self.paper[-8:])
-        self.assertIn("Next: make approve", self.take(other, self.one))
         self.step(cli.cmd_remove_key, other, self.paper[-8:], key=self.paper[-8:])
         self.assertEqual([key for _, kind, key in cli.human_keys(other) if kind == "recovery"], [new])
+
+    def test_a_key_is_removed_from_every_unit_at_once_or_from_none(self):
+        self.first_unit()
+        second, other, third = self.unit(self.one, "second"), self.unit(self.two, "a"), self.unit(self.two, "b")
+        plug_in(self.tmp, "beta-primary")
+        for unit, source in ((second, "first"), (other, self.first), (third, self.first)):
+            self.take(unit, source)
+        for unit in (self.first, other):  # third holds the key too, and was never approved here
+            self.step(cli.cmd_approve, unit, "yes")
+        lost, spare = (key for owner, _, key in cli.human_keys(self.first) if owner == "alpha")
+        rec = second / "sealed" / "human.recipients"
+        whole = rec.read_text()
+        rec.write_text(whole.replace(f"# alpha spare\n{spare}\n", ""))
+        before = self.listed(self.first)
+        said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
+        self.assertIn("second/human: alpha has no other key in this list: add one first (make add-yubikey UNIT=second OWNER=alpha", said)
+        self.assertEqual(self.listed(self.first), before)
+        rec.write_text(whole)
+        said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
+        for unit in (self.first, second):
+            self.assertIn(f"REMOVED {unit.name}/human: alpha primary", said)
+            self.assertNotIn(lost, [key for *_, key in cli.human_keys(unit)])
+            self.assertIn(f"in {self.two}: make add-keys UNIT=a FROM={self.first}, make add-keys UNIT=b FROM={self.first}, "
+                          f"make remove-key KEY={lost[-8:]}", said)
+
+    def test_a_key_that_a_list_of_the_checkout_marks_as_removed_is_not_sealed_to(self):
+        self.first_unit()
+        plug_in(self.tmp, "beta-primary")
+        second = self.unit(self.one, "second")
+        self.take(second, "first")
+        lost = cli.human_keys(self.first)[1][2]
+        rec = second / "sealed" / "human.recipients"
+        old = rec.read_text()
+        self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
+        rec.write_text(old)  # a merge that brings the key back into one of the lists
+        (second / "unlocked" / "human").mkdir(parents=True)
+        self.step(cli.cmd_approve, second, "yes")
+        said = f"alpha primary {lost[:12]}...{lost[-8:]}  fingerprint {seal.fingerprint(lost)} was removed from first/human as lost or retired"
+        self.assertIn(said, self.step(cli.cmd_seal, second, bundle="human", force=False))
+        self.assertIn(f"second/human: {said}: make remove-key KEY={lost[-8:]}", "\n".join(cli.check_all(self.one)))
+        self.step(cli.cmd_remove_key, second, lost[-8:], key=lost[-8:])
+        self.assertNotIn("was removed from", "\n".join(cli.check_all(self.one)))
+        self.assertIn(f"was removed from {self.first}/human", self.take(self.unit(self.one, "third"), self.project_with(old)))
+
+    def project_with(self, listed):
+        unit = self.unit(self.project("elsewhere", "alpha", "beta"), "a")
+        (unit / "sealed" / "human.recipients").write_text(listed)
+        return unit
 
     def test_a_lost_key_is_replaced_in_every_list_with_one_enrolment(self):
         self.first_unit()
@@ -2161,12 +2207,11 @@ class OneSetOfKeys(unittest.TestCase):
         self.round_trip(self.first, "one")
         self.round_trip(other, "two")
         lost = cli.human_keys(self.first)[1][2]
-        self.assertIn("KEY= is a key of this list or its last 8 characters: offline recovery", self.step(cli.cmd_remove_key, self.first, key=""))
+        self.assertIn("KEY= is a key of this project or its last 8 characters: \n  offline recovery", self.step(cli.cmd_remove_key, self.first, key=""))
         said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         self.assertIn("promoted alpha's spare", said)
-        self.assertIn(f"make add-keys FROM={self.first}, make remove-key KEY={lost[-8:]}", said)
-        self.assertIn(f"\n  {other}/human\n", said)
-        self.assertNotIn(f"{self.first}/human", said)
+        self.assertIn(f"\n  in {self.two}: make add-keys FROM={self.first}, make remove-key KEY={lost[-8:]}", said)
+        self.assertNotIn(f"in {self.one}", said)
         approval = self.step(cli.cmd_approve, self.first, "no")  # the new primary was compared when it was the spare
         self.assertIn("(was alpha spare)", approval)
         self.assertNotIn("Compare the fingerprint", approval)

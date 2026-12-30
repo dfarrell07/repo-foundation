@@ -248,8 +248,9 @@ def cmd_add_keys(args):
         raise seal.SealError("policy.toml [keys] owners is empty: name this project's owners there first")
     folder, offered = seal.keys_from(ROOT, args.source)
     before = human_keys(d)
-    paper = args.paper == "same" and all(seal.removed_from(key) for _, kind, key in before if kind == "recovery")  # none, or a retired one
     listed = {key for _, _, key in before}
+    papers = {key for _, kind, key in before if kind == "recovery" and not seal.removed_from(key, d)}
+    paper = args.paper == "same" and papers <= {key for _, kind, key in offered if kind == "recovery"}  # no other paper stays in use here
     new = [(owner, kind, key) for owner, kind, key in offered if key not in listed and (paper if kind == "recovery" else owner in own)]
     if not new:
         raise seal.SealError(f"{folder} has no key of {', '.join(own)} that is not in this list already")
@@ -287,21 +288,23 @@ def cmd_remove_owner(args):
 
 
 def cmd_remove_key(args):
-    """One key is lost or retired: take it out of every bundle and say what to do next."""
+    """One key is lost or retired: take it out of every list of the project and say what to do next."""
     need_person()
-    d = unit_dir(ROOT, args.unit)
-    key = seal.find_key(d, args.key)
-    if input(f"Remove {key[:12]}...{key[-8:]} from every bundle of {d.name}? Type its last 8 characters: ").strip() != key[-8:]:
+    key, said, places = seal.find_key(ROOT, args.key)
+    if input(f"Remove {said} from {', '.join(places)}? Type its last 8 characters: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing removed")
-    for bundle, who, kind, found, note in seal.remove_key(d, key, owners()):
-        print(f"REMOVED {bundle}: {seal.shown(who, kind, found)}  ({note})")
+    for place, who, kind, found, note in seal.remove_key(ROOT, key, owners()):
+        print(f"REMOVED {place}: {seal.shown(who, kind, found)}  ({note})")
     print("Next: make approve, make unlock (with a key that is still listed), make seal (re-wraps the data), make lock, commit the")
     print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
-    others = seal.other_lists(d, key)
+    others = seal.other_lists(ROOT, key)
     if others:
-        print("The same key is still in these lists that were approved on this computer. Once its replacement is in this one, in each:")
-        print(f"make add-keys FROM={d}, make remove-key KEY={key[-8:]}, then approve, unlock, seal, lock. In another checkout of "
-              "this project: git pull.\n  " + "\n  ".join(others))
+        print("Other checkouts on this computer have the same key. Another checkout of this project: git pull. Another project, once the "
+              "replacement is in this one:")
+        source = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0]
+        for root in dict.fromkeys(unit.parents[1] for unit in others):
+            steps = [seal.typed(f"make add-keys FROM={source}", unit) for unit in others if unit.parents[1] == root]
+            print(f"  in {root}: {', '.join(steps)}, make remove-key KEY={key[-8:]}, then seal again")
 
 
 def cmd_recovery_key(args):

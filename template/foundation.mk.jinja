@@ -109,10 +109,10 @@ add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human 
 add-keys: ## UNIT= FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
 	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)"
 
-remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
+remove-owner: ## NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
 	$(F) remove-owner "$(NAME)"
 
-remove-key: ## UNIT= KEY=<its last 8 characters>  a key is lost or retired: take it out of every bundle (a lost primary is replaced by its owner's spare)
+remove-key: ## KEY=<its last 8 characters>  a key is lost or retired: take it out of every bundle of every unit (a lost primary is replaced by its owner's spare)
 	$(F) remove-key "$(KEY)"
 
 recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventory if any) and print its passphrase-protected paper copy
