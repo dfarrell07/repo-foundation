@@ -62,6 +62,28 @@ class GuardCase(unittest.TestCase):
         self.assertIsNone(self.why(tool, tool_input, cwd), (tool, tool_input))
 
 
+class Codex(GuardCase):
+    """Codex edits files by patch (the paths are in its header lines) and runs commands through exec_command."""
+
+    def patch(self, *headers):
+        return {"command": "*** Begin Patch\n" + "".join(f"*** {h}\n+x\n" for h in headers) + "*** End Patch\n"}
+
+    def test_a_patch_is_checked_by_every_file_it_names(self):
+        for headers in (("Update File: policy.toml",), ("Update File: notes/a.md", "Move to: .githooks/pre-commit"),
+                        ("Delete File: private/a.pdf",), ("Update File: notes/a.md", "Add File: tools/foundation/guard.py")):
+            with self.subTest(headers=headers):
+                self.assert_blocked("apply_patch", self.patch(*headers))
+        self.assert_allowed("apply_patch", self.patch("Update File: notes/a.md", "Move to: notes/b.md"))
+        self.assert_allowed("Edit", self.patch("Update File: notes/a.md"))  # Codex may name it Edit
+        self.assert_blocked("apply_patch", {"command": "no headers"})
+
+    def test_exec_command_and_any_tool_carrying_a_command_is_a_shell(self):
+        self.assert_blocked("exec_command", {"cmd": "git commit --no-verify -m x"})
+        self.assert_allowed("exec_command", {"cmd": "git status"})
+        self.assert_blocked("write_stdin", {"chars": "git push --no-verify\n"})
+        self.assert_allowed("write_stdin", {"chars": "ls\n"})
+
+
 class Files(GuardCase):
     def test_the_venv_is_not_written_even_through_a_link_that_leaves_the_project(self):
         (self.root / ".venv" / "bin").mkdir(parents=True)
