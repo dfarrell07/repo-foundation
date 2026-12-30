@@ -28,7 +28,9 @@ OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
 for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"):
     os.environ.pop(_name, None)  # set by a hook or `git rebase --exec` in a worktree: the tests' git would write to the real repository
-GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}  # the developer's git config never leaks in
+# the developer's git config never leaks in: not their files, the default ignore file, or settings handed down in the environment
+GIT_ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_PARAMETERS": "", "GIT_CONFIG_COUNT": "0", "XDG_CONFIG_HOME": os.devnull}
+GIT_ENV = {**os.environ, **GIT_ISOLATED}
 
 
 def keygen(path):
@@ -1149,7 +1151,7 @@ class Bundles(unittest.TestCase):
 
     def git_checkout(self):
         """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""
-        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        env = mock.patch.dict(os.environ, GIT_ISOLATED)
         env.start()
         self.addCleanup(env.stop)
 
