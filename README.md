@@ -42,7 +42,8 @@ the manifest too, so an edit of it shows as drift.
 `make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a
 pull request with the newest release in each one that lacks it. It merges nothing: the project's agents
 review and merge it like any other change, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one
-replaces a pull request that is still open, unless somebody changed its branch. A release needs its own section in CHANGELOG.md: the pull
+replaces a pull request that is still open, unless somebody changed its branch. Give one or more projects the GitHub topic `foundation-first`,
+and the others get a release only once all of those have merged it; a pull request closed there stops it everywhere. A release needs its own section in CHANGELOG.md: the pull
 requests quote it, and without one none is opened.
 
 It works in fresh clones in a temporary folder and runs none of the projects' code. It needs `gh`, signed in with the `repo` and `workflow`

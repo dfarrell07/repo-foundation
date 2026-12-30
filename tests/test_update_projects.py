@@ -106,7 +106,7 @@ class UpdateProjects(unittest.TestCase):
         sh(["git", "commit", "-qm", "init"], work)
         sh(["git", "clone", "-q", "--bare", str(work), str(bare)], self.tmp)
         self.repos.append({"full_name": f"me/{name}", "owner": {"login": "me"}, "archived": False, "fork": False, "clone_url": str(bare),
-                           "default_branch": "main", **flags})
+                           "default_branch": "main", "topics": [], **flags})
         (self.state / "repos.json").write_text(json.dumps(self.repos))
 
     def release(self, tag, appended):
@@ -319,7 +319,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("\n/build/\n", self.show(repo, ref, ".gitignore").split("# foundation: end")[1])
 
     def test_a_failure_in_one_project_does_not_stop_the_others_and_the_next_run_recovers(self):
-        self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False})
+        self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False, "topics": []})
         self.other("broken", f"_src_path: {self.tpl}\n_commit: gone\n")  # a commit that the template no longer has
         self.other("odd", f"_src_path: ssh://git@example.invalid{self.tpl}\n_commit: v0.0.1\n")
         demo = self.project("demo")
@@ -371,6 +371,37 @@ class UpdateProjects(unittest.TestCase):
         fix = self.pulls()[0]["body"].split("To fix before merging")[1].split("The changelog")[0]
         self.assertIn("- tools/foundation/seal.py: differs", fix)
         self.assertIn("- .githooks/manifest: differs", fix)
+
+    def test_a_release_reaches_the_other_projects_once_the_first_ones_merged_it(self):
+        self.project("demo")
+        tryouts = [self.project(name, topics=["foundation-first"]) for name in ("one", "two")]
+        self.release("v0.0.2", {"docs/runs.md": "two"})
+        self.run_script()
+        self.assertEqual([p["repo"] for p in self.pulls()], ["me/one", "me/two"])
+        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], tryouts[0])
+        self.assertEqual(self.run_script(), "")  # still waiting for the other one
+
+        pulls = self.pulls()
+        pulls[1]["state"] = "closed"
+        (self.state / "pulls.json").write_text(json.dumps(pulls))
+        self.assertEqual(self.run_script(), "me/two: its pull request for v0.0.2 is closed, so no other project gets this release\n")
+        self.assertEqual(len(self.pulls()), 2)
+
+        self.release("v0.0.3", {"docs/runs.md": "three"})
+        self.run_script()
+        for bare in tryouts:
+            sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.3"], bare)
+        self.run_script()
+        self.assertEqual([(p["repo"], p["title"][-6:]) for p in self.pulls()[2:]],
+                         [("me/one", "v0.0.3"), ("me/two", "v0.0.3"), ("me/demo", "v0.0.3")])
+
+    def test_the_others_wait_too_when_a_first_project_cannot_be_read(self):
+        self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False, "topics": ["foundation-first"]})
+        self.project("demo")
+        self.release("v0.0.2", {"docs/runs.md": "two"})
+        said = self.run_script(code=1)
+        self.assertTrue("me/forbidden: " in said and "no repository" not in said, said)
+        self.assertEqual(self.pulls(), [])
 
     def test_a_run_that_finds_no_project_fails(self):
         self.assertIn("no repository of this account", self.run_script(code=1))

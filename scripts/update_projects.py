@@ -4,10 +4,11 @@
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
 template, so a new project needs no entry anywhere. For each one behind the newest release tag it makes a fresh clone in a temporary
-folder, updates it there as `make foundation-update` would, and pushes a branch foundation-vX.Y.Z with a pull request. It merges nothing,
-touches no checkout on this machine and runs no code of the project. While nobody changed the branch, the next release's
-pull request replaces this one. A pull request that was closed is not opened again. It prints
-only what it did or could not do. The same update always gives the same commit, so a run that stopped anywhere is finished by the next one.
+folder, updates it there as `make foundation-update` would, and pushes a branch foundation-vX.Y.Z with a pull request. Projects with the
+GitHub topic foundation-first come first: the others get the release once all of those have merged it, so a pull request closed there
+stops it everywhere. It merges nothing, touches no checkout on this machine and runs no code of the project. While nobody changed the
+branch, the next release's pull request replaces this one. A pull request that was closed is not opened again. It prints only what it did
+or could not do. The same update always gives the same commit, so a run that stopped anywhere is finished by the next one.
 """
 
 import argparse
@@ -28,6 +29,7 @@ from foundation import drift  # noqa: E402
 TEMPLATE = os.environ.get("FOUNDATION_DRIFT_SOURCE") or "https://github.com/dfarrell07/repo-foundation"
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 BRANCH = "foundation-"
+FIRST = "foundation-first"  # the GitHub topic of a project that tries each release before the others get it
 AS_COMMIT = "as commit {}"  # in the text of a pull request: while its branch is still there, nobody changed it
 
 
@@ -150,13 +152,18 @@ def close_older(name, release):
             api(f"repos/{name}/pulls/{number}", "--method", "PATCH", fields={"state": "closed"})
 
 
+def lacks(answers, template, release):
+    done = run("git", "merge-base", "--is-ancestor", release, answers.get("_commit", ""), cwd=template, check=False)
+    return done.returncode != 0
+
+
 def update(repo, answers, template, release, dry_run):
-    """One project: what was done, in a line, or None."""
+    """One project that lacks the release: what was done, in a line, or None."""
     name, branch, pinned = repo["full_name"], BRANCH + release, answers.get("_commit", "")
-    if run("git", "merge-base", "--is-ancestor", release, pinned, cwd=template, check=False).returncode == 0:
-        return None
     if pulls := api(f"repos/{name}/pulls?state=all&head={repo['owner']['login']}:{branch}"):
-        if pulls[0]["state"] == "open" and not dry_run:
+        if pulls[0]["state"] != "open":
+            return f"its pull request for {release} is closed, so no other project gets this release" if FIRST in repo["topics"] else None
+        if not dry_run:
             close_older(name, release)  # in case the run that opened it did not get this far
         return None
     with tempfile.TemporaryDirectory() as tmp:
@@ -188,24 +195,31 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="do everything but the push and the pull request")
     args = parser.parse_args(argv)
     found = failed = 0
+    waiting = False  # for a project that takes the release first
     with tempfile.TemporaryDirectory() as tmp:
         try:
             os.environ.update(sealed_off(tmp))
             template = Path(tmp) / "template"
             run("git", "clone", "--quiet", "--bare", TEMPLATE, str(template))
             release = newest_release(template)
-            for repo in repositories():
+            for repo in sorted(repositories(), key=lambda repo: FIRST not in repo["topics"]):
+                first = FIRST in repo["topics"]
+                if waiting and not first:
+                    break
                 try:
                     answers = answers_of(repo)
                     if answers:
                         found += 1
-                        done = update(repo, answers, template, release, args.dry_run)
-                        if done:
-                            print(f"{repo['full_name']}: {done}")
-                except Exception as e:  # whatever is wrong with one repository, the others still get their update
+                        if lacks(answers, template, release):
+                            waiting = first
+                            done = update(repo, answers, template, release, args.dry_run)
+                            if done:
+                                print(f"{repo['full_name']}: {done}")
+                except Exception as e:  # the others still get their update, unless this one takes the release first
+                    waiting = first
                     failed += 1
                     print(f"{repo['full_name']}: {type(e).__name__}: {e}", file=sys.stderr)
-            if not found:
+            if not found and not waiting:
                 raise UpdateError(f"no repository of this account was made from {TEMPLATE}")
         except UpdateError as e:
             sys.exit(f"update-projects: {e}")
