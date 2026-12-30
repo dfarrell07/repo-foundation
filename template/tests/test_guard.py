@@ -149,6 +149,8 @@ class Spellings(GuardCase):
             "mv --target-directory=/tmp/x hous*", "rsync -a --delete /tmp/empty/ hous*/", 'rsync -a --delete /tmp/empty/ "./"',
             "find . -delete -name '*.pyc'", "find . -type f -exec rm {} + -name '*.pyc'", "find . -name '[^z]olicy.toml' -delete",
             "RM -rf hous*", "echo `rm -rf hous*`",
+            "sudo bash <<EOF\nrm -f *.toml\nEOF", "cat <<'EOF' | sudo sh\nrm -f *.toml\nEOF",
+            "cat > notes/n.md <<EOF\nit's $(date)\nEOF\nrm -rf hous*", "rm -rf node_modules/../hous*",
         ):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})

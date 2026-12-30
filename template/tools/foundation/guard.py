@@ -661,6 +661,7 @@ FIND_WHY = "this find would remove or change protected files (the guard, policy.
 
 
 HEREDOC_START = re.compile(r"""<<(?!<)-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([^\s;&|<>()'"`]+))""")
+SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`")
 BODY_READERS = SHELLS | {"ksh", "source", "."}  # programs that run the heredoc they are given
 
 
@@ -725,10 +726,14 @@ def simple_commands(command):
         elif char in ";&|\n()`":
             end_word()
             if char == "\n":
-                run = any(c and c[0].text.rsplit("/", 1)[-1] in BODY_READERS for c in [*commands[line:], words])
+                run = any(  # any word, so a wrapper hides no shell; `.` only as the program
+                    w.text.rsplit("/", 1)[-1] in BODY_READERS - {"."} or (w is c[0] and w.text == ".")
+                    for c in [*commands[line:], words] for w in c
+                )
                 for end, expands in [] if run else heredocs:
-                    closed = re.compile(rf"^\t*{re.escape(end)}$", re.M).search(command, i + 1)
-                    if closed and not (expands and re.search(r"\$\(|`", command[i + 1 : closed.start()])):
+                    if closed := re.compile(rf"^\t*{re.escape(end)}$", re.M).search(command, i + 1):
+                        for found in SUBSTITUTED.finditer(command[i + 1 : closed.start()] if expands else ""):
+                            commands += simple_commands(found[1] or found[2] or "")  # the body is data; these run
                         i = closed.end()
                 heredocs, line = [], len(commands) + 1
             commands.append(words)
@@ -890,7 +895,7 @@ def check_words(words, cwd, scan, root):
                 turned = any(re.match(r"--target|--del|--remove-source|-[a-su-z]*t", t) for t in texts) if "mv" in named else \
                     any(t.startswith(("--del", "--remove-source")) for t in texts)
                 into = bool(named & {"mv", "rsync"}) and word is words[-1] and not turned  # a destination is added to, not replaced
-                built = BUILT & set(Path(full).parts[len(Path(cwd).parts) :])
+                built = BUILT & set(Path(os.path.normpath(full)).parts[len(Path(cwd).parts) :])
                 if named & TREE_PROGRAMS and not into and not built and "\0" not in path and os.path.isdir(full) \
                         and (below := protected_files(full, scan)) != []:
                     return TOO_MANY if below is None else SELF_WHY
