@@ -143,6 +143,27 @@ class Bundles(unittest.TestCase):
         self.assertTrue(seal.lock(self.house, "human", discard=True))
         self.assertFalse(self.human().exists())
 
+    def test_unlock_does_not_delete_a_folder_that_appeared_while_age_ran(self):
+        self.make("v1")
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        real = seal.age
+
+        def racing(*a, **k):
+            out = real(*a, **k)
+            self.human().mkdir(parents=True)
+            (self.human() / "mine.txt").write_text("only copy")
+            return out
+        with mock.patch.object(seal, "age", racing), self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
+        self.assertEqual((self.human() / "mine.txt").read_text(), "only copy")
+
+    def test_write_tree_removes_only_what_it_created(self):
+        folder = self.tmp / "made"
+        with mock.patch.object(seal, "private_dir", side_effect=OSError(28, "No space left on device")), self.assertRaises(seal.SealError):
+            seal.write_tree(folder, {"a/b": b"x"})
+        self.assertFalse(folder.exists())
+
     def test_lock_after_seal_removes_plain_copy(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
