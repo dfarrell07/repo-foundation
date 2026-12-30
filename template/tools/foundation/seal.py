@@ -844,7 +844,8 @@ def refuse_unmerged(unit, name):
         if _git_output(Path(unit).resolve(), "ls-files", "--unmerged", "--", str(path.resolve())).strip():
             raise SealError(
                 f"{path.name} is unmerged in git (a merge conflict): do not resolve it with a new seal. Copy your edits out, make lock "
-                "DISCARD=1, git merge --abort, start again from origin/main (docs/keys-runbook.md, section 'Merge conflict on a .age file')"
+                "DISCARD=1, git merge --abort (after a pull --rebase: git rebase --abort), start again from origin/main "
+                "(docs/keys-runbook.md, section 'Merge conflict on a .age file')"
             )
 
 
@@ -1050,6 +1051,8 @@ def decrypted(unit, name, cipher, identity):
     """The files of a bundle, opened in memory with the YubiKey that is plugged in (`identity` None) or with an identity file. Every key on
     the YubiKey is offered, not only those of the list: between a key change and the new seal only a key of the old list opens it. The
     plugin compares them with the ciphertext first, and asks for the PIN and the touch of one that matches."""
+    if identity is not None and not Path(identity).is_file():
+        raise SealError(f"no identity file at {identity} (unset {IDENTITY_ENV} to use the YubiKey that is plugged in)")
     with identity_file(*dict.fromkeys(line for _, line, _ in yubikeys())) if identity is None else contextlib.nullcontext(identity) as keys:
         try:
             blob = age(["-d", "-i", str(keys)], cipher, interactive=True)
@@ -1071,8 +1074,6 @@ def unlock(unit, name, identity, owners):
         raise SealError(f"{rec.name} changed or was never approved on this computer: make approve shows its keys")
     if plain.exists():
         raise SealError(f"{plain} is already unlocked (make lock first)")
-    if identity is not None and not Path(identity).is_file():
-        raise SealError(f"no identity file at {identity} (unset {IDENTITY_ENV} to use the YubiKey that is plugged in)")
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
     files = decrypted(unit, name, cipher, identity)
     private_dir(plain.parent)

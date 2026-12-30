@@ -292,8 +292,8 @@ def cmd_remove_owner(args):
     for unit, bundle, who, kind, key in seal.remove_owner(ROOT, args.name):
         print(f"REMOVED {unit}/{bundle}: {seal.shown(who, kind, key)}")
     print(f"{args.name} is out of policy.toml owners. Next: commit that change, have it merged to main, pull, make reseal, commit.")
-    print("Anything they could read before is still readable to them in old clones and backups:")
-    print("rotate what the data holds (see docs/keys-runbook.md, section 'An owner leaves').")
+    print("Then replace the paper that they may have, in every project that shares it (make recovery-key). What they could read stays")
+    print("readable to them in old clones and backups: change it (docs/keys-runbook.md, section 'An owner leaves').")
 
 
 def cmd_remove_key(args):

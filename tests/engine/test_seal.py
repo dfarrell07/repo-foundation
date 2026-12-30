@@ -648,7 +648,7 @@ class Bundles(unittest.TestCase):
         self.conflict()
         with self.assertRaises(seal.SealError) as caught:
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertIn("unmerged", str(caught.exception))
+        self.assertRegex(str(caught.exception), "unmerged.*git merge --abort .*git rebase --abort")
         self.assertFalse(self.human().exists())
 
     def test_lock_refuses_under_a_conflict_but_discard_gets_out(self):
