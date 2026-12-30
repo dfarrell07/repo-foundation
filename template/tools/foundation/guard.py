@@ -331,6 +331,8 @@ def reaches_engine(word, restoring=False):
     word = os.path.normpath(re.sub(r"^:(?:\([^)]*\)|/*:?)", "", word))  # `:`, `:/:`, `.//` and `docs/..` are the whole tree too
     if word in (".", "*"):
         return True
+    if restoring and len(word) > 4096:
+        return True  # longer than a path can be, and slow to read as a pattern
     if restoring:  # read broadly: `[...]` is any character, and `\t` a t
         word = re.sub(r"\[(?:\[:\w+:\]|[^\]])+\]", "?", word.replace("\\", "")).casefold()
         return bool(re.search(r"[*?]", word)) and any(fnmatch.fnmatchcase(name.casefold(), word) for name in PROTECTED_NAMES)
@@ -340,14 +342,22 @@ def reaches_engine(word, restoring=False):
 
 
 def shell_words(segment):
-    """The words of a segment, read with shell quoting, `(` and `)` apart from them. One that does not parse has none: it is left to the
-    text patterns."""
-    lexer = shlex.shlex(segment, posix=True, punctuation_chars="()")
-    lexer.whitespace_split, lexer.commenters = True, ""
-    try:
-        return list(lexer)
-    except ValueError:
-        return []
+    """The words of a segment, read with shell quoting, in up to three ways: `(` and `)` apart from them, as part of them, and with each
+    unquoted-looking `$(...)` as one word, so that `git -C $(pwd) checkout` hides nothing. One that does not parse has none: it is left to
+    the text patterns."""
+    short = segment
+    for _ in range(4):  # nested ones from the inside out
+        short = re.sub(r"\$\([^()]*\)|`[^`]*`", "x", short)
+    readings = []
+    ways = {(segment, "()"), (segment, ""), (short, "")} if re.search(r"[()`]", segment) else {(segment, "")}
+    for text, apart in ways:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=apart)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        try:
+            readings.append(list(lexer))
+        except ValueError:
+            continue
+    return readings
 
 
 def git_calls(words):
@@ -364,26 +374,27 @@ def git_calls(words):
 def restores_engine(segment):
     """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
     (`git checkout <rev> .`, `git restore --source=<rev> .`): either brings back an older guard."""
-    words = shell_words(segment)
-    reaching = {w for w in words if reaches_engine(w, restoring=True)}  # looked up once: a long line may hold many `git`
-    for command, args in git_calls(words) if reaching else ():
-        if command not in ("rm", "mv", "clean", "restore", "checkout"):
-            continue
-        end = args.index("--") if "--" in args else len(args)
-        paths, named = args[end + 1:], [w for w in args[:end] if not w.startswith("-") or w == "-"]
-        if command in ("rm", "mv", "clean") or (command == "restore" and any(re.match(r"-[A-Za-z]*s|--so", w) for w in args)):
-            paths = paths or named
-        elif command == "checkout" and named:
-            paths = paths or named[1:]  # the first is the revision, or the one path of a plain `git checkout .`
-        else:
-            continue
-        if not reaching.isdisjoint(paths):
-            return True
+    for words in shell_words(segment):
+        reaching = {w for w in words if reaches_engine(w, restoring=True)}  # looked up once: a long line may hold many `git`
+        for command, args in git_calls(words) if reaching else ():
+            if command not in ("rm", "mv", "clean", "restore", "checkout"):
+                continue
+            end = args.index("--") if "--" in args else len(args)
+            paths, named = args[end + 1:], [w for w in args[:end] if not w.startswith("-") or w == "-"]
+            if command in ("rm", "mv", "clean") or (command == "restore" and any(re.match(r"-[A-Za-z]*s|--so", w) for w in args)):
+                paths = paths or named
+            elif command == "checkout" and named:
+                paths = paths or named[1:]  # the first is the revision, or the one path of a plain `git checkout .`
+            else:
+                continue
+            if not reaching.isdisjoint(paths):
+                return True
     return False
 
 
 def glob_names_engine(segment):
-    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in ("*", "./*") for w in shell_words(segment))
+    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in ("*", "./*")
+               for words in shell_words(segment) for w in words)
 
 
 def writes_self(text):
@@ -416,11 +427,11 @@ GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--ex
 
 def git_skips_hooks(segment):
     """Whether a segment runs `git commit` with -n (also `-sn`)."""
-    words = shell_words(segment)
-    skipping = {w for w in words if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v")}
-    for command, args in git_calls(words) if skipping else ():
-        if command == "commit" and not skipping.isdisjoint(args[:args.index("--")] if "--" in args else args):
-            return True
+    for words in shell_words(segment):
+        skipping = {w for w in words if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v")}
+        for command, args in git_calls(words) if skipping else ():
+            if command == "commit" and not skipping.isdisjoint(args[:args.index("--")] if "--" in args else args):
+                return True
     return False
 
 

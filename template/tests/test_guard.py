@@ -660,6 +660,10 @@ class Shell(GuardCase):
         "git checkout HEAD~3 :", "git checkout HEAD~3 -- :/:", "git checkout HEAD~3 .//", "git checkout HEAD~3 docs/..",
         "(git checkout HEAD~3 .)", "git checkout HEAD~3 ':(icase).'", "git checkout HEAD~3 ':/!docs'", "git restore -Ws HEAD~3 .",
         "git restore --sou=HEAD~3 .",
+        # a `$(...)` before the command, itself with a git in it or not
+        *(f"git {option} {command}" for option in ("-C $(pwd)", "-C $(git rev-parse --show-toplevel)", "-C `pwd`", "--work-tree $(echo $(pwd))",
+                                                   "-c user.name=$(id)")
+          for command in ("checkout HEAD~1 -- .", "restore --source=HEAD~1 .", "rm -r .", '"commit" -m x -n')),
         *(f"git checkout HEAD~3 '{pattern}'" for pattern in ("**", ":/**", "./**", ":(top,glob)**", "*/*", "**/*", "?*", "[a-z]*", "[[:alpha:]]*",
                                                              ":(icase)T*", "\\t*", ".*", "p*", "*.mk")),
         "git restore -s HEAD~3 '**'", "git rm -r '**'",
@@ -947,13 +951,13 @@ class Shell(GuardCase):
     def test_a_long_command_of_any_shape_is_read_in_a_moment(self):
         for command in ("echo '" + '{"a":"x/y"},' * 7000 + "' > notes/x.json", "x " + "," * 90000, "'" * 90001, ",/" * 45000, "a* " * 30000,
                         ".claude/worktrees/" * 5000, "a/" * 45000 + "x", "git commit -m " + "'a'" * 30000 + "(", "cat <<'E'\n" * 9000):
-            start = time.monotonic()
+            start = time.process_time()
             guard.said(command)
-            self.assertLess(time.monotonic() - start, 3, command[:40])
+            self.assertLess(time.process_time() - start, 3, command[:40])
         for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;", "sed 's/x/w ", "<<E ", "<<'E'\n"):
-            start = time.monotonic()
+            start = time.process_time()
             guard.check_command("$X " + command * (60000 // len(command)))
-            self.assertLess(time.monotonic() - start, 3, command)
+            self.assertLess(time.process_time() - start, 3, command)
         for command in ("git -C git commit -n -m x", "git -C /x/git commit --no-verify",
                         "git -c a=b git -C git checkout HEAD~3 -- .githooks"):
             self.assert_blocked("Bash", {"command": command})
