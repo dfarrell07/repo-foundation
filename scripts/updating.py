@@ -4,8 +4,8 @@ Copier writes the files that a project owns once (copier.yml, `_skip_if_exists`)
 - AGENTS.md, .gitignore, .gitattributes: the marked block is the template's and is replaced, the rest is the project's.
 - .claude/settings.json: the template's deny rules and hooks (tools/foundation/settings.json) are added, and those that it no longer has
   go. Nothing else is touched: an update gives an agent no permission.
-- The others: what the release changes goes in where the project did not change the same lines. Where it did, the project's version stays,
-  and works: what a release needs is in the shared files."""
+- The others: what the release changes goes in where the project did not change the same lines. Where it did, the project's lines stay,
+  and work: what a release needs is in the shared files."""
 
 import json
 import os
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -49,25 +50,32 @@ def with_settings(text, old, new):
 
 
 def merged(rel, mine, was, now):
-    """What the project's file `mine` becomes, from the template's files at the pinned and at the new release; None: it stays."""
+    """What the project's file `mine` becomes, from the template's files at the pinned and at the new release, and whether lines that both
+    changed stayed as the project has them."""
     text, old, new = (path.read_text() for path in (mine, was, now))
     if text == old:
-        return new
+        return new, False
     if rel in owned.BLOCKS:
-        return with_block(text, old, new)
+        return with_block(text, old, new), False
     if rel == owned.SETTINGS:
-        return with_settings(text, old, new)
+        return with_settings(text, old, new), False
     if old == new:
-        return text
+        return text, False
     if rel.endswith(".txt"):  # a lock file is taken whole or not at all: lines of two versions would make a third that nobody compiled
-        return None
-    done = subprocess.run(["git", "merge-file", "-p", str(mine), str(was), str(now)], capture_output=True, text=True, check=False)
-    return None if done.returncode else done.stdout
+        return text, True
+    clean, ours = (subprocess.run(["git", "merge-file", "-p", *side, str(mine), str(was), str(now)], capture_output=True, text=True,
+                                  check=False) for side in ([], ["--ours"]))
+    if ours.returncode:
+        raise ValueError(ours.stderr)
+    if rel == "policy.toml":
+        tomllib.loads(ours.stdout)  # half of a change may not fit the project's lines: then none of it goes in
+    return ours.stdout, bool(clean.returncode)
 
 
 def carry_over(root, old, new):
     """Bring a release into the files above (`old` and `new`: the template rendered at the pinned and at the new release). Returns the files
-    that took it, and those that kept the project's version instead. A block that could not be replaced is for drift.compare to name."""
+    that took something of it, and those in which something kept the project's version. A block that could not be replaced is for
+    drift.compare to name."""
     taken, kept = [], []
     for rel in (*owned.BLOCKS, owned.SETTINGS, *OTHERS):
         mine, was, now = (Path(base) / rel for base in (root, old, new))
@@ -75,14 +83,14 @@ def carry_over(root, old, new):
         if not now.is_file() or there and not mine.is_file() or not there and rel in OTHERS:
             continue
         try:
-            text = merged(rel, mine, was, now) if there else now.read_text()
+            text, stays = merged(rel, mine, was, now) if there else (now.read_text(), False)
         except (OSError, ValueError, AttributeError, TypeError):  # not text, or no settings: `check` or the drift check says so
-            text = None
-        if there and text == mine.read_text(errors="replace"):
-            continue
-        if text is None or mine.resolve() != Path(root).resolve() / rel:  # not through a symlink out of the checkout
-            kept += [rel] if rel not in owned.BLOCKS else []
-        else:
+            text, stays = None, rel not in owned.BLOCKS
+        changed = text is not None and not (there and text == mine.read_text())
+        if changed and mine.resolve() != Path(root).resolve() / rel:  # not through a symlink out of the checkout
+            changed, stays = False, rel not in owned.BLOCKS
+        kept += [rel] * stays
+        if changed:
             mine.parent.mkdir(parents=True, exist_ok=True)
             mine.write_text(text)
             taken.append(rel)
@@ -109,7 +117,7 @@ def restore(root, fresh):
 class Update(NamedTuple):
     problems: list  # shared files that do not match the release
     taken: list  # files of the project that took the release's change
-    kept: list  # files of the project that changed the same lines and stay as they are
+    kept: list  # files of the project that changed the same lines, which stay as they are
     diff: str  # what the release changed in these (the template's text only)
     dropped: list  # shared files and blocks that the project had edited: they are the release's again, or gone with it
 

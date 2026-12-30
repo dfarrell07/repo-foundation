@@ -53,7 +53,8 @@ def change(root, repo, old, wanted):
             + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
                       [f"the project's edit of {rel} was dropped" for rel in done.dropped])
             + bullets("Correct these files, they name what goes:", names)
-            + bullets("Not changed, since the project has other lines there. Put in what follows by hand (policy.toml: a person does):",
+            + bullets("Changed only where the project has no lines of its own. Put in by hand what is missing of what follows "
+                      "(policy.toml: a person does):",
                       done.kept)
             + (f"````diff\n{done.diff}````" if done.diff else ""))[:LONGEST]
     run("git", "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=root)  # nothing open is on that branch

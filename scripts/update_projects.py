@@ -185,7 +185,7 @@ def description(answers, release, commit, touched, changelog, done, moved, names
             + bullets("This release no longer has what these files of the project name; correct them here:", names)
             + bullets("Moved once, since this release shares more; look it over and trim it here or later:", moved)
             + bullets("Files of the project that took the release's change:", done.taken)
-            + bullets("Files of the project that changed the same lines: its lines stay, which works (the release's are at the end):",
+            + bullets("Files of the project that changed the same lines: its lines stay, which works (the release's change is at the end):",
                       done.kept)
             + (f"The changelog{first_move.LEFT_OUT if first_move.is_due(answers) else ''}:\n\n{changelog}" if changelog else "")
             + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:LONGEST]

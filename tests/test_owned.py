@@ -133,6 +133,22 @@ class Owned(unittest.TestCase):
                 with self.assertRaises(ValueError):  # not the rules a second time
                     updating.with_block(unclear, now, newer)
 
+    def test_a_line_that_both_changed_stays_as_the_project_has_it_and_the_rest_of_the_release_goes_in(self):
+        mine, old, new = (self.tmp / name for name in ("mine", "old", "new"))
+        for folder in (mine, old, new):
+            folder.mkdir()
+        same = "\n[a]\nx = 1\n\n# far away\n\n[b]\n"
+        for ours, was, now, text, taken, kept in (
+                ("k = 2\n", "k = 1\n", "k = 3\n", "k = 2\n" + same + "new = 1\n", ["policy.toml"], ["policy.toml"]),
+                ("# mine\nk = 1\n", "k = 1\n", "k = 1\n", "# mine\nk = 1\n" + same + "new = 1\n", ["policy.toml"], []),
+                ("[b.c]\nnew = 2\n", "", "[c]\n", None, [], ["policy.toml"])):  # half of the release would be no TOML
+            with self.subTest(ours=ours):
+                end = "[b.c]\n" if text is None else ""
+                for folder, start, last in ((mine, ours, ""), (old, was, ""), (new, now, f"{end}new = 1\n")):
+                    (folder / "policy.toml").write_text(start + same + last)
+                self.assertEqual(updating.carry_over(mine, old, new), (taken, kept))
+                self.assertEqual((mine / "policy.toml").read_text(), text or ours + same)
+
     def update(self, source, pinned, ref):
         """The copier commands that an update runs, each faked, and why it was refused."""
         ran, real = [], subprocess.run

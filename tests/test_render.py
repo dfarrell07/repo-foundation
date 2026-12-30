@@ -1209,8 +1209,8 @@ class Render(unittest.TestCase):
         permissions = json.loads(settings.read_text())["permissions"]
         self.assertEqual(permissions["allow"], ["Bash(ls:*)"])
         self.assertTrue("Bash(make new:*)" in permissions["deny"] and "Bash(make seal:*)" not in permissions["deny"], permissions)
-        policy = (dest / "policy.toml").read_text()  # both changed the same line: the project's stays, the other is shown
-        self.assertTrue(policy.endswith("# mine\n") and "# new" not in policy, policy)
+        policy = (dest / "policy.toml").read_text()  # both changed the last line: the project's stays there, and the release's is shown
+        self.assertTrue(policy.endswith("# mine\n") and "# last" not in policy and "\n# new\n[repo]\n" in policy, policy)
         self.assertIn("['policy.toml']\n", said)
         self.assertIn("\n+# last\n", said)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
