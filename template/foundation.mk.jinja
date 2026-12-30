@@ -98,7 +98,7 @@ unlock: ## UNIT= [B=human]  decrypt a bundle (human, inventory: only with no age
 lock: ## UNIT= [B=human] [DISCARD=1]  remove the plain working copy
 	$(F) lock "$(B)" $(if $(call typed,DISCARD),--discard)
 
-backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
+backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums, into a folder of this project in DEST
 	$(F) backup "$(DEST)"
 
 approve: ## [UNIT=] [ALL=1]  approve the lists of keys that wait on this computer, after checking each new key with who holds it
@@ -116,7 +116,7 @@ remove-key: ## KEY=<its last 8 characters> [ALL=1]  a key is lost or retired: ta
 recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventory if any) and print its passphrase-protected paper copy
 	$(F) recovery-key
 
-verify-backup: ## DEST=  check a backup folder against its checksums
+verify-backup: ## DEST=  check the backup of this project in DEST against its checksums
 	$(F) verify-backup "$(DEST)"
 
 {% endif %}# make has a built-in rule that makes any file from the same name with `.sh`: a Makefile.sh would replace the Makefile before a target runs

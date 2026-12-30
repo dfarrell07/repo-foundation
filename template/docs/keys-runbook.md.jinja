@@ -124,14 +124,15 @@ Offline, outside the repository: type or scan the block into `paper-block.txt`; 
 
 - Repository still there: enroll the new keys ("A new YubiKey"), `make remove-key` for each lost one, then
   `{{ env_prefix }}_IDENTITY=<path of recovery.key> make reseal`, commit. The same in front of `make unlock` opens the data before that.
-- Only a backup, no repository: in an empty folder, `age -d -i <recovery.key> <backup>/{{ units_dir }}/<unit id>/sealed/human.age | tar -x`.
+- Only a backup, no repository: in an empty folder,
+  `age -d -i <recovery.key> <folder>/{{ project_name }}/{{ units_dir }}/<unit id>/sealed/human.age | tar -x`.
 
 Delete `recovery.key` and the opened files afterwards. If the computer was not offline, replace the paper.
 
 ## Backup and yearly drill
 
-`make backup DEST=<folder>` writes only encrypted files. Keep two copies, one away from the computers. Once a year, and after a change of keys, on an
-offline computer with a copy of the newest backup:
+`make backup DEST=<folder>` writes only encrypted files, into `<folder>/{{ project_name }}/`, so one folder serves every project. Keep two
+copies, one away from the computers. Once a year, and after a change of keys, on an offline computer with a copy of the newest backup:
 
 1. `make verify-backup PY=python3 DEST=<folder>` in a copy of the checkout (carry both on a stick that you wipe; `PY=` because `make install`
    needs the network). It fails when a bundle of the checkout is missing from the backup.

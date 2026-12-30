@@ -494,6 +494,19 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             seal.backup(self.tmp, self.tmp / "inside")
 
+    def test_two_projects_with_a_unit_of_the_same_name_share_a_backup_folder(self):
+        dest = self.tmp / "stick"
+        for project, text in (("one", "secret one"), ("two", "secret two")):
+            unit = self.tmp / project / UNITS / "first"
+            shutil.copytree(self.house, unit)
+            shutil.copy(self.tmp / "policy.toml", self.tmp / project)
+            (unit / "sealed" / "human.age").write_bytes(seal.MAGIC + text.encode())
+            with mock.patch.object(cli, "ROOT", self.tmp / project), mock.patch.object(seal, "PROJECT", project), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(cli.main(["backup", str(dest)]))
+                self.assertFalse(cli.main(["verify-backup", str(dest)]))
+        self.assertEqual([(dest / project / UNITS / "first/sealed/human.age").read_bytes()[-3:] for project in ("one", "two")], [b"one", b"two"])
+
     def test_a_failed_backup_keeps_the_copy_already_there(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)

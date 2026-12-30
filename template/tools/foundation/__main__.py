@@ -486,12 +486,17 @@ def cmd_lock(args):
               f"{seal.units_dir(ROOT)}/{d.name}/sealed/ now", file=sys.stderr)
 
 
+def backup_folder(dest):
+    """Each project's own folder on the disk that holds the backups: the units of two projects often have the same names."""
+    return Path(dest) / seal.PROJECT
+
+
 def cmd_backup(args):
-    print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
+    print(f"backed up and verified {seal.backup(ROOT, backup_folder(args.dest))} files in {backup_folder(args.dest)}")
 
 
 def cmd_verify_backup(args):
-    print(f"verified {seal.verify_backup(args.dest, ROOT)} files")
+    print(f"verified {seal.verify_backup(backup_folder(args.dest), ROOT)} files")
 
 
 def main(argv=None):
