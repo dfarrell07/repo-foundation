@@ -1267,6 +1267,54 @@ class Bundles(unittest.TestCase):
         self.assertEqual(rec.read_text(), new)
         self.assertFalse(merged())
 
+    def test_an_owner_who_leaves_follows_the_runbook_with_a_gate_that_stays_green(self):
+        """The change (keys and policy.toml) is merged first: the gate only warns while the bundle waits for its seal."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        self.policy_with_owners()
+        git = self.git_checkout()
+        git("add", "-A")
+        git("commit", "-q", "-m", "sealed")
+        git("push", "-q", "origin", "main")
+        git("checkout", "-q", "-b", "leave")
+        seal.remove_owner(self.tmp, "beta")
+        git("add", "-A")
+        git("commit", "-q", "-m", "beta leaves")
+
+        def gate(owners):
+            shown = io.StringIO()
+            with contextlib.redirect_stderr(shown), mock.patch.object(cli, "ROOT", self.tmp), \
+                    mock.patch.object(cli, "owners", return_value=owners):
+                return [p for p in cli.check_all(self.tmp) if "x/human" in p], shown.getvalue()
+
+        git("fetch", "-q", "origin")
+        problems, shown = gate(["alpha"])
+        self.assertEqual(problems, [])
+        self.assertIn("still sealed to the old keys", shown)
+        seal.approve(self.house, "human", ["alpha"])
+        with self.assertRaises(seal.SealError) as caught:  # the engine file policy.toml is not on main yet
+            seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
+        self.assertIn("merge the reviewed change into main", str(caught.exception))
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--ff-only", "leave")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        self.assertEqual(gate(["alpha"])[0], [])
+        seal.approve(self.house, "human", ["alpha"])
+        seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
+        self.assertTrue(seal.seal(self.house, "human", ["alpha"]))
+        seal.lock(self.house, "human")
+        git("add", "-A")
+        git("commit", "-q", "-m", "resealed")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        problems, shown = gate(["alpha"])
+        self.assertEqual(problems, [])
+        self.assertNotIn("still sealed to the old keys", shown)
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["beta"][0], ["alpha"])
+
     def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
         git = self.git_checkout()
         seal.refuse_unreviewed_engine(self.house)  # clean and equal to origin/main: fine
