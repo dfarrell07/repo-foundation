@@ -638,14 +638,17 @@ def without_quoted_ends(command):
 
 
 FIND_REMOVES = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
-FIND_WIDENS = {"!", "-not", "-o", "-or", "-prune"}  # with one of these a -name no longer narrows what find reaches
+TREE_PROGRAMS = {"rm", "mv", "chmod", "chown", "shred", "rsync"}  # they change what is under a folder they are given
 SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
-LIMIT = 50_000  # files or matches looked at for one command; more is refused, so the hook never stalls
+LIMIT = 50_000  # files and matches looked at for one command; more is refused, so the hook never stalls
 BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 QUOTED_BRACES = str.maketrans("{},", "\x01\x02\x03")  # a quoted brace expands nothing
 PLAIN_BRACES = str.maketrans("\x01\x02\x03", "{},")
 TOO_MANY = "this names too many files to check: name the folder or narrow the pattern"
 FIND_WHY = "this find would remove or change protected files (the guard, policy.toml, hooks, sealed or private data)"
+
+
+HEREDOC_START = re.compile(r"<<(?!<)-?[ \t]*(?P<q>['\"\\]?)(?P<end>[\w.-]+)['\"]?")
 
 
 class Word:
@@ -663,6 +666,7 @@ class Word:
 def simple_commands(command):
     """The words of each simple command: split at operators outside quotes, comments dropped, redirect targets marked."""
     commands, words, word, quote, redirect, i = [], [], None, "", False, 0
+    heredocs = []  # the end words of the bodies to skip after this line
 
     def end_word():
         nonlocal word, redirect
@@ -699,8 +703,20 @@ def simple_commands(command):
                 i += 1
         elif char == "<":
             end_word()
+            if found := HEREDOC_START.match(command, i):
+                heredocs.append(found["end"])
+                i = found.end()
+                continue
+            while command[i + 1 : i + 2] == "<":
+                i += 1
         elif char in ";&|\n()":
             end_word()
+            if char == "\n" and heredocs:
+                if not any(w.text.rsplit("/", 1)[-1] in SHELLS for c in [*commands, words] for w in c):
+                    for end in heredocs:
+                        closed = re.compile(rf"^\t*{re.escape(end)}$", re.M).search(command, i + 1)
+                        i = closed.end() if closed else len(command)
+                heredocs = []
             commands.append(words)
             words, redirect = [], False
         else:
@@ -747,19 +763,48 @@ def protected(path, roots):
     return any(refusal(fold(form), roots, True) for form in (os.path.normpath(path), os.path.realpath(path)))
 
 
-def protected_files(base, roots):
+class Scan:
+    """What one command is judged with: the protected roots, the folders already walked and the files looked at."""
+
+    def __init__(self, root):
+        self.roots = roots_of(root) | {fold(p) for p in checkouts(root)}
+        self.walked, self.seen = {}, 0
+
+
+def protected_files(base, scan):
     """The files at or below `base` that an agent never writes; None when there are too many files to look at."""
-    found, seen = [], 0
+    base = os.path.abspath(base)
+    if base in scan.walked:
+        return scan.walked[base]
+    found = []
     for top, dirs, files in os.walk(base):
         dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")]
-        seen += len(files) + len(dirs)
-        if seen > LIMIT:
+        scan.seen += len(files) + len(dirs)
+        if scan.seen > LIMIT:
             return None
-        found += [p for p in (os.path.join(top, f) for f in files) if protected(p, roots)]
+        found += [p for p in (os.path.join(top, f) for f in files) if protected(p, scan.roots)]
+    scan.walked[base] = found
     return found
 
 
-def find_removes(args, cwd, roots):
+def find_names(texts):
+    """The -name patterns that bound what a `find` reaches, or [] when something else can: every `-o` branch needs one,
+    and only a `-path` may be negated."""
+    negated = [texts[i + 1 : i + 2] for i, t in enumerate(texts) if t in ("!", "-not")]
+    if "," in texts or any(n != ["-path"] for n in negated):
+        return []
+    names, branch = [], []
+    for at, text in enumerate([*texts, "-o"]):
+        if text in ("-o", "-or"):
+            if not branch:
+                return []
+            names, branch = names + branch, []
+        elif text in ("-name", "-iname") and at + 1 < len(texts):
+            branch.append(fold(texts[at + 1]))
+    return names
+
+
+def find_removes(args, cwd, scan):
     """Refusal for a `find` (its arguments) that deletes, or runs a writing program on, a protected file."""
     texts = [a.text for a in args]
     runs = any(
@@ -767,7 +812,9 @@ def find_removes(args, cwd, roots):
         and (SELF_WRITING.search(" ".join(texts[i + 1 :])) or texts[i + 1].rsplit("/", 1)[-1] in SHELLS)
         for i, t in enumerate(texts)
     )
-    folders_only = "-type" in texts[:-1] and texts[texts.index("-type") + 1] == "d"  # -delete takes no full folder
+    # -delete takes no full folder, so a plain `-type d` removes no file
+    folders_only = [texts[i + 1 : i + 2] for i, t in enumerate(texts) if t == "-type"] == [["d"]]
+    folders_only &= not {"!", "-not", "-o", "-or", ","} & set(texts)
     if not runs and ("-delete" not in texts or folders_only):
         return None
     starts = []
@@ -777,10 +824,10 @@ def find_removes(args, cwd, roots):
         if word.text.startswith(("-", "(", "!")):
             break
         starts.append(word)
-    names = [] if FIND_WIDENS & set(texts) else [fold(texts[i + 1]) for i, t in enumerate(texts[:-1]) if t in ("-name", "-iname")]
+    names = find_names(texts)
     for base in [p for w in starts for p in (expanded(w, cwd)[0] or ["."])] or ["."]:
         base = os.path.join(cwd, base)
-        files = protected_files(base, roots)
+        files = protected_files(base, scan)
         if files is None:
             return TOO_MANY
         for path in files:
@@ -790,12 +837,12 @@ def find_removes(args, cwd, roots):
     return None
 
 
-def check_words(words, cwd, roots, root):
+def check_words(words, cwd, scan, root):
     """Refusal for one simple command, judged by the files its words name."""
     texts = [w.text for w in words]
     program = next((t.rsplit("/", 1)[-1] for t in texts if not re.match(r"\w+=", t) and t not in ("sudo", "env", "command")), "")
     for at, text in enumerate(texts):
-        if text.rsplit("/", 1)[-1] == "find" and (why := find_removes(words[at + 1 :], cwd, roots)):
+        if text.rsplit("/", 1)[-1] == "find" and (why := find_removes(words[at + 1 :], cwd, scan)):
             return why
     if program in SHELLS:  # the script of `sh -c` and `eval`
         for text in texts[1:]:
@@ -811,15 +858,18 @@ def check_words(words, cwd, roots, root):
             value.text, value.pattern, value.respelled = word.text[found.end() :], word.pattern[found.end() :], word.respelled
         for value in values:
             paths, globbed = expanded(value, cwd)
-            if paths is None:
+            scan.seen += len(paths or [])
+            if paths is None or scan.seen > LIMIT:
                 return TOO_MANY
             if not (globbed or value.respelled or paths != [value.text]):
                 continue  # written plainly: the text patterns judge it
             for path in filter(None, paths):
                 full = os.path.join(cwd, path)
-                if "\0" not in path and protected(full, roots):  # a name as it is: no `$VAR` in it is expanded
+                if "\0" not in path and protected(full, scan.roots):  # a name as it is: no `$VAR` in it is expanded
                     return SELF_WHY
-                if "\0" not in path and os.path.isdir(full) and (below := protected_files(full, roots)) != []:
+                into = program in ("mv", "rsync") and word is words[-1]  # a destination is added to, not replaced
+                if program in TREE_PROGRAMS and not into and "\0" not in path and os.path.isdir(full) \
+                        and (below := protected_files(full, scan)) != []:
                     return TOO_MANY if below is None else SELF_WHY
     return None
 
@@ -829,8 +879,8 @@ def check_resolved(command, cwd, root):
     commands = simple_commands(command)
     if not commands:
         return None
-    roots = roots_of(root) | {fold(p) for p in checkouts(root)}
-    return next(filter(None, (check_words(words, cwd, roots, root) for words in commands)), None)
+    scan = Scan(root)
+    return next(filter(None, (check_words(words, cwd, scan, root) for words in commands)), None)
 
 
 def check_command(command):
