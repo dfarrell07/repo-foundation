@@ -25,6 +25,9 @@ To do, only where it applies:
 - `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
+An update puts back a shared file that a project edited and says "the project's edit of X was dropped"; it used to ask for a repair that the
+guard refuses to agents. At the pinned release, `make foundation-update V=<that release>` does only this.
+
 On each computer `make check` warns while the git hooks are not installed, or while `.git/info/scan-words` is missing in a project with sealed
 data. `make update-projects` compares the shared files on each project's `main` with their release every time it runs.
 

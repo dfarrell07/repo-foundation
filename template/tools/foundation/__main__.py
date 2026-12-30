@@ -164,6 +164,8 @@ def cmd_foundation_update(args):
     if done.kept:
         print(f"Kept, since the project changed the same lines (the release's change to them follows): {', '.join(done.kept)}")
         print(done.diff)
+    for rel in done.dropped:
+        print(f"the project's edit of {rel} was dropped")
     for problem in done.problems:
         print(f"to fix, by taking the release's version: {problem}", file=sys.stderr)
     return 1 if done.problems else 0

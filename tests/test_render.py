@@ -1304,6 +1304,42 @@ class Render(unittest.TestCase):
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         self.assertEqual((dest / "foundation.manifest").read_text().splitlines()[0], "# template: v0.0.2")
 
+    def test_foundation_update_puts_an_edited_shared_file_back_also_at_the_same_release(self):
+        dest, outside = self.copy("demo", project_name="demo"), self.tmp / "outside"
+        fresh = {path: (dest / path).read_bytes() for path in ("docs/runs.md", ".githooks/pre-push", "ruff.toml", "tools/foundation/seal.py")}
+        (dest / ".foundation-paths").write_text("docs/runs.md docs/ops/runs.md\n")
+        (dest / "docs" / "ops").mkdir()
+        (dest / "docs" / "runs.md").rename(dest / "docs" / "ops" / "runs.md")
+        outside.write_text("mine\n")
+
+        def spoil():
+            (dest / ".githooks" / "pre-push").unlink()
+            (dest / "ruff.toml").unlink()
+            (dest / "ruff.toml").symlink_to(outside)
+            for path in ("docs/ops/runs.md", "tools/foundation/seal.py"):
+                (dest / path).write_text("# mine\n" + (dest / path).read_text())
+            sh(["sh", "-c", ".githooks/manifest update --force; git add -A && git commit -qm spoil"], dest)
+
+        def update(release):
+            done = sh(["make", "foundation-update", f"V={release}", f"PY={sys.executable}"], dest)
+            for path in (".githooks/pre-push", "docs/ops/runs.md", "ruff.toml", "tools/foundation/seal.py"):
+                self.assertIn(f"the project's edit of {path} was dropped\n", done.stdout)
+            self.assertEqual(done.stdout.count("was dropped"), 4)
+            for path, text in fresh.items():
+                self.assertEqual((dest / path.replace("docs/", "docs/ops/")).read_bytes(), text)
+            self.assertEqual(outside.read_text(), "mine\n")
+            sh(["sh", ".githooks/manifest", "check"], dest)
+
+        spoil()
+        update("v0.0.1")
+        spoil()
+        for path in ("docs/runs.md", "ruff.toml", "tools/foundation/seal.py"):  # the lines that the project changed as well
+            (self.tpl / "template" / path).write_text("# new\n" + (self.tpl / "template" / path).read_text())
+            fresh[path] = b"# new\n" + fresh[path]
+        sh(["git", "commit", "-qam", "change"], self.tpl)
+        sh(["git", "tag", "v0.0.2"], self.tpl)
+        update("v0.0.2")
+
 
 class HouseScanCompat(unittest.TestCase):
     """The advisory value-shape scan of the first instance (house) must keep its behavior in the template's scan.py: these are

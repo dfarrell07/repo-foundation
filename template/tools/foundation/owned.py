@@ -15,6 +15,7 @@ BLOCKS = ("AGENTS.md", ".gitignore", ".gitattributes")
 SETTINGS = ".claude/settings.json"
 OTHERS = ("policy.toml", "Makefile", ".github/dependabot.yml", "requirements-dev.txt")
 BLOCK = re.compile(r"^(?:#|<!--) foundation: shared\b.*?^(?:#|<!--) foundation: end\b[^\n]*\n", re.MULTILINE | re.DOTALL)
+MARK = re.compile(r"^(?:#|<!--) foundation: (?:shared|end)\b", re.MULTILINE)
 OFF_SWITCHES = {"defaultMode", "disableAllHooks"}
 
 
@@ -24,10 +25,16 @@ def block(path):
     return found and found[0]
 
 
-def with_block(text, fresh):
-    """`text` with the block of `fresh`, a new copy of the file; where it has no block, all of `fresh` comes first."""
+def with_block(text, old, fresh):
+    """`text` with the block of `fresh`, a new copy of the file; where it has none, all of `fresh` comes first. `old`: the template's text
+    that the project has, by which a block that lost its last line is known."""
+    was = BLOCK.search(old)
+    if was and not BLOCK.search(text):
+        text = text.replace(was[0][:was[0].rindex("\n", 0, -1) + 1], was[0], 1)
     if BLOCK.search(text):
         return BLOCK.sub(lambda _: BLOCK.search(fresh)[0], text, count=1)
+    if MARK.search(text):
+        raise ValueError("a marker line is lost, so nobody can say where the block ends")
     return f"{fresh}\n{text}"
 
 
@@ -67,7 +74,7 @@ def merged(rel, mine, was, now):
     if text == old:
         return new
     if rel in BLOCKS:
-        return with_block(text, new)
+        return with_block(text, old, new)
     if rel == SETTINGS:
         return with_settings(text, old, new)
     if old == new:
@@ -80,7 +87,7 @@ def merged(rel, mine, was, now):
 
 def carry_over(root, old, new):
     """Bring a release into the files above (`old` and `new`: the template rendered at the pinned and at the new release). Returns the files
-    that took it, and those that kept the project's version instead."""
+    that took it, and those that kept the project's version instead. A block that could not be replaced is for drift.compare to name."""
     taken, kept = [], []
     for rel in (*BLOCKS, SETTINGS, *OTHERS):
         mine, was, now = (Path(base) / rel for base in (root, old, new))
@@ -93,7 +100,7 @@ def carry_over(root, old, new):
         if text == mine.read_text(errors="replace"):
             continue
         if text is None or mine.resolve() != Path(root).resolve() / rel:  # not through a symlink out of the checkout
-            kept.append(rel)
+            kept += [rel] if rel not in BLOCKS else []
         else:
             mine.write_text(text)
             taken.append(rel)

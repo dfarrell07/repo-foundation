@@ -131,6 +131,8 @@ def description(answers, release, commit, touched, changelog, done, moved):
         text += " CI compares every shared file with the release."
     return (text + "\n\n"
             + bullets("To fix before merging, by taking the release's version:", done.problems)
+            + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
+                      [f"the project's edit of {rel} was dropped" for rel in done.dropped])
             + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in touched])
             + bullets("Moved once, since this release shares more; look it over and trim it here or later:", moved)
             + bullets("Files of the project that took the release's change:", done.taken)

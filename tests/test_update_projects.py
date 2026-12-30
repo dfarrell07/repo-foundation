@@ -399,7 +399,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("git push", self.run_script(code=1))
         self.assertEqual((sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout, self.pulls()), (before, []))
 
-    def test_an_edited_shared_file_is_named_and_no_code_of_the_project_or_hook_of_the_owner_runs(self):
+    def test_an_edited_shared_file_is_put_back_and_no_code_of_the_project_or_hook_of_the_owner_runs(self):
         ran = self.tmp / "ran"
 
         def edit(work):
@@ -413,7 +413,7 @@ class UpdateProjects(unittest.TestCase):
             answers.write_text(answers.read_text().replace(str(self.tpl), url))
         url = f"file://{self.tpl}/.git"  # to copier not a folder of this machine, so it downloads to its cache
         self.env["FOUNDATION_DRIFT_SOURCE"] = url
-        self.project("demo", edit)
+        demo = self.project("demo", edit)
         self.release("v0.0.2", {"tools/foundation/seal.py": "# two"})
         config, hooks = self.tmp / "gitconfig", self.tmp / "hooks"
         hooks.mkdir()
@@ -426,9 +426,11 @@ class UpdateProjects(unittest.TestCase):
         self.run_script(code=1)
         self.assertFalse(ran.exists())
         self.assertFalse((self.tmp / "cache").exists())  # the owner's
-        fix = self.pulls()[0]["body"].split("To fix before merging")[1].split("The changelog")[0]
-        self.assertIn("- tools/foundation/seal.py: differs", fix)
-        self.assertIn("- .githooks/manifest: differs", fix)
+        body = self.pulls()[0]["body"].split("The changelog")[0]
+        self.assertNotIn("To fix before merging", body)
+        for name in ("tools/foundation/seal.py", ".githooks/manifest", ".githooks/pyfind", ".githooks/pre-commit"):
+            self.assertIn(f"- the project's edit of {name} was dropped\n", body)
+        self.assertNotIn("edited here", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
 
     def test_a_release_reaches_the_other_projects_once_the_first_ones_merged_it(self):
         self.project("demo")

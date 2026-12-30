@@ -47,7 +47,8 @@ def rehearse(url, release):
         env = {**{key: os.environ[key] for key in KEPT if key in os.environ}, "HOME": str(home), "GIT_ALLOW_PROTOCOL": "file"}
         gate = subprocess.run(["make", "install", "gate"], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, errors="replace", check=False)
-    return "\n".join([gate.stdout[-4000:]] * bool(gate.returncode) + done.problems), moved
+    dropped = [f"the project's edit of {rel} was dropped" for rel in done.dropped]
+    return "\n".join([gate.stdout[-4000:]] * bool(gate.returncode) + done.problems), moved + dropped
 
 
 def main():

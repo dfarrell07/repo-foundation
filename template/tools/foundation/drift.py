@@ -5,6 +5,7 @@ person who edits a shared file and runs `sh .githooks/manifest update --force` p
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -104,8 +105,27 @@ def compare(root, fresh):
             problems.append(f"{rel}: differs from the template at the pinned commit")
     for rel in owned.BLOCKS:
         if owned.block(Path(root) / rel) != owned.block(Path(fresh) / rel):
-            problems.append(f"{rel}: its shared block differs from the template at the pinned commit")
+            lost = not owned.block(Path(root) / rel) and (Path(root) / rel).is_file()
+            problems.append(f"{rel}: its shared block differs from the template at the pinned commit"
+                            + (" (it needs both marker lines, `foundation: shared` and `foundation: end`)" if lost else ""))
     return problems
+
+
+def restore(root, fresh):
+    """Put the template's copy in the place of each shared file that is missing here or differs, and hash them again. What cannot be written
+    inside the checkout stays, and `compare` names it."""
+    top, where = Path(root).resolve(), mapped(root)
+    for rel in [".foundation-managed", *listed(fresh, ".foundation-managed")]:
+        mine, theirs = Path(root) / where.get(rel, rel), Path(fresh) / rel
+        if not theirs.is_file() or mine.is_dir() or mine.is_file() and mine.read_bytes() == theirs.read_bytes():
+            continue
+        if rel in where and unmappable(root, rel, where[rel]) or top not in (mine.parent.resolve(), *mine.parent.resolve().parents):
+            continue
+        mine.parent.mkdir(parents=True, exist_ok=True)
+        mine.unlink(missing_ok=True)
+        shutil.copy(theirs, mine)
+    if not compare(root, fresh):  # so the script that runs is the template's own
+        subprocess.run(["sh", ".githooks/manifest", "update", "--force"], cwd=root, capture_output=True, check=False)
 
 
 def mapped_notes(root):
@@ -222,11 +242,13 @@ class Update(NamedTuple):
     taken: list  # files of the project that took the release's change
     kept: list  # files of the project that changed the same lines and stay as they are
     diff: str  # what the release changed in these (the template's text only)
+    dropped: list  # shared files that the project had edited: they are the release's again
 
 
 def update(root, ref=None, carry_over=owned.carry_over):
-    """`copier update` to `ref`, or to the newest release, on a clean tree (conflicts marked inline), then the release's part in the files
-    that copier leaves alone (owned.py). It changes the working tree only: review it and commit it yourself."""
+    """`copier update` to `ref`, or to the newest release, on a clean tree, then the release's part in the files that copier leaves alone
+    (owned.py). A shared file is the release's afterwards, whatever the project had changed in it; with the pinned release as `ref` that is
+    all that happens. It changes the working tree only: review it and commit it yourself."""
     answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
     src, pinned = answers.get("_src_path"), answers.get("_commit")
     check_source(src, pinned)
@@ -242,12 +264,16 @@ def update(root, ref=None, carry_over=owned.carry_over):
         raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
                         "must be reachable); refusing a possible downgrade of the guard and the engine")
     with tempfile.TemporaryDirectory() as tmp:
-        old = fresh_render(root, Path(tmp) / "old")
+        new = old = fresh_render(root, Path(tmp) / "old")
+        where = mapped(root)
+        edited = {rel: mine.read_bytes() if mine.is_file() else None for rel in listed(old, ".foundation-managed")
+                  if not (mine := Path(root) / where.get(rel, rel)).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
         removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
         cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref]
-        if subprocess.run(cmd, cwd=root, check=False).returncode:
-            raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
-        new = fresh_render(root, Path(tmp) / "new")
+        if ref != pinned:
+            if subprocess.run(cmd, cwd=root, check=False).returncode:
+                raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
+            new = fresh_render(root, Path(tmp) / "new")
         needed = {*listed(new, ".foundation-managed"), *owned.BLOCKS, owned.SETTINGS}
         for rel in removed:  # copier writes a file of the project's own again that the project removed
             if rel not in needed:
@@ -255,4 +281,7 @@ def update(root, ref=None, carry_over=owned.carry_over):
         taken, kept = carry_over(root, old, new)
         diff = "".join(subprocess.run(["git", "diff", "--no-index", "--no-prefix", "--", f"old/{rel}", f"new/{rel}"], cwd=tmp, check=False,
                                       capture_output=True, text=True).stdout for rel in kept if not rel.endswith(".txt"))
-        return Update(compare(root, new), taken, kept, diff)
+        restore(root, new)
+        dropped = [where.get(rel, rel) for rel in listed(new, ".foundation-managed")
+                   if rel in edited and edited[rel] != (new / rel).read_bytes()]
+        return Update(compare(root, new), taken, kept, diff, dropped)

@@ -108,8 +108,16 @@ class Owned(unittest.TestCase):
         for name in self.owned.BLOCKS:
             now, shared = (self.dest / name).read_text(), self.owned.block(self.dest / name)
             mine = "above\n" + shared.replace("\n", "\nonce in the block\n", 1) + "below\n"
-            self.assertEqual(self.owned.with_block(mine, now), f"above\n{shared}below\n")
-            self.assertEqual(self.owned.with_block("mine\n", now), f"{now}\nmine\n")  # no block: the project's own lines come last
+            self.assertEqual(self.owned.with_block(mine, now, now), f"above\n{shared}below\n")
+            self.assertEqual(self.owned.with_block("mine\n", now, now), f"{now}\nmine\n")  # no block: the project's own lines come last
+
+            first, *_, last = shared.splitlines(keepends=True)
+            newer = now.replace(last, "newer\n" + last)
+            endless = "above\n" + shared.removesuffix(last) + "below\n"
+            self.assertEqual(self.owned.with_block(endless, now, newer), "above\n" + shared.replace(last, "newer\n" + last) + "below\n")
+            for unclear in (endless.replace(first, first + "mine\n"), "above\n" + shared.removeprefix(first)):
+                with self.assertRaises(ValueError):  # not the rules a second time
+                    self.owned.with_block(unclear, now, newer)
 
 
 if __name__ == "__main__":
