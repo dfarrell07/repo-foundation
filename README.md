@@ -41,7 +41,7 @@ the manifest too, so an edit of it shows as drift.
 
 1. A pull request renames "Next release" in CHANGELOG.md to `## vX.Y.Z (date)`; the section says what a project has to look at, and the
    projects' pull requests quote it.
-2. On the merged `main`: `make test`, then `git tag -a vX.Y.Z -m "<what it brings>"`. Do not push the tag yet.
+2. On the merged `main`: `make test`, and CI's macOS job green (it is not a required check, since GitHub may have no Mac for hours), then `git tag -a vX.Y.Z -m "<what it brings>"`. Do not push the tag yet.
 3. `make rehearse V=vX.Y.Z` updates a throwaway clone of each project to that tag and runs its gate. It names what fails and what
    the pull request will ask somebody to look over, and can push nothing. If something fails, delete the local tag, fix it and start again.
    Without `V=` it tries the last commit, on any branch; `REPO=owner/name` tries one project (a public one without a login).

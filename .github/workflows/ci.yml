@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux
+    name: All Checks Pass  # the required check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -42,7 +42,8 @@ jobs:
           .venv/bin/pip install --quiet --require-hashes -r requirements-dev.txt
           make test
 
-  macos:  # owners seal and unlock on Macs: other file system rules, an older make and bash, and BSD tools
+  macos:  # owners seal and unlock on Macs: other file system rules, an older make and bash, and BSD tools. Not required: GitHub may have no
+    # machine for hours. A release waits for it (README.md, Releasing).
     name: macOS
     runs-on: macos-latest
     timeout-minutes: 20
@@ -64,19 +65,3 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt
           .venv/bin/python scripts/run_tests.py engine/ passes_its_own_gate runs_the_projects_own_tests
-
-  all-checks-pass:
-    name: All Checks Pass
-    if: always()
-    needs: [linux, macos]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail unless every job succeeded
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for result in $RESULTS; do
-            [ "$result" = success ] || { echo "a required job finished as: $result" >&2; exit 1; }
-          done

@@ -158,7 +158,7 @@ class Render(unittest.TestCase):
                                ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"})):
             policy.write_text(text.replace("allow = []\ndeny = []", files, 1))
             done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
-            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()} - {"make", "warning"}, refused, files)
+            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines() if not line.startswith(("make", "warning"))}, refused, files)
 
     def test_check_says_what_a_computer_still_lacks(self):
         dest = self.copy("lacks", project_name="lacks")
@@ -1265,19 +1265,13 @@ class HouseScanCompat(unittest.TestCase):
                      "ref: 0123456789abcdef", "sha: abc", "x: " + "word-" * 12):
             self.assertEqual(self.kinds(text), [], text)
 
-    def test_aggregate_job_fails_unless_every_needed_job_succeeded(self):
-        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        jobs = yaml.safe_load(workflow)["jobs"]
-        last = jobs.pop("all-checks-pass")
-        self.assertEqual((last["name"], last["if"], last["needs"]), ("All Checks Pass", "always()", list(jobs)))
+    def test_ci_runs_every_test_on_linux_and_the_engines_on_macos(self):
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+        self.assertEqual([jobs[job]["name"] for job in jobs], ["All Checks Pass", "macOS"])
+        self.assertIn("make test", jobs["linux"]["steps"][-1]["run"])
         parts = re.search(r"run_tests\.py (.+)", jobs["macos"]["steps"][-1]["run"])[1].split()
         for part in parts[1:]:  # a renamed test would drop out of the macOS job without a word
             self.assertTrue([name for name in dir(Render) if part in name], part)
-        script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.DOTALL).group(1)
-        script = "\n".join(line[10:] for line in script.splitlines())
-        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):
-            done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True, check=False)
-            self.assertEqual(done.returncode, code, results)
 
     def test_message_scan_judges_paths_by_the_repository(self):
         repo = Path(tempfile.mkdtemp())
