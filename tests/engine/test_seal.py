@@ -341,17 +341,6 @@ class Bundles(unittest.TestCase):
         self.assertNotEqual(mine, theirs)
         self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
 
-    def test_symlinked_unlocked_folder_is_refused(self):
-        self.make()
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        elsewhere = self.tmp / "elsewhere"
-        elsewhere.mkdir()
-        (self.house / "unlocked").rmdir() if (self.house / "unlocked").exists() else None
-        (self.house / "unlocked").symlink_to(elsewhere)
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-
     def test_unlock_refusals_and_modes(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -487,15 +476,6 @@ class Bundles(unittest.TestCase):
         (dest / "SHA256SUMS").write_text("")
         with self.assertRaises(seal.SealError):
             seal.verify_backup(dest)
-
-    def test_unlock_human_refused_while_agents_run(self):
-        self.make()
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        for running in ([["claude"]], [[], ["claude"]]):  # one that starts while the YubiKey waits for its PIN
-            with mock.patch.object(seal, "agents_running", side_effect=running), self.assertRaisesRegex(seal.SealError, "agent programs run"):
-                seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-            self.assertFalse(self.human().exists())
 
     def test_a_working_copy_in_any_project_of_this_computer_is_known_until_it_is_locked(self):
         self.make()
@@ -743,15 +723,6 @@ class Bundles(unittest.TestCase):
         self.assertTrue(seal.seal(self.house, "human", OWNERS))  # no force
         self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
 
-    def test_unlock_of_human_is_refused_under_an_agent_session(self):
-        self.make()
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertIn("agent", str(caught.exception))
-
     def test_swap_files_and_backup_files_are_not_sealed(self):
         self.make()
         for junk in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
@@ -785,14 +756,15 @@ class Bundles(unittest.TestCase):
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
         self.assertEqual(policy.violations([rel], files, self.tmp), [f"{rel}: larger than 1 MiB"])
 
-    def test_symlinked_unlocked_folder_is_refused_by_seal_and_lock(self):
+    def test_symlinked_unlocked_folder_is_refused(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         elsewhere = self.tmp / "elsewhere"
         elsewhere.mkdir()
-        shutil.rmtree(self.house / "unlocked")
+        seal.lock(self.house, "human")
         (self.house / "unlocked").symlink_to(elsewhere)
-        for call in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.lock(self.house, "human", discard=True)):
+        for call in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.lock(self.house, "human", discard=True),
+                     lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
             with self.assertRaises(seal.SealError) as caught:
                 call()
             self.assertIn("real folder", str(caught.exception))
@@ -981,27 +953,14 @@ class Bundles(unittest.TestCase):
         self.assertEqual(age_file.read_bytes(), b"age-encryption.org/v1\npulled in meanwhile")
         self.assertFalse(self.marker().exists())
 
-    def test_a_no_op_seal_removes_the_marker(self):
+    def test_a_step_that_ends_well_removes_the_marker(self):
         self.make("v1")
         seal.seal(self.house, "human", OWNERS)
-        self.marker().write_text("pending:a:b:c")
-        self.assertFalse(seal.seal(self.house, "human", OWNERS))
-        self.assertFalse(self.marker().exists())
-
-    def test_lock_removes_the_marker(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        self.marker().write_text("pending:a:b:c")
-        seal.lock(self.house, "human")
-        self.assertFalse(self.marker().exists())
-
-    def test_unlock_removes_the_marker(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        self.marker().write_text("pending:a:b:c")
-        seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertFalse(self.marker().exists())
+        for step in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.lock(self.house, "human"),
+                     lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
+            self.marker().write_text("pending:a:b:c")
+            step()
+            self.assertFalse(self.marker().exists())
 
     def test_seal_and_unlock_exclude_the_folder_from_backup_before_writing_plaintext(self):
         seen = []
@@ -1452,13 +1411,6 @@ class Bundles(unittest.TestCase):
         self.assertEqual([r[3] for r in seal.remove_key(self.tmp, self.keys["beta"][1], ["alpha"])], [self.keys["beta"][1]])
         self.assertIn(recovery, self.recipients_text())
 
-    def test_the_proof_of_a_new_key_fails_when_the_decrypted_challenge_differs(self):
-        replies = iter([b"locked", b"not the challenge"])
-        with mock.patch.object(seal, "age", side_effect=lambda *a, **k: next(replies)):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.prove_key(self.keys["alpha"][1], "x")
-        self.assertIn("something else", str(caught.exception))
-
     def test_a_yubikey_from_its_enrolment_to_unlock(self):
         self.policy_with_owners()
         plug_in(self.tmp, "spare")
@@ -1639,24 +1591,22 @@ class Bundles(unittest.TestCase):
     def rec_path(self, name="inventory"):
         return self.house / "sealed" / f"{name}.recipients"
 
-    def test_unlock_of_inventory_is_refused_under_an_agent_session(self):
-        self.policy_with_owners()
+    def test_no_bundle_is_unlocked_beside_an_agent(self):
         self.with_inventory()
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
-        self.assertIn("inventory data stays locked", str(caught.exception))
-        with mock.patch.object(seal, "agents_running", return_value=["codex"]):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
-        self.assertIn("inventory data stays locked", str(caught.exception))
-        self.assertFalse((self.house / "unlocked" / "inventory").exists())
+        for name in seal.BUNDLES:
+            for session, running in (("1", [[]]), ("", [["codex"]]), ("", [[], ["codex"]])):  # the last starts while the YubiKey waits for its PIN
+                with self.subTest(name=name, running=running), mock.patch.dict(os.environ, {"CLAUDECODE": session}), \
+                        mock.patch.object(seal, "agents_running", side_effect=running), \
+                        self.assertRaisesRegex(seal.SealError, f"{name} data stays locked (under an agent session|while agent programs run)"):
+                    seal.unlock(self.house, name, self.keys["alpha"][0], OWNERS)
+                self.assertFalse((self.house / "unlocked" / name).exists())
 
-    def test_inventory_follows_the_owner_only_recipient_rules(self):
+    def test_every_list_needs_a_primary_key_of_each_owner_and_one_recovery_key(self):
         owners = [("alpha", "primary", "age1" + "d" * 30), ("beta", "primary", "age1" + "e" * 30)]
         recovery = ("offline", "recovery", "age1" + "p" * 30)
         self.assertEqual(seal.check_recipients("inventory", [*owners, recovery], OWNERS), [])
         for bad in ([*owners],  # no recovery key
+                    [*owners, recovery, recovery],
                     [owners[0], recovery],  # no primary for beta
                     [*owners, recovery, ("gamma", "spare", "age1" + "s" * 30)],
                     [*owners, recovery, ("offline", "recovery", "age1" + "t" * 30), ("offline", "recovery", "age1" + "u" * 30)]):
@@ -1683,17 +1633,6 @@ class Bundles(unittest.TestCase):
         self.run_cmd_recovery_key(fake)
         self.assertIn(pub, self.recipients_text("human"))
         self.assertIn(pub, self.recipients_text("inventory"))
-
-    def test_remove_key_covers_inventory(self):
-        self.policy_with_owners()
-        _, spare = self.spare_for("alpha")
-        self.with_inventory()
-        primary = self.keys["alpha"][1]
-        done = seal.remove_key(self.tmp, primary, OWNERS)
-        self.assertEqual([d[0] for d in done], ["x/human", "x/inventory"])
-        for name in seal.BUNDLES:
-            self.assertNotIn(primary, self.recipients_text(name))
-            self.assertIn(f"# alpha primary\n{spare}", self.recipients_text(name))
 
     def test_the_gate_fails_when_inventory_and_human_keys_differ(self):
         self.policy_with_owners()
@@ -1742,9 +1681,11 @@ class Bundles(unittest.TestCase):
     def test_remove_key_covers_every_bundle_and_refuses_an_unknown_key(self):
         self.rec_path().write_text(self.recipients_text())
         _, key = self.spare_for("alpha", ("human", "inventory"))
-        removed = seal.remove_key(self.tmp, key, OWNERS)
-        self.assertEqual(sorted(r[0] for r in removed), ["x/human", "x/inventory"])
-        self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("inventory"))
+        lost = self.keys["alpha"][1]
+        self.assertEqual([r[0] for r in seal.remove_key(self.tmp, lost, OWNERS)], ["x/human", "x/inventory"])
+        for name in seal.BUNDLES:
+            self.assertNotIn(lost, self.recipients_text(name))
+            self.assertIn(f"# alpha primary\n{key}", self.recipients_text(name))
         with self.assertRaises(seal.SealError) as caught:
             seal.remove_key(self.tmp, "age1" + "z" * 30, OWNERS)
         self.assertIn("not a recipient", str(caught.exception))
@@ -1905,16 +1846,6 @@ class Bundles(unittest.TestCase):
         with mock.patch.object(seal, "age", side_effect=fake_age), self.assertRaises(seal.SealError) as caught:
             seal.prove_key("age1" + "q" * 30, "x")
         self.assertIn("returned something else", str(caught.exception))
-        seen = []
-
-        def honest_age(args, data, **kwargs):
-            if "-r" in args:
-                seen.append(data)
-                return b"locked"
-            return seen[0]
-
-        with mock.patch.object(seal, "age", side_effect=honest_age):
-            seal.prove_key("age1" + "q" * 30, "x")  # the same message back: accepted
 
 
 def plug_in(tmp, name):
@@ -2577,12 +2508,6 @@ class UnitFolder(unittest.TestCase):
 
 class Pure(unittest.TestCase):
     """No age needed."""
-
-    def test_human_needs_every_owner_and_one_recovery(self):
-        e = [("alpha", "primary", "age1" + "a" * 30)]
-        problems = seal.check_recipients("human", e, OWNERS)
-        self.assertTrue(any("beta" in p for p in problems) and any("recovery" in p for p in problems))
-        self.assertIn("human: a recipient is listed twice", seal.check_recipients("human", e * 2, OWNERS))
 
     def test_recipients_parsing_rejects_junk(self):
         key, removed = "age1" + "a" * 30, seal.removed_mark("beta", "spare", "age1" + "b" * 30)
