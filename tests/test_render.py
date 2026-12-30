@@ -291,7 +291,7 @@ class Render(unittest.TestCase):
     def test_lite_project_has_the_light_quality_files_only(self):
         lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
         for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt", "requirements-drift.txt",
-                     "policy.toml", "docs/security.md", "docs/restore-drill.md"):
+                     "policy.toml", "docs/security.md", "docs/keys-runbook.md"):
             self.assertFalse((lite / name).exists(), name)
         self.assertTrue((lite / ".gitattributes").is_file())
         make = (lite / "foundation.mk").read_text()

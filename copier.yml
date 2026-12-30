@@ -16,7 +16,6 @@ _exclude:
   - "{% if not with_engine %}docs/keys-runbook.md{% endif %}"
   - "{% if not with_engine %}docs/guard.md{% endif %}"
   - "{% if not with_engine %}docs/security.md{% endif %}"
-  - "{% if not with_engine %}docs/restore-drill.md{% endif %}"
   - "{% if not with_engine %}.claude{% endif %}"
   - "{% if not with_engine %}.github{% endif %}"
   - "{% if not with_engine %}.githooks/pre-commit{% endif %}"

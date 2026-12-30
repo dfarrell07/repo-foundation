@@ -9,7 +9,7 @@ Repository `{{ project_name }}`: {% if with_engine %}sensitive data lives only i
    (`sealed/*.age`), never in plain files. Never print or paste sealed data.
 {% else %}1. **Sensitive data** goes in no file of this repository: nothing here can seal it. Never print or paste it.
 {% endif %}2. **Never touch hardware or keys.** Enrolling a YubiKey, creating or removing a recipient, and the recovery key are the
-   owners' steps at the machine: write them as steps, do not run them.{% if with_engine %} Agents unlock at most the agent bundle.{% endif %}
+   owners' steps at the machine: write them as steps, do not run them.{% if with_engine %} Agents open no sealed bundle.{% endif %}
 3. **Shared files** listed in `.foundation-managed`, and the marked block in this file, `.gitignore` and `.gitattributes`, change in
    repo-foundation, not here.
 4. **Changes.** Feature branch, `make gate`, commits with `--signoff`, no AI attribution lines. Merge pull requests yourself, without

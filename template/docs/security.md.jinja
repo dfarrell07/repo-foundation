@@ -25,7 +25,7 @@ Unlocked plaintext lives only in `{{ units_dir }}/*/unlocked/` (git-ignored, nev
 
 - Keep `{{ units_dir }}/*/unlocked/` out of Time Machine and every other backup or sync (`make unlock` and `make seal` add the
   Time Machine exclusion on macOS; check it with `tmutil isexcluded`). Back up the ciphertext (`make backup`), not the plaintext.
-- Run the restore drill (`docs/restore-drill.md`) on a schedule. A backup that was never restored is not a backup.
+- Run the yearly drill in `docs/keys-runbook.md`. A backup that was never restored is not a backup.
 
 ## Public-repository rule
 

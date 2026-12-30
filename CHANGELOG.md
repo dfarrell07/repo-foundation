@@ -76,6 +76,12 @@ Newly refused by the guard:
   with a pattern that can match a protected file (`'**'`, `'p*'`), and a `file:` address of a protected file in any field.
 - `sed -i 's|a|b|' policy.toml`: a `;`, `|` or `&` in a quoted word no longer hides the rest. So is reading such a file with `python3 -c`
   or `awk -F';'`: use `cat` or the Read tool. After a refused heredoc, write the file in a call of its own with the Write tool.
+- What `sh -c '...'`, `bash -lc '...'` and `eval '...'` run is checked as a command of its own.
+- A write to sealed files by a pattern (`git rm '*.age'`), and to `.git/config`, `.git/hooks/` and `.git/info/scan-words`.
+- Only while there is something to lose: a command that deletes, moves or resets files (`rm -rf units/a`, `git clean -fdx`,
+  `git worktree remove`, `git reset --hard`, `find . -delete`) and takes files in `unlocked/`, `private/` or `originals/`, or a sealed file that
+  is in no commit, with it, here or in another worktree. The refusal names the folders (`docs/guard.md`, "What a clean-up takes with it").
+  `rm -f *.toml` and `rm -rf *` are refused where they reach a file that a person changes.
 - The words in `.git/info/scan-words`, in a web request, a commit message, a branch name and a text for `gh`.
 
 Sealing:
@@ -90,7 +96,7 @@ Keys:
 - A post-quantum age secret key (`AGE-SECRET-KEY-PQ-1...`, what `age-keygen` 1.4.0 makes by default) in a file, a diff or a message is refused
   like a classic one; before, only a commit message was stopped.
 - The `agent` bundle and `make agent-key` are gone: the guard never let an agent open it. Delete `sealed/agent.*` files (`make check` names
-  them) and the agent key in the vault; take over the changed line in `AGENTS.md` (rule 8) and the removed one in `.claude/settings.json`.
+  them) and the agent key in the vault.
 - `make add-yubikey` works: its proof asked the plugin for a "default" identity, which no version of age-plugin-yubikey has, so it failed after
   the key was made. It also accepts the keys that age-plugin-yubikey 0.6.0 makes, and checks both tools before it uses a slot.
 - New lists of keys are post-quantum, the paper key too, and need age 1.3.0 and age-plugin-yubikey 0.6.0 on every computer that seals. A list
@@ -98,12 +104,13 @@ Keys:
 - `make unlock` finds the YubiKey that is plugged in by itself: `identity-*.txt` in the config folder is no longer read (delete it).
   `<PREFIX>_IDENTITY=<file>` still names a key file, for the paper key.
 - `make add-keys FROM=<unit or checkout>` takes over the owners' keys, and the paper key unless `PAPER=own`, from another unit or project, so that
-  nobody enrolls a YubiKey twice. `make approve` marks the keys that this computer approved for another list. Take over the deny rule for it in
-  `.claude/settings.json`.
+  nobody enrolls a YubiKey twice. `make approve` marks the keys that this computer approved for another list.
 - `make remove-key KEY=` takes the last 8 characters of a key, names the other lists on this computer that still hold it, and leaves a
   `# removed` line, so that `make add-keys` cannot bring it back.
 - Fingerprints are 20 characters in groups of four (12 before): 48 bits were few enough to make a second key for.
 - The key commands say what a list still lacks instead of "Next: make approve", and `make approve` checks that before it asks.
+- `docs/keys-runbook.md` is half as long, starts from what happened, and takes in the restore drill: `docs/restore-drill.md` is gone. A line for
+  it in `.foundation-paths` goes too.
 
 ## v0.5.8 (from v0.5.7)
 
