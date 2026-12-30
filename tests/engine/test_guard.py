@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -736,6 +737,9 @@ class Shell(GuardCase):
         "ls # don't\nsed -i 's|a|b|' policy.toml", "cat > x.sh <<'E'\nit's\nE\nsed -i 's|a|b|' policy.toml", "git commit -m \"a\\\"b; c\" -n",
         *(f'git commit -m "$(cat <<\'E\'\n{text}\nE\n)"{end}' for text, end in (
             ('Read "head -n 5" (fast)', " -n"), ('Read ) " -n "x', ""), ('Read # ( "a"\n) " -n "x', ""), ('Say "x" (`a` -n b)', " -n"))),
+        # what a shell is given to run is a command of its own
+        "sh -c 'rm -rf private'", "bash -lc 'ls private'", "bash -c \"cd private && ls\"", "eval 'cat private'",
+        "sudo bash -euo pipefail -c 'ls unlocked'", "bash -c \"sh -c 'cat private'\"", "ls | xargs -I{} sh -c 'cat private'", "make x; /bin/zsh -ec 'ls originals'",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -764,6 +768,7 @@ class Shell(GuardCase):
         "git checkout HEAD~3 '*.md'", "git checkout HEAD~3 'docs/[a-z]*'", "git restore '**'", "git checkout -- '**'", "git rm 'docs/*'",
         "git checkout docs/..", "git restore -SW .", "git restore --staged .", "(git checkout HEAD~1 -- docs)",
         "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
+        "sh -c 'grep -rn \"private\" docs'", "bash -lc 'make test'", "eval 'ls notes'",
     )
 
     def test_blocked_commands(self):
@@ -1022,6 +1027,13 @@ class Shell(GuardCase):
         for command in ("git -C git commit -n -m x", "git -C /x/git commit --no-verify",
                         "git -c a=b git -C git checkout HEAD~3 -- .githooks"):
             self.assert_blocked("Bash", {"command": command})
+
+    def test_a_shell_in_a_shell_without_end_blocks(self):
+        command = "ls"
+        for _ in range(7):
+            command = f"eval {shlex.quote(command)}"
+        with self.assertRaisesRegex(ValueError, "a shell in a shell"):
+            self.why("Bash", {"command": command})
 
     def test_malformed_commands(self):
         for tool_input in ({}, {"command": ["rm", "-rf", "private"]}, {"cmd": "ls"}, {"command": None}):

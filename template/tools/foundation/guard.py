@@ -667,6 +667,23 @@ def check_command(command):
     return next(filter(None, map(check_text, dict.fromkeys((command, without_quoted_ends(command))))), None)
 
 
+SHELL = re.compile(r"(?:\S*/)?(?:(?:ba|z|da|k)?sh|(eval))")
+
+
+def given_to_shells(command, depth=0):
+    """What a command gives a shell to run: the text of `bash -lc '...'` and `eval '...'`, and what these give one in turn."""
+    if depth > 5:
+        raise ValueError("a shell in a shell in a shell ...")
+    given = {}
+    for segment in quoted_segments(command) if re.search(r"(?:sh|eval)\s", command) else ():
+        for words in shell_words(segment):
+            at = next((i for i, word in enumerate(words) if SHELL.fullmatch(word)), len(words))
+            option = at if words[at:at + 1] == ["eval"] else next(
+                (i for i in range(at, len(words)) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", words[i])), len(words))
+            given |= dict.fromkeys(words[option + 1:option + 2])
+    return [text for word in given for text in (word, *given_to_shells(word, depth + 1))]
+
+
 def check_text(text):
     bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
     if AGE_DECRYPT.search(text):
@@ -994,6 +1011,7 @@ def decide(event, root=ROOT):
     readings = [(command, text)]
     if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
         readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
+    readings += [(given, said(given)) for _, text in readings for given in given_to_shells(text)]
     for whole, text in readings:
         found = check_command(text)
         if found and re.search(r"<<\s*['\"]?\w", text):
