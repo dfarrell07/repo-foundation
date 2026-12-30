@@ -196,6 +196,11 @@ class Bundles(unittest.TestCase):
             seal.age(["-d", "-i", str(evil)], (self.house / "sealed" / "human.age").read_bytes())
         seal.age(["-d", "-i", str(self.keys["alpha"][0])], (self.house / "sealed" / "human.age").read_bytes())
 
+    def test_a_list_named_from_the_folder_one_stands_in_is_found_from_any_other(self):
+        with contextlib.chdir(self.tmp):
+            self.assertEqual(seal.keys_from(self.tmp, f"{UNITS}/x")[0], self.house)
+            self.assertEqual(seal.keys_from(self.tmp / "elsewhere", ".")[0], self.house)
+
     def test_lock_refuses_unsealed_changes(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)

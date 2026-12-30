@@ -1403,7 +1403,7 @@ def add_recipients(unit, names, entries):
 
 def keys_from(root, source):
     """(unit folder, its list) that `source` names: a unit of this project, a unit's folder, or a checkout whose units share one list."""
-    path = Path(source).expanduser()
+    path = Path(source).expanduser().absolute()  # whole: ALL=1 names it to steps that run in other checkouts
     found = [d for d in (Path(root) / units_dir(root) / source, path) if source and paths(d, "human")[1].is_file()][:1]
     if source and not found and path.is_dir():
         found = [unit for unit, name, _ in key_lists(path / units_dir(path)) if name == "human"]
