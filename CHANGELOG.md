@@ -22,6 +22,7 @@ To do, only where it applies:
 - Unattended runs load only the project's settings (`setting_sources="project"`). A run that relied on an "always allow" answer in
   `.claude/settings.local.json` gets the rule in `.claude/settings.json` or in `allowed`. TERM or HUP to a runner ends its run too (exit
   status 143 or 129), and a refused login or a rate limit is an "error", not "success".
+- `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
 On each computer `make check` warns while the git hooks are not installed, or while `.git/info/scan-words` is missing in a project with sealed

@@ -7,7 +7,7 @@ PY ?= $(or $(wildcard $(VENV)),$(wildcard $(dir $(shell git rev-parse --path-for
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -20,6 +20,9 @@ install: ## create .venv from the pinned requirements and install the git hooks
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
 	$(MAKE) install-git
+
+lock-deps: ## pin what requirements-dev.in names in requirements-dev.txt, with hashes; a pin that still fits stays (needs uv)
+	uv pip compile --quiet --universal --python-version 3.12 --generate-hashes --output-file=requirements-dev.txt requirements-dev.in
 
 gate: drift check lint test ## everything a commit must pass
 

@@ -1045,6 +1045,14 @@ class Render(unittest.TestCase):
                                           capture_output=True, text=True, check=True).stdout
                     self.assertEqual(f"--{name.lower()}" in plan, given, plan)
 
+    def test_a_project_pins_what_its_own_list_of_packages_names(self):
+        dest = self.copy("demo", project_name="demo")
+        names = [line.lower() for line in (dest / "requirements-dev.in").read_text().splitlines() if not line.startswith("#")]
+        pins = (dest / "requirements-dev.txt").read_text()
+        self.assertEqual(re.findall(r"(?m)^([\w-]+)==", pins), names)
+        [command] = sh(["make", "-n", "lock-deps"], dest).stdout.splitlines()
+        self.assertIn(command.replace(" --quiet", ""), pins)  # the header, by which Dependabot finds the pair
+
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
         text = (dest / ".github" / "dependabot.yml").read_text()

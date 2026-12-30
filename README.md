@@ -28,7 +28,7 @@ in are split, so that no release needs an edit by hand ([owned.py](template/tool
 | `.claude/settings.json` | the deny rules and the hook in `tools/foundation/settings.json`; an update adds and retires them, `make check` finds a missing one | every other line; an update never adds a permission |
 | `policy.toml` | the allow and deny lists in `tools/foundation/policy.py` | its own patterns, words, hosts and owners |
 | `Makefile` | the recipes in `foundation.mk`, which it includes last | its own targets |
-| `requirements-dev.txt`, `.github/dependabot.yml`, `README.md`, `docs/decisions.md`, `tools/<package>/` | a first version | all of it |
+| `requirements-dev.in`, `requirements-dev.txt`, `.github/dependabot.yml`, `README.md`, `docs/decisions.md`, `tools/<package>/` | a first version | all of it |
 
 What a release changes in `policy.toml`, `Makefile`, `requirements-dev.txt` or `.github/dependabot.yml` goes in where the project did not
 change the same lines. So a release must work with the project's version of these four: put what it needs into a shared file.

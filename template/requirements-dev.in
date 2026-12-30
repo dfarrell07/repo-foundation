@@ -1,0 +1,2 @@
+# What this project's own tools and tests need. After a change here: make lock-deps, then make install.
+PyYAML

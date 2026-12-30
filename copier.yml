@@ -9,7 +9,9 @@ _exclude:
   - __pycache__
   - .git
   - .DS_Store
-  - "requirements-*.in"  # only this repository compiles the shared pins
+  - requirements-audit.in  # only this repository compiles the shared pins
+  - requirements-drift.in
+  - requirements-lint.in
   - "{% if sealed is defined and not sealed %}docs/keys-runbook.md{% endif %}"  # an update renders the old release with this list too
 
 # Files the project owns: written once, never overwritten by `copier update`. A leading / : only at the top, not in any folder.
@@ -20,6 +22,7 @@ _skip_if_exists:
   - /policy.toml
   - /Makefile
   - /.gitignore
+  - /requirements-dev.in
   - /requirements-dev.txt
   - /.gitattributes
   - /.github/dependabot.yml
