@@ -880,7 +880,7 @@ class Shell(GuardCase):
         "git commit -m x -- '-n'",
         'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
         "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
-        "cat > docs/x.sh <<'EOF'\nmake check\nEOF", "cat > docs/a.rst <<'EOF'\nThe private/ folder.\nEOF\ncat docs/a.rst > /tmp/a.txt",
+        "git clean -fdx -e .venv -e private --exclude unlocked", "cat > docs/x.sh <<'EOF'\nmake check\nEOF", "cat > docs/a.rst <<'EOF'\nThe private/ folder.\nEOF\ncat docs/a.rst > /tmp/a.txt",
         "cat > /tmp/m <<'EOF'\nmake unlock is the owner step\nEOF\ngh pr create -t x -F /tmp/m",
         "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit -C .claude/worktrees/x commit --file=/tmp/m",
         'git commit -m "$(cat <<\'EOF\'\nRead "head -n 5" (fast, "tail -n 5") (#12)\nEOF\n)"',
@@ -1016,6 +1016,7 @@ class Shell(GuardCase):
         "cat > /tmp/m.md <<'EOF'\n~/.config/house\nEOF\ngh release create v1 --notes-file=/tmp/m.md",
         "gh pr create -t x -b 'the /private folder'", "gh pr create -t x -b 'houses/h/unlocked'", "gh pr create -t x -b 'notes/item.key'",
         "gh pr create -t x -b 'identity-human.txt'",
+        "git clean -fdX -e private", "git clean -fdx -e private private", "git clean -fdx -e x private", "cat -e private",
         "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
     )
 
@@ -1130,19 +1131,23 @@ class CleanUps(unittest.TestCase):
             "mv houses/h /tmp/", "mv -t /tmp houses", "mv docs/a.md houses /tmp", "git mv houses/h houses/k", "rsync -a --delete /tmp/x/ houses",
             "find houses -type f -delete", "find houses -not -name '*.pyc' -delete", "find . -name '*.md' -delete", "find houses -type f -exec rm {} +",
             "find . -type d -name h -exec rm -rf {} \\;", "find houses -type f -print0 | xargs -0 rm -f", "find houses -exec sh -c 'rm \"$1\"' _ {} \\;",
-            "find . -name '*.pdf' -o -name '*.md' -delete"),
+            "find . -name '*.pdf' -o -name '*.md' -delete", "git clean -fdx -e .venv -e private", "git clean -fdX -e build",
+            "git clean -fdx -e '!unlocked' -e build", "git clean -fdx -e houses/h/README.md", "git clean -fdx -e -n"),
         "houses/h/sealed": (
             "git reset --hard", "git reset --hard origin/main", "git checkout -- .", "git restore .", "git restore --staged --worktree .", "git checkout -f main",
-            "git checkout -- houses/h", "git switch --discard-changes main", "git restore 'houses/*'"),
-        "houses/i/sealed": ("git clean -fd", "rm -rf houses/i"),
+            "git checkout -- houses/h", "git switch --discard-changes main", "git restore 'houses/*'",
+            "git stash", "git stash push -m a", "git stash save a", "git stash -k", "git stash push houses/h"),
+        "houses/i/sealed": ("git clean -fd", "rm -rf houses/i", "git stash -u", "git stash --include-untracked", "git stash push -um a", "git stash -a",
+                            "git stash push -u -m 'a b' && git switch main", "git stash push -u houses/i"),
         "../wt/houses/h/unlocked": (
             "git worktree remove ../wt", "git worktree remove --force ../wt", "git worktree remove wt", "rm -rf ../wt", "git -C ../wt clean -fdx",
             "cd ../wt && git clean -fdx", "W=../wt; git worktree remove $W"),
     }
     # nothing here takes such data with it, though all of it is there
     KEEPS = (
-        "git clean -nd", "git clean -ndx", "git clean -fdx docs", "cd docs && git clean -fdx", "git clean -fdx build", "git stash", "git stash -u",
-        "git stash push -m 'a'", "git checkout -- docs/a.md", "git checkout main", "git checkout -b x", "git restore --staged .", "git reset HEAD~1",
+        "git clean -nd", "git clean -ndx", "git clean -fdx docs", "cd docs && git clean -fdx", "git clean -fdx build", "git clean -fdx -e unlocked -e private/ -e originals -e sealed -e .venv",
+        "git stash list",
+        "git stash push -u docs", "git stash push -m houses -- docs/a.md", "git stash pop", "git stash show -u", "git checkout -- docs/a.md", "git checkout main", "git checkout -b x", "git restore --staged .", "git reset HEAD~1",
         "git rm docs/a.md", "git rm --cached -r houses", "git mv docs/a.md docs/c.md", "git worktree remove --force ../free", "rm -rf ../free",
         "git worktree remove .claude/worktrees/w1", "git worktree remove w1", "cd ../free && git clean -fdx && git reset --hard",
         "git -C .claude/worktrees/w1 reset --hard", "cd /tmp && git clean -fdx", "rm docs/a.md", "rm -rf build dist", "rm -rf docs/*", "rm -f *.log",
@@ -1202,6 +1207,20 @@ class CleanUps(unittest.TestCase):
                         "find . -type f -delete", "find . -name '*.toml' -delete", "mv t* /tmp", "rsync -a --delete /tmp/x/ ./", "rm -rf ../other"):
             with self.subTest(command=command):
                 self.assertIn("changed by a person", self.why(command, self.other) or "")
+
+    def test_the_approval_store_does_not_go_with_a_folder_above_it(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            folder = Path(home).resolve() / ".config"
+            self.files(folder, "other/a.json", f"{guard.PROJECT}/approved.json")
+            for command in ("rm -rf ~/.config", "rm -rf ~", "mv ~/.config ~/old", "rm -rf ~/.config/*", "find ~/.config -type f -delete", "cp -r ~/.config /tmp/x",
+                            "find ~/.config -name '*.json' -delete", "rsync -a ~/.config/ host:x"):
+                with self.subTest(command=command):
+                    self.assertIn("the approval store and identity files are for a person", self.why(command, self.other) or "")
+            for command in ("rm -rf ~/.config/other", "find ~/.config -name '*.log' -delete", "cp -r ~/.config/other /tmp/x", "ls ~/.config"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.why(command, self.other))
+            shutil.rmtree(folder / guard.PROJECT)
+            self.assertIsNone(self.why("rm -rf ~/.config", self.other))
 
     def test_a_worktree_is_left_behind_only_without_such_data(self):
         for root, action, refused in ((self.wt, "remove", True), (self.wt, "keep", False), (self.free, "remove", False)):

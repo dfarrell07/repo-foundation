@@ -524,7 +524,7 @@ OPTIONS = {  # program: its options with a value that is text (or a folder to st
     "jq": (NONE, NONE, r"-[rcesnMS]+"), "ls": (r"--ignore", NONE, r"-(?:(?![ITw])\w)+|--color"),
     "find": (r"-not -(?:path|name)", r"-(?:path|name|iname|type|maxdepth|mindepth|newer|mtime|size)", r"-print0?|-o|-prune|-empty"),
     "which": (NONE, NONE, r"-a"), "type": (NONE, NONE, NONE), "command -v": (NONE, NONE, NONE),
-    "git check-ignore": (NONE, NONE, r"-[vq]+"),
+    "git check-ignore": (NONE, NONE, r"-[vq]+"), "git clean": (r"-e|--exclude", NONE, r"-[ndfxq]+|--(?:force|dry-run|quiet)"),
 }
 FIRST_IS_TEXT = {"grep", "egrep", "fgrep", "git grep", "rg", "jq"}  # the pattern or the filter; of the next, every word is only a name
 ONLY_NAMES = {"which", "type", "command -v", "git check-ignore"}
@@ -797,31 +797,37 @@ def operands(args, *valued):
 
 
 def git_clears(args, here, known):
-    """(states, paths) of a git command that deletes, moves or resets files: it takes what is in such a state (see `only_here`) in this
-    checkout, or for None whatever is there, as `rm` does."""
+    """(states, paths, kept) of a git command that deletes, moves or resets files: it takes what is in such a state (see `only_here`) in
+    this checkout, or for None whatever is there, as `rm` does, but for the folders named `kept`."""
     if args[:1] == ["-C"]:
         here = next(named_paths(args[1:2], here), here)
     command, rest = next(git_calls(["git", *args]), ("", []))
-    letters, flags = "".join(word[1:] for word in rest if re.fullmatch(r"-[A-Za-z]+", word)), {word for word in rest if word[:1] == "-"}
+    flags = {word for before, word in zip(["", *rest], rest, strict=False) if word[:1] == "-" and before not in ("-e", "--exclude", "-m")}
+    letters = "".join(word[1:] for word in flags if re.fullmatch(r"-[A-Za-z]+", word))
     paths, top = operands(rest, "-e", "--exclude"), [checkout_of(here, known) or here]
     if command == "worktree" and paths[:1] == ["remove"]:  # git also takes the end of a path for the whole
-        return None, [*named_paths(paths[1:], here), *(folder for folder in known for path in paths[1:] if folder.endswith("/" + path))]
+        return None, [*named_paths(paths[1:], here), *(folder for folder in known for path in paths[1:] if folder.endswith("/" + path))], ()
     if command == "mv":
-        return None, named_paths(paths[:-1], here)
+        return None, named_paths(paths[:-1], here), ()
     if command == "clean" and "n" not in letters and "--dry-run" not in flags:
-        return {"!!"} if "X" in letters else {"!!", "??"} if "x" in letters else {"??"}, named_paths(paths or ["."], here)
-    if command == "stash" and ("a" in letters or "--all" in flags):
-        return {"!!"}, top
+        kept = {given.rstrip("/") for option, given in itertools.pairwise(rest) if option in ("-e", "--exclude")}
+        if "X" in letters or not all(re.fullmatch(r"[\w.-]+", name) for name in kept):  # with -X these go, and `!x` takes one back
+            kept = ()
+        return {"!!"} if "X" in letters else {"!!", "??"} if "x" in letters else {"??"}, named_paths(paths or ["."], here), kept
+    if command == "stash" and (rest[:1] in ([], ["push"], ["save"]) or rest[0][:1] == "-"):  # a later `git stash drop` loses it
+        files = operands(rest[1:], "-m", "-um", "-am", "--message") if rest[:1] == ["push"] else []
+        states = {"changed"} | ({"??"} if "u" in letters or "--include-untracked" in flags else set())
+        return states | {"!!", "??"} if "a" in letters or "--all" in flags else states, named_paths(files, here) if files else top, ()
     if "--hard" in flags or command in ("checkout", "switch") and ("f" in letters or {"--force", "--discard-changes"} & flags):
-        return {"changed"}, top
+        return {"changed"}, top, ()
     if command in ("checkout", "restore", "rm") and ("--worktree" in flags or not {"--staged", "-S", "--cached"} & flags):
-        return {"changed"}, named_paths(paths, here)
-    return None, []
+        return {"changed"}, named_paths(paths, here), ()
+    return None, [], ()
 
 
 def clears(command, cwd, known):
-    """(states, paths, names) for each part of a command that deletes, moves or resets files. Of what is below the paths, only what one of
-    the `names` matches goes (a `find`), without names all of it. `cd` is followed."""
+    """(states, paths, kept, names) for each part of a command that deletes, moves or resets files. Of what is below the paths, only what
+    one of the `names` matches goes (a `find`), without names all of it, but for the folders in `kept`. `cd` is followed."""
     here, closed, command = cwd, False, HEREDOC_BODY.sub(r"\3", command)
     for name, each, one in [found.groups() for found in itertools.islice(VARIABLE.finditer(command), 20)]:
         value = f"{{{','.join(each.split() * 2)}}}" if each else one.strip("'\"")  # that of a `for` stands for all its words
@@ -852,22 +858,22 @@ def clears(command, cwd, known):
                 args = [word for word in args if word not in ("-H", "-L", "-P")]
                 starts = list(itertools.takewhile(lambda word: word[:1] not in ("-", "!", "("), args))
                 tests = args if "(" in args or "-o" not in args else args[len(args) - args[::-1].index("-o"):]  # only the last part deletes
-                yield None, named_paths(starts or ["."], here), [
+                yield None, named_paths(starts or ["."], here), (), [
                     f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *tests], tests, tests[1:], strict=False)
                     if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
         elif name in COPIES_FOLDERS:
             if name == "rsync" and any(word.startswith("--del") for word in args):
-                yield None, named_paths(operands(args)[-1:], here), ()
+                yield None, named_paths(operands(args)[-1:], here), (), ()
             args = [*(re.sub(r"^(?=\w)", "-" if name == "tar" else "", word) for word in args[:1]), *args[1:]]  # `tar cf x .`
             if any(re.fullmatch(COPIES_FOLDERS[name], word) for word in args if word[:1] == "-" or name == "ditto"):
                 start = next(named_paths([args[args.index("-C") + 1]], here), here) if "-C" in args[:-1] else here
                 paths = operands(args, "-C", "-t", "--target-directory", "--exclude")
                 into = name not in ("tar", "zip") and not (name == "cp" and any(re.match(r"-\w*t|--target", word) for word in args))
-                yield COPIED, named_paths(paths[:-1] if into else paths, start), ()  # as with `mv`, the last is where to
+                yield COPIED, named_paths(paths[:-1] if into else paths, start), (), ()  # as with `mv`, the last is where to
         elif name != "sed" or any(word.startswith(("-i", "--in-place")) for word in args):
             paths = operands(args, "-t", "--target-directory")
             into = name == "mv" and not any(word.startswith(("-t", "--target-directory")) for word in args)  # the last is where to
-            yield None, named_paths(paths[:-1] if into else paths, here), ()
+            yield None, named_paths(paths[:-1] if into else paths, here), (), ()
 
 
 def check_clears(command, cwd, root):
@@ -884,9 +890,12 @@ def check_clears(command, cwd, root):
         steps = [shown[:i] for i, char in enumerate(shown) if i and char == "/"]
         return contains(target, path) and (not names or any(fnmatch.fnmatchcase(step, name) for step in steps for name in names))
 
-    for states, paths, names in clears(command, os.path.realpath(cwd), known):
+    for states, paths, kept, names in clears(command, os.path.realpath(cwd), known):
         for target in filter(os.path.lexists, paths):
             inside, whole = checkout_of(target, known), states in (None, COPIED)
+            for store in filter(os.path.isdir, config_dirs()) if whole else ():
+                if any(reached(target, path, names) for path in (store, *glob.glob(f"{glob.escape(store)}/*"))):
+                    return f"this would take {store} along: the approval store and identity files are for a person. Name only what is to go"
             if states is None and inside and target != inside and not names and (why := refusal(fold(target), protected, True)):
                 return why
             for checkout in {inside, *(folder for folder in known if whole and contains(target, folder))} - {None}:
@@ -897,14 +906,18 @@ def check_clears(command, cwd, root):
                 if checkout not in held:
                     held[checkout] = list(only_here(checkout))
                 found = {os.path.relpath(folder, root) for state, path, folder in held[checkout]
-                         if (whole or state in states) and reached(target, path, names)}
+                         if (whole or state in states) and reached(target, path, names)
+                         and not set(kept) & set(os.path.relpath(path, checkout).split(os.sep)[:-1])}
                 if states == COPIED and (found := sorted(name for name in found if os.path.basename(name).casefold() in DENIED_DIRS)):
                     return (f"this would copy what is not for an agent: {', '.join(found[:5])}. For a copy of the checkout use "
                             "`git worktree add` or `git clone`; else name only folders without such data")
                 lost |= found if states != COPIED else set()
-    return (f"this would delete, move or reset what no commit holds: files in {', '.join(sorted(lost)[:5])}. Name only what is to go, or "
-            "first have an owner run make seal and make lock (unlocked), put the files away (private, originals) or commit the bundle"
-            ) if lost else None
+    if not lost:
+        return None
+    ways = ["name only what is to go", "commit the sealed files first" if any(SEALED_DIR in name.split(os.sep) for name in lost) else "",
+            "an owner puts unlocked and private files away" if any(DENIED_DIRS & set(name.split(os.sep)) for name in lost) else ""]
+    return (f"this would delete, move or reset what no commit holds: files in {', '.join(sorted(lost)[:5])}. "
+            f"Ways on: {'; '.join(filter(None, ways))}")
 
 
 WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or a lower-to-upper camelCase step
