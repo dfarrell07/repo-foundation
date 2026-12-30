@@ -7,6 +7,7 @@ does with them is here:
   and works: what a release needs is in the shared files."""
 
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -98,17 +99,19 @@ def carry_over(root, old, new):
     taken, kept = [], []
     for rel in (*BLOCKS, SETTINGS, *OTHERS):
         mine, was, now = (Path(base) / rel for base in (root, old, new))
-        if not mine.is_file() or not now.is_file():
+        there = os.path.lexists(mine)
+        if not now.is_file() or there and not mine.is_file() or not there and rel in OTHERS:
             continue
         try:
-            text = merged(rel, mine, was, now)
+            text = merged(rel, mine, was, now) if there else now.read_text()
         except (OSError, ValueError, AttributeError, TypeError):  # not text, or no settings: `check` or the drift check says so
             text = None
-        if text == mine.read_text(errors="replace"):
+        if there and text == mine.read_text(errors="replace"):
             continue
         if text is None or mine.resolve() != Path(root).resolve() / rel:  # not through a symlink out of the checkout
             kept += [rel] if rel not in BLOCKS else []
         else:
+            mine.parent.mkdir(parents=True, exist_ok=True)
             mine.write_text(text)
             taken.append(rel)
     return taken, kept

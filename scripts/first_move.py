@@ -20,6 +20,8 @@ def carry_over(root, old, new, notes):
     """owned.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""
     if owned.block(old / "AGENTS.md"):
         return owned.carry_over(root, old, new)
+    if old == new:  # a repair at the pinned release: there is nothing to move
+        return [], []
     changed = {rel for rel in (*owned.BLOCKS, "policy.toml", "Makefile")
                if all((base / rel).is_file() for base in (root, old, new)) and not (root / rel).is_symlink()
                and (root / rel).read_text() != (old / rel).read_text()}

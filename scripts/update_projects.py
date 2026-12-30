@@ -3,12 +3,14 @@
     make update-projects [DRY_RUN=1]
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
-template, so a new project needs no entry anywhere. For each one behind the newest release tag it makes a fresh clone in a temporary
-folder, updates it there as `make foundation-update` would, and pushes a branch foundation-vX.Y.Z with a pull request. Projects with the
-GitHub topic foundation-first come first: the others get the release once all of those have merged it, so a pull request closed there
-stops it everywhere. It merges nothing, touches no checkout on this machine and runs no code of the project. While nobody changed the
-branch, it is made again when it no longer merges, and the next release's pull request replaces it. A pull request that was closed is not
-opened again. It prints only what it did or could not do. The same update always gives the same commit, so a run that stopped anywhere is
+template, so a new project needs no entry anywhere. It works in a fresh clone of each in a temporary folder, touches no checkout on this
+machine, runs no code of the project and merges nothing. In each project it
+- compares the shared files with the release that the project names, and opens a pull request that puts back what somebody edited;
+- opens a pull request foundation-vX.Y.Z that does what `make foundation-update` would. The projects with the GitHub topic foundation-first
+  get the newest release, the others the newest that all of those have merged;
+- makes that pull request again when it no longer merges, and closes it for the next release's, both only while nobody changed its branch.
+  One that a person closed is not opened again, and one that is open for more than two days is named.
+It prints only what it did, could not do or waits for. The same update always gives the same commit, so a run that stopped anywhere is
 finished by the next one.
 """
 
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
@@ -31,6 +34,7 @@ from foundation import drift  # noqa: E402
 TEMPLATE = drift.template()
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 BRANCH = "foundation-"
+REPAIR = "-repair"  # after the release, in the branch that puts edited shared files back
 FIRST = "foundation-first"  # the GitHub topic of a project that tries each release before the others get it
 AS_COMMIT = "as commit {}"  # in the text of a pull request: while its branch is still there, nobody changed it
 WAS_COMMIT = "It replaced the one " + AS_COMMIT + ", which no longer merged."
@@ -76,14 +80,16 @@ def version(tag):
     return tuple(map(int, match.groups())) if match else None
 
 
-def newest_release(template):
+def releases(template):
+    """The release tags on the template's main branch, the newest first."""
     tags = [t for t in run("git", "tag", "--list", "--merged", "HEAD", cwd=template).stdout.split() if version(t)]
     if not tags:
         raise UpdateError(f"{TEMPLATE} has no release tag vX.Y.Z on its main branch")
-    release = max(tags, key=version)
+    tags.sort(key=version, reverse=True)
+    release = tags[0]
     if not re.search(rf"^## {re.escape(release)}\b", run("git", "show", f"{release}:CHANGELOG.md", cwd=template).stdout, re.MULTILINE):
         raise UpdateError(f"the CHANGELOG.md of {release} has no section for it, so its pull requests would not say what to look at")
-    return release
+    return tags
 
 
 def repositories():
@@ -126,8 +132,11 @@ def bullets(title, items):
 
 
 def description(answers, release, commit, touched, changelog, done, moved):
-    text = (f"From {answers['_commit']} to {release} of the shared template, opened by `make update-projects` in repo-foundation "
-            f"{AS_COMMIT.format(commit)}. While that is the branch's last commit, the next release's pull request replaces this one.")
+    what = f"From {answers['_commit']} to {release} of the shared template"
+    if release == answers["_commit"]:
+        what = f"Somebody edited shared files here; this puts back those of {release}, the release that this project has"
+    text = (f"{what}, opened by `make update-projects` in repo-foundation {AS_COMMIT.format(commit)}. While that is the branch's last "
+            "commit, the next release's pull request replaces this one.")
     if answers.get("with_engine") != "false":
         text += " CI compares every shared file with the release."
     return (text + "\n\n"
@@ -139,7 +148,7 @@ def description(answers, release, commit, touched, changelog, done, moved):
             + bullets("Files of the project that took the release's change:", done.taken)
             + bullets("Files of the project that changed the same lines: its lines stay, which works (the release's are at the end):",
                       done.kept)
-            + "The changelog (what older sections say to merge by hand is done):\n\n" + changelog
+            + (f"The changelog (what older sections say to merge by hand is done):\n\n{changelog}" if changelog else "")
             + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:60000]
 
 
@@ -148,18 +157,26 @@ def untouched(pull):
     return AS_COMMIT.format(pull["head"]["sha"]) in (pull["body"] or "")
 
 
-def older_pulls(name, release):
-    """The number of each open pull request of an older release, and whether its branch is still at the commit that this script pushed."""
+def open_pulls(name):
+    """The open pull requests that this script made here, each with its release. Somebody's fork may have a branch of the same name."""
     for pull in api(f"repos/{name}/pulls?state=open&per_page=100"):
-        tag = version(pull["head"]["ref"].removeprefix(BRANCH))
-        if tag and tag < version(release) and (pull["head"]["repo"] or {}).get("full_name") == name:  # not of somebody's fork
-            yield pull["number"], untouched(pull)
+        if pull["head"]["ref"].startswith(BRANCH) and (pull["head"]["repo"] or {}).get("full_name") == name:
+            yield pull["head"]["ref"].removeprefix(BRANCH), pull
+
+
+def older_pulls(name, release):
+    return [pull for tag, pull in open_pulls(name) if (version(tag.removesuffix(REPAIR)) or version(release)) < version(release)]
 
 
 def close_older(name, release):
-    for number, unchanged in older_pulls(name, release):
-        if unchanged:
-            api(f"repos/{name}/pulls/{number}", "--method", "PATCH", fields={"state": "closed"})
+    for pull in older_pulls(name, release):
+        if untouched(pull):
+            api(f"repos/{name}/pulls/{pull['number']}", "--method", "PATCH", fields={"state": "closed"})
+
+
+def newest_pull(repo, branch):
+    """The pull request from this branch of the project, open or closed."""
+    return next(iter(api(f"repos/{repo['full_name']}/pulls?state=all&head={repo['owner']['login']}:{branch}")), None)
 
 
 def conflicts(name, number):
@@ -172,9 +189,13 @@ def conflicts(name, number):
     return False
 
 
-def lacks(answers, template, release):
-    done = run("git", "merge-base", "--is-ancestor", release, answers.get("_commit", ""), cwd=template, check=False)
-    return done.returncode != 0
+def older_than(days, date):
+    return datetime.now(UTC) - datetime.fromisoformat(date) > timedelta(days=days)
+
+
+def has(template, pinned, release):
+    """Whether the commit that a project names is this release or came after it."""
+    return not run("git", "merge-base", "--is-ancestor", release, pinned, cwd=template, check=False).returncode
 
 
 def take(root, release):
@@ -183,90 +204,112 @@ def take(root, release):
     return drift.update(root, release, lambda *folders: first_move.carry_over(*folders, moved)), moved
 
 
-def tampered(repo):
-    """What differs in the shared files on a project's main from the release that it names. The project's own CI looks for that with the
-    engine and the workflow of the change itself; this looks from outside, with neither."""
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp) / "project"
-        run("git", "clone", "--quiet", repo["clone_url"], str(root))
-        return drift.rerender(root)
-
-
-def update(repo, answers, template, release, dry_run):
-    """One project that lacks the release: what was done, in a line, or None."""
-    name, branch, pinned = repo["full_name"], BRANCH + release, answers.get("_commit", "")
-    pull = next(iter(api(f"repos/{name}/pulls?state=all&head={repo['owner']['login']}:{branch}")), None)
+def offer(root, repo, answers, template, release, pull, dry_run):
+    """Open the pull request that brings the clone at `root` to this release, or make the open one again where it no longer merges: what
+    was done, in a line, or None."""
+    name, pinned = repo["full_name"], answers["_commit"]
+    branch, title = BRANCH + release, f"Chore: take repo-foundation {release}"
+    if release == pinned:
+        branch, title = branch + REPAIR, f"Fix: the shared files are those of repo-foundation {release} again"
     if pull:
-        if pull["state"] != "open":
-            return f"its pull request for {release} is closed, so no other project gets this release" if FIRST in repo["topics"] else None
         if not dry_run:
             close_older(name, release)  # in case the run that opened it did not get this far
-        # one that merges stays as it is: a new commit would start its CI and its review again
-        if not untouched(pull) or not conflicts(name, pull["number"]):
+        if not untouched(pull) or not conflicts(name, pull["number"]):  # a new commit would start its CI and its review again
             return None
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp) / "project"
-        run("git", "clone", "--quiet", repo["clone_url"], str(root))
-        # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
-        base = "" if pull else run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
-        run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
-        done, moved = take(root, release)
-        if dry_run:
-            would = "refresh the" if pull else "open a"
-            return f"would {would} pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
-        title = f"Chore: take repo-foundation {release}"
-        when = run("git", "log", "-1", "--format=%cI", cwd=root).stdout.strip()  # a clock would make another commit each time
-        os.environ.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
-        run("git", "add", "--all", "--force", cwd=root)
-        run("git", "commit", "--quiet", "--signoff", "-m", title, cwd=root)
-        commit = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
-        touched = [number for number, unchanged in older_pulls(name, release) if not unchanged]
-        body = description(answers, release, commit, touched, notes(template, pinned, release), done, moved)
-        push = ["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"]  # refused if the branch holds somebody's work
-        if pull:  # the text first, naming both commits: a run that stops in between leaves a pull request that the next one still knows
-            was = pull["head"]["sha"]
-            api(f"repos/{name}/pulls/{pull['number']}", "--method", "PATCH", fields={"body": f"{body}\n\n{WAS_COMMIT.format(was)}"})
-            run(*push, f"--force-with-lease=refs/heads/{branch}:{was}", cwd=root)
-            return f"refreshed {pull['html_url']}"
-        run(*push, cwd=root)
-        made = api(f"repos/{name}/pulls", fields={"title": title, "head": branch, "base": repo["default_branch"], "body": body})
+    # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
+    base = "" if pull else run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
+    run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
+    done, moved = take(root, release)
+    if dry_run:
+        would = "refresh the" if pull else "open a"
+        return f"would {would} pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
+    when = run("git", "log", "-1", "--format=%cI", cwd=root).stdout.strip()  # a clock would make another commit each time
+    os.environ.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    run("git", "add", "--all", "--force", cwd=root)
+    if not run("git", "status", "--porcelain", cwd=root).stdout:  # nothing that a repair can put back
+        return None
+    run("git", "commit", "--quiet", "--signoff", "-m", title, cwd=root)
+    commit = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
+    touched = [old["number"] for old in older_pulls(name, release) if not untouched(old)]
+    body = description(answers, release, commit, touched, notes(template, pinned, release), done, moved)
+    push = ["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"]  # refused if the branch holds somebody's work
+    if pull:  # the text first, naming both commits: a run that stops in between leaves a pull request that the next one still knows
+        was = pull["head"]["sha"]
+        api(f"repos/{name}/pulls/{pull['number']}", "--method", "PATCH", fields={"body": f"{body}\n\n{WAS_COMMIT.format(was)}"})
+        run(*push, f"--force-with-lease=refs/heads/{branch}:{was}", cwd=root)
+        return f"refreshed {pull['html_url']}"
+    run(*push, cwd=root)
+    made = api(f"repos/{name}/pulls", fields={"title": title, "head": branch, "base": repo["default_branch"], "body": body})
     close_older(name, release)
     return f"opened {made['html_url']}"
+
+
+def look_after(root, repo, answers, template, release, edited, args):
+    """One project, from its clone at `root`: what was done, in lines. `release` is the newest that it may have; `edited`: whether a shared
+    file on its main differs from the release there."""
+    pinned = answers["_commit"]
+    if release and not has(template, pinned, release):
+        pull = newest_pull(repo, BRANCH + release)
+        if not pull or pull["state"] == "open":
+            yield offer(root, repo, answers, template, release, pull, args.dry_run)  # an edited file is the release's again after it, too
+            return
+        if FIRST in repo["topics"]:
+            yield f"its pull request for {release} is closed, so no other project gets this release"
+    if edited and version(pinned):
+        pull = newest_pull(repo, BRANCH + pinned + REPAIR)
+        if not pull or pull["state"] == "open":
+            yield offer(root, repo, answers, template, pinned, pull, args.dry_run)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="do everything but the push and the pull request")
     args = parser.parse_args(argv)
-    found = failed = 0
-    waiting = False  # for a project that takes the release first
+    found = failed = behind = opened = 0
+    first = {}  # the commit that each project with the topic names; "" while it cannot be read, so the others wait
+    stale = []
     with tempfile.TemporaryDirectory() as tmp:
         try:
             os.environ.update(sealed_off(tmp))
             template = Path(tmp) / "template"
             run("git", "clone", "--quiet", "--bare", TEMPLATE, str(template))
-            release = newest_release(template)
-            for repo in sorted(repositories(), key=lambda repo: FIRST not in repo["topics"]):
-                first = FIRST in repo["topics"]
-                if waiting and not first:
-                    break
+            tags = releases(template)
+            for n, repo in enumerate(sorted(repositories(), key=lambda repo: FIRST not in repo["topics"])):
+                name, leads = repo["full_name"], FIRST in repo["topics"]
                 try:
+                    if leads:
+                        first[name] = ""
                     answers = answers_of(repo)
-                    if answers:
-                        found += 1
-                        for problem in tampered(repo):
-                            failed += 1
-                            print(f"{repo['full_name']}: {problem}", file=sys.stderr)
-                        if lacks(answers, template, release):
-                            waiting = first
-                            done = update(repo, answers, template, release, args.dry_run)
-                            if done:
-                                print(f"{repo['full_name']}: {done}")
-                except Exception as e:  # the others still get their update, unless this one takes the release first
-                    waiting = first
+                    if not answers:
+                        first.pop(name, None)
+                        continue
+                    found += 1
+                    pinned = answers.get("_commit", "")
+                    if leads:
+                        first[name] = pinned
+                    behind += not leads and not has(template, pinned, tags[0])
+                    wanted = [] if leads else first.values()
+                    release = next((tag for tag in tags if all(has(template, pin, tag) for pin in wanted)), None)
+                    root = Path(tmp) / f"project-{n}"
+                    run("git", "clone", "--quiet", repo["clone_url"], str(root))
+                    # The project's own CI compares these files too, but with the engine and the workflow of the change itself.
+                    edited = drift.rerender(root)
+                    for problem in edited:
+                        failed += 1
+                        print(f"{name}: {problem}", file=sys.stderr)
+                    for done in filter(None, look_after(root, repo, answers, template, release, edited, args)):
+                        opened += done.startswith("opened")
+                        print(f"{name}: {done}")
+                    stale += [(f"{name}: {pull['html_url']} is open since {pull['created_at'][:10]}", leads and version(tag))
+                              for tag, pull in open_pulls(name) if older_than(2, pull["created_at"])]
+                except Exception as e:  # the others are still looked at
                     failed += 1
-                    print(f"{repo['full_name']}: {type(e).__name__}: {e}", file=sys.stderr)
-            if not found and not waiting:
+                    print(f"{name}: {type(e).__name__}: {e}", file=sys.stderr)
+            for line, awaited in stale:
+                print(line + (f"; projects that wait for it: {behind}" if awaited and behind else ""))
+            if opened and not first:
+                print(f"no project has the GitHub topic {FIRST}, so nobody tries a release before the others get it")
+            if not found and not first:
                 raise UpdateError(f"no repository of this account was made from {TEMPLATE}")
         except UpdateError as e:
             sys.exit(f"update-projects: {e}")

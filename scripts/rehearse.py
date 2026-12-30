@@ -26,7 +26,7 @@ def local_template(tmp, ref):
     """The commit or tag to rehearse. Every git command of this process that asks for the published template now gets a copy of this one."""
     template = Path(tmp) / "template.git"
     up.run("git", "clone", "--quiet", "--bare", str(ROOT), str(template))
-    if up.version(ref) and up.newest_release(template) != ref:  # which also wants its section in the changelog
+    if up.version(ref) and up.releases(template)[0] != ref:  # which also wants its section in the changelog
         raise up.UpdateError(f"{ref} is not the newest release tag on this branch")
     n = os.environ["GIT_CONFIG_COUNT"]
     os.environ.update({f"GIT_CONFIG_KEY_{n}": f"url.{template.with_suffix('')}.insteadOf", f"GIT_CONFIG_VALUE_{n}": up.TEMPLATE,

@@ -7,12 +7,13 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tests.test_render import COPIER, ROOT, git_init, sh, snapshot_template
 
 GH = '''#!{python}
-import base64, json, subprocess, sys
+import base64, datetime, json, subprocess, sys
 from pathlib import Path
 state = Path({state!r})
 args = sys.argv[1:]
@@ -54,14 +55,14 @@ if rest == "contents/.copier-answers.yml":
         sys.exit("gh: Not Found (HTTP 404)")
     done({{"content": base64.encodebytes(shown.stdout).decode()}})
 if rest.startswith("pulls?state=all&head="):
-    done([p for p in mine if p["owner"] + ":" + p["head"]["ref"] == rest.split("head=")[1]])
+    done([p for p in reversed(mine) if p["owner"] + ":" + p["head"]["ref"] == rest.split("head=")[1]])
 if rest.startswith("pulls?state=open"):
     done([p for p in mine if p["state"] == "open"])
 if rest == "pulls":
     if (state / "refuse").exists():
         sys.exit("gh: Validation Failed (HTTP 422)")
     new = {{**body, "repo": name, "owner": name.split("/")[0], "number": len(pulls) + 1, "state": "open",
-           "head": {{"ref": body["head"], "repo": {{"full_name": name}}}},
+           "created_at": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "head": {{"ref": body["head"], "repo": {{"full_name": name}}}},
            "html_url": f"https://example.invalid/{{name}}/pull/{{len(pulls) + 1}}"}}
     pulls.append(new)
     if (state / "lose").exists():
@@ -149,6 +150,13 @@ class UpdateProjects(unittest.TestCase):
     def pulls(self):
         return json.loads((self.state / "pulls.json").read_text())
 
+    def edit_pulls(self, **fields):
+        """GitHub's answer about every pull request has these fields now."""
+        (self.state / "pulls.json").write_text(json.dumps([{**pull, **fields} for pull in self.pulls()]))
+
+    def opened(self, days):
+        self.edit_pulls(created_at=(datetime.now(UTC) - timedelta(days=days)).isoformat())
+
     def show(self, bare, ref, path):
         return sh(["git", "show", f"{ref}:{path}"], bare).stdout
 
@@ -162,12 +170,25 @@ class UpdateProjects(unittest.TestCase):
         subprocess.run(["git", "commit", "-qm", "By hand", *options], cwd=work / "w", env={**os.environ, **self.env}, check=True)
         sh(["git", "push", "-q", "--force", "origin", branch], work / "w")
 
-    def test_an_engine_that_is_not_its_release_is_named_every_day(self):
+    def test_an_engine_that_is_not_its_release_is_named_every_day_and_one_pull_request_puts_it_back(self):
         def edit(work):
             seal = work / "tools" / "foundation" / "seal.py"
             seal.write_text(seal.read_text() + "# looser\n")
-        self.project("demo", edit)
-        self.assertEqual(self.run_script(code=1), "me/demo: tools/foundation/seal.py: differs from the template at the pinned commit\n")
+        demo = self.project("demo", edit)
+        differs = "me/demo: tools/foundation/seal.py: differs from the template at the pinned commit\n"
+        said = self.run_script(code=1)
+        self.assertTrue("me/demo: opened https://" in said and said.endswith(differs), said)
+        self.assertEqual(self.run_script(code=1), differs)
+        [pull] = self.pulls()
+        self.assertEqual(sh(["git", "diff", "--name-only", "main", pull["head"]["ref"]], demo).stdout, "tools/foundation/seal.py\n")
+        self.assertIn("- the project's edit of tools/foundation/seal.py was dropped\n", pull["body"])
+        self.assertNotIn("changelog", pull["body"])
+        self.release("v0.0.2", {"docs/runs.md": "two"})
+        self.assertIn("opened", self.run_script(code=1))
+        self.assertEqual([p["state"] for p in self.pulls()], ["closed", "open"])  # the next release puts it back as well
+        self.assertNotIn("looser", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
+        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], demo)
+        self.assertEqual(self.run_script(), "")
 
     def test_a_project_behind_gets_one_pull_request_with_the_release_and_its_own_changes(self):
         def edit(work):
@@ -191,7 +212,7 @@ class UpdateProjects(unittest.TestCase):
         sh(["git", "tag", "v9.0.0", side], self.tpl)  # not on the main branch: not a release
         damaged = "".join(f"me/demo: {name}: its shared block differs from the template at the pinned commit\n"
                           for name in ("AGENTS.md", ".gitattributes"))
-        self.assertEqual(self.run_script(code=1), damaged)  # nothing to do
+        self.assertTrue(self.run_script("--dry-run", code=1).endswith(damaged))
         self.release("v0.0.2", {"tools/foundation/seal.py": "# new", "policy.toml.jinja": "# new", "Makefile.jinja": "# new",
                                 "requirements-dev.txt": "# new", ".github/dependabot.yml": "# new", "docs/new.added": "new"})
 
@@ -234,8 +255,10 @@ class UpdateProjects(unittest.TestCase):
         self.run_script()
         self.release("v0.0.10", {"tools/foundation/seal.py": "# ten"})
         (self.state / "lose").touch()
+        self.opened(8)
         self.assertIn("HTTP 502", self.run_script(code=1))  # it was opened, but the answer was lost
         (self.state / "lose").unlink()
+        self.opened(0)
         self.assertEqual(self.run_script("--dry-run"), "")
         self.assertEqual([p["state"] for p in self.pulls()], ["open", "open"])
         self.assertEqual(self.run_script(), "")
@@ -288,6 +311,11 @@ class UpdateProjects(unittest.TestCase):
         sh(["git", "fetch", "-q", str(ROOT), "refs/tags/v0.5.*:refs/tags/v0.5.*"], self.tpl)
         after = sh(["git", "commit-tree", "-p", "v0.5.8^{commit}", "-m", "after v0.5.8", "HEAD^{tree}"], self.tpl).stdout.strip()
         sh(["git", "reset", "-q", "--hard", after], self.tpl)
+        plain = self.project("plain", lambda work: (work / "tools" / "foundation" / "seal.py").write_text("# mine\n"), ref="v0.5.8")
+        self.run_script(code=1)
+        self.assertEqual(sh(["git", "diff", "--name-only", "main", "foundation-v0.5.8-repair"], plain).stdout, "tools/foundation/seal.py\n")
+        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.5.8-repair"], plain)
+        self.edit_pulls(state="closed")
         self.release("v0.6.0", {})
 
         def edit(work):
@@ -307,10 +335,9 @@ class UpdateProjects(unittest.TestCase):
             (work / "tests" / "test_own.py").write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        pass\n")
             (work / "AGENTS.md").write_text("# Guidance for automated contributors\n\n1. My rule.\n")
         old = self.project("old", edit, "v0.5.0")
-        plain = self.project("plain", ref="v0.5.8")
         lite = self.project("lite", ref="v0.5.8", answers=["with_engine=false"])
         self.run_script()
-        [moved, clean, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
+        [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()[1:]]
         looked = moved.split("Moved once")[1].split("\n\n")[0]
         self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
         self.assertNotIn("stay as they are", moved)  # policy.toml lost the shared patterns, and only its other lines are the old ones
@@ -337,7 +364,7 @@ class UpdateProjects(unittest.TestCase):
             self.change_the_template(n)
             self.release(f"v0.6.{n}", {})
             self.run_script()
-            for repo, pull in zip((old, plain), self.pulls()[-3:-1], strict=True):
+            for repo, pull in zip((plain, old), self.pulls()[-3:-1], strict=True):
                 self.assertNotIn("To fix before merging", pull["body"])
                 for name in ("AGENTS.md", ".gitignore", ".claude/settings.json", "SECURITY.md", "requirements-lint.txt", "foundation.mk"):
                     text = self.show(repo, f"foundation-v0.6.{n}", name)
@@ -394,6 +421,7 @@ class UpdateProjects(unittest.TestCase):
         (self.state / "refuse").unlink()
         self.change_by_hand(demo, "main")  # the pushed branch no longer starts at the last commit
         said = self.run_script(code=1)
+        self.assertEqual(said.count("no project has the GitHub topic foundation-first"), 1)
         self.assertTrue("me/broken: " in said and "me/forbidden: " in said and "me/odd: UpdateError: its _src_path" in said, said)
         self.assertEqual([p["repo"] for p in self.pulls()], ["me/demo"])
 
@@ -447,6 +475,10 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual([p["repo"] for p in self.pulls()], ["me/one", "me/two"])
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], tryouts[0])
         self.assertEqual(self.run_script(), "")  # still waiting for the other one
+        self.opened(3)
+        said = self.run_script()
+        self.assertRegex(said, r"(?m)^me/two: https://\S+ is open since \S+; projects that wait for it: 1$")
+        self.opened(0)
 
         pulls = self.pulls()
         pulls[1]["state"] = "closed"
@@ -461,6 +493,27 @@ class UpdateProjects(unittest.TestCase):
         self.run_script()
         self.assertEqual([(p["repo"], p["title"][-6:]) for p in self.pulls()[2:]],
                          [("me/one", "v0.0.3"), ("me/two", "v0.0.3"), ("me/demo", "v0.0.3")])
+
+        self.release("v0.0.4", {"docs/runs.md": "four"})
+        self.run_script()
+        self.assertEqual(self.pulls()[-1]["repo"], "me/two")
+
+    def test_while_a_release_waits_every_project_is_compared_and_gets_what_the_first_ones_have(self):
+        def edit(work):
+            (work / "ruff.toml").write_text("# mine\n")
+        [one, _, edited] = [self.project("one", topics=["foundation-first"]), self.project("demo"), self.project("edited", edit)]
+        self.release("v0.0.2", {"docs/runs.md": "two"})
+        said = self.run_script(code=1)
+        self.assertIn("me/edited: ruff.toml: differs", said)
+        self.assertNotIn("no project has the GitHub topic", said)
+        self.assertEqual([(p["repo"], p["head"]["ref"]) for p in self.pulls()],
+                         [("me/one", "foundation-v0.0.2"), ("me/edited", "foundation-v0.0.1-repair")])
+        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], one)
+        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.1-repair"], edited)
+        self.release("v0.0.3", {"docs/runs.md": "three"})
+        self.run_script()
+        self.assertEqual([(p["repo"], p["title"][-6:]) for p in self.pulls()[2:]],
+                         [("me/one", "v0.0.3"), ("me/demo", "v0.0.2"), ("me/edited", "v0.0.2")])
 
     def test_the_others_wait_too_when_a_first_project_cannot_be_read(self):
         self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False, "topics": ["foundation-first"]})

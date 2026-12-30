@@ -29,7 +29,8 @@ An update puts back a shared file that a project edited and says "the project's 
 guard refuses to agents. At the pinned release, `make foundation-update V=<that release>` does only this.
 
 On each computer `make check` warns while the git hooks are not installed, or while `.git/info/scan-words` is missing in a project with sealed
-data. `make update-projects` compares the shared files on each project's `main` with their release every time it runs.
+data. `make update-projects` compares the shared files on each project's `main` with their release every time it runs, and opens a pull
+request that puts an edited one back.
 
 What moved:
 - `AGENTS.md`, `.gitignore` and `.gitattributes` hold a marked block that an update rewrites and CI compares; the rest is the project's. A
