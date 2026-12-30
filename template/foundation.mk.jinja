@@ -1,5 +1,5 @@
-# The targets that every project has. The Makefile includes this file last, so these recipes win over one of the same name there; a
-# prerequisite there (`check: my-check`) adds to them.
+# The targets that every project has. The Makefile includes this file last, so these recipes win over one of the same name there, which
+# `make check` refuses; a prerequisite there (`check: my-check`) adds to them.
 .DEFAULT_GOAL := help
 VENV = .venv/bin/python
 # A git worktree without a .venv uses the one of the main checkout, as the git hooks do. sed: its path may hold a space

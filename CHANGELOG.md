@@ -52,6 +52,8 @@ Newly allowed:
 
 Newly refused by the gate, the commit hook and CI:
 - `.claude/settings.json` without one of the shared entries, or with `defaultMode` or `disableAllHooks`.
+- A recipe in the `Makefile` for a target of `foundation.mk`, as `test:`: make leaves it out, so those tests never ran. Call it `my-test`
+  and add the line `test: my-test`.
 - A `units_dir` in `policy.toml` that is not the one in `.copier-answers.yml`: the deny rules protect the other folder.
 - Whatever `policy.toml` allows: a path in `unlocked/`, `private/` or `originals/`, a file named `identity*`, `*.pem` or `*.key`, a tracked
   `.venv/`, and an `allow` list that lets every file in.

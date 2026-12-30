@@ -429,7 +429,10 @@ class UpdateProjects(unittest.TestCase):
             (work / "docs" / "own.md").write_text("[Drill](restore-drill.md) and `make agent-key`,\nas docs/restore-drill.md says. make agent-keys\n"
                                                     "`make seal|unlock|\n  agent-key|remove-owner`\nagent bundle, sealed/agent.age\nuser-agent bundles\n")
         old = self.project("old", edit, "v0.5.0")
-        lite = self.project("lite", ref="v0.5.8", answers=["with_engine=false"])
+
+        def tests_of_its_own(work):
+            (work / "Makefile").write_text((work / "Makefile").read_text() + "\nbuild:\n\techo built\n\ntest: build ## mine\n\techo tested\n")
+        lite = self.project("lite", tests_of_its_own, "v0.5.8", ["with_engine=false"])
         self.assertIn("me/old: docs/runs.md: missing here", self.run_script(code=1))  # until it merges
         self.assertTrue(self.pulls()[2]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[2]["body"][-900:])
         [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()[1:]]
@@ -448,6 +451,9 @@ class UpdateProjects(unittest.TestCase):
             work = self.tmp / f"gate-{sealed}-{repo.name}"
             sh(["git", "clone", "-q", "-b", "foundation-v0.6.0", str(repo), str(work)], self.tmp)
             sh(["make", "gate", f"PY={sys.executable}"], work)
+        self.assertIn("- Makefile: the shared recipe replaced the project's own for test, which had: `echo tested`\n", self.pulls()[3]["body"])
+        makefile = self.show(lite, "foundation-v0.6.0", "Makefile")
+        self.assertTrue("\nbuild:\n\techo built\n" in makefile and "\ntest: build\n" in makefile and "tested" not in makefile, makefile)
         self.assertNotIn("Moved once", clean)
         self.assertNotIn("changed the same lines", clean)
         for name in ("policy.toml", "Makefile", "AGENTS.md", ".gitignore", ".claude/settings.json"):
@@ -923,10 +929,14 @@ class FirstMove(unittest.TestCase):
     def test_a_projects_own_prerequisites_and_recipe_lines_are_kept_or_named(self):
         notes = []
         mine = self.MAKE.replace("check: base", "check: words base \\\n  names").replace("\t$(PY) test\n", "\t$(PY) test\n\techo mine\n")
-        text, _ = first_move.own_targets(mine + "words:\n\techo words\n", self.MAKE, "# new\n\ninclude foundation.mk\n", notes)
+        text, _ = first_move.own_targets({"check", "test"}, mine + "words:\n\techo words\n", self.MAKE, "# new\n\ninclude foundation.mk\n", notes)
         self.assertEqual(text, "# new\n\nwords:\n\techo words\n\ncheck: words names\n\ninclude foundation.mk\n")
         self.assertEqual(notes, ["Makefile: `check: words names` stays, as a line without a recipe",
                                  "Makefile: the shared recipe replaced the project's own for test, which had: `echo mine`"])
+        notes.clear()  # a project that had no engine, and so no such target in its Makefile
+        text, _ = first_move.own_targets({"test"}, "test: build\n\techo mine\n", "help:\n\techo\n", "include foundation.mk\n", notes)
+        self.assertEqual(text, "test: build\n\ninclude foundation.mk\n")
+        self.assertEqual(notes[1:], ["Makefile: the shared recipe replaced the project's own for test, which had: `echo mine`"])
 
     def test_a_kind_of_file_that_the_project_refused_stays_refused_or_is_named(self):
         old = '[repo]\nname = "x"\n\n[files]\nallow = ["*.md", "*.yaml"]\ndeny = []\n\n[scan]\nwords = []\n'

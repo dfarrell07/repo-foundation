@@ -87,6 +87,26 @@ class Owned(unittest.TestCase):
         (self.tmp / ".claude" / "settings.json").unlink()
         self.assertIn("cannot be read", self.owned.settings_problems(self.tmp)[0])
 
+    def test_the_gate_refuses_a_recipe_that_make_would_leave_out(self):
+        (self.tmp / "foundation.mk").write_text((self.dest / "foundation.mk").read_text())
+        for text, lost in (("test:\n\tpytest\n", ["test"]), ("test: build ## mine\n\n# why\n\tpytest\n", ["test"]), ("test: ; pytest\n", ["test"]),
+                           ("check \\\n  test: a \\\n  b\n\tpytest\n", ["check", "test"]), ("lint :\nifndef ODD\n\truff\nendif\n", ["lint"]),
+                           ("test: my-test\nmy-test:\n\tpytest\n", []), ("test: my-test\n\nmy-test: ; pytest\ngate: more\n", []),
+                           ("test: X = a;b\nlint := x\nA = $(B:.c=.o)\nserve:\n\t@echo test: x\n", []), ("gate: more\n\techo\n", [])):
+            with self.subTest(text=text):
+                (self.tmp / "Makefile").write_text(f"{text}\ninclude foundation.mk\n")
+                found = self.owned.lost_recipes(self.tmp)
+                self.assertEqual([re.search("recipe for `(.*?)`", line)[1] for line in found], lost)
+                said = sh(["make", "-n", "help"], self.tmp, check=False).stderr  # what make itself says of it
+                self.assertEqual(sorted(re.findall(r"overriding (?:recipe|commands) for target ['`](\w+)'", said)), lost)
+        self.assertEqual(self.owned.lost_recipes(self.dest), [])
+        makefile = self.dest / "Makefile"
+        self.addCleanup(makefile.write_text, makefile.read_text())
+        makefile.write_text(f"check:\n\ttrue\n{makefile.read_text()}")
+        done = sh([sys.executable, "-m", "tools.foundation", "check"], self.dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("call it `my-check` and add the line `check: my-check`", done.stderr)
+
     def test_the_gate_names_deny_rules_that_are_for_another_folder_than_the_sealed_data(self):
         for units, problems in (("units", 0), ("cars", 1)):
             (self.tmp / "policy.toml").write_text((self.dest / "policy.toml").read_text().replace('"units"', f'"{units}"'))

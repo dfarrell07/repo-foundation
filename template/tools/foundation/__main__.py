@@ -426,7 +426,7 @@ def cmd_check(args):
     root = Path(args.content_root or ROOT).resolve()
     files = policy.load(root / "policy.toml")["files"]
     tracked = policy.tracked(ROOT)
-    problems = policy.violations(tracked, files, root) + owned.settings_problems(root) + check_all(root)
+    problems = policy.violations(tracked, files, root) + owned.settings_problems(root) + owned.lost_recipes(root) + check_all(root)
     if policy.answers()["sealed"]:  # elsewhere no such file may be tracked at all
         problems += seal.stray_files(tracked, seal.units_dir(root))
     if not policy.answers()["private_files"]:  # CI has no list of words: this protects what leaves a computer that has one

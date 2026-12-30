@@ -2,6 +2,7 @@
 project had to keep up by hand. Delete this file, and its use in update_projects.py, when no project pins v0.5.8 or older."""
 
 import difflib
+import functools
 import json
 import re
 import sys
@@ -55,9 +56,10 @@ def carry_over(root, old, new, notes):
     for name in ("requirements-audit.in", "requirements-lint.in"):
         if (root / name).is_file() and (root / name).read_bytes() == (old / name).read_bytes():
             (root / name).unlink()
+    now_shared = owned.recipes((new / "foundation.mk").read_text())
     for rel in sorted(changed):
         mine, was, now = (base / rel for base in (root, old, new))
-        own = {"AGENTS.md": own_rules, "policy.toml": own_lists, "Makefile": own_targets}.get(rel, own_lines)
+        own = {"AGENTS.md": own_rules, "policy.toml": own_lists, "Makefile": functools.partial(own_targets, now_shared)}.get(rel, own_lines)
         text, before = own(*(path.read_text() for path in (mine, was, now)), notes)
         mine.write_text(text)
         was.write_text(before)
@@ -122,9 +124,10 @@ def needs(head):
     return head.partition("#")[0].replace("\\\n", " ").split()
 
 
-def own_targets(mine, old, new, notes):
-    """Makefile: the project's variables and targets, without the recipes and lines of the old template."""
-    shared = {name: (needs(head), recipe) for name, head, recipe in RULE.findall(old)}
+def own_targets(now_shared, mine, old, new, notes):
+    """Makefile: the project's variables and targets, without the recipes and lines of the old template, and without a recipe for one of the
+    targets `now_shared`, which make would leave out."""
+    shared = {**{name: ([], "") for name in now_shared}, **{name: (needs(head), recipe) for name, head, recipe in RULE.findall(old)}}
     kept = []
     for name, head, recipe in RULE.findall(mine):
         if name not in shared:

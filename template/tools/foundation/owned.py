@@ -1,7 +1,8 @@
 """The files that a project owns and the template has a part in: what the gate checks of that part. What an update does with them is in
 repo-foundation (scripts/updating.py).
 - AGENTS.md, .gitignore, .gitattributes: the marked block is the template's, the rest is the project's.
-- .claude/settings.json: the template's deny rules and hooks (settings.json next to this file) must be there."""
+- .claude/settings.json: the template's deny rules and hooks (settings.json next to this file) must be there.
+- Makefile: no recipe for a target that has one in foundation.mk, which is included last and wins."""
 
 import json
 import re
@@ -11,6 +12,7 @@ from pathlib import Path
 BLOCKS = ("AGENTS.md", ".gitignore", ".gitattributes")
 SETTINGS = ".claude/settings.json"
 BLOCK = re.compile(r"^(?:#|<!--) foundation: shared\b.*?^(?:#|<!--) foundation: end\b[^\n]*\n", re.MULTILINE | re.DOTALL)
+RULE = re.compile(r"([^#:=]+):(?!:*=)([^=;]*;)?")  # its targets, and whether a recipe follows in the same line
 OFF_SWITCHES = {"defaultMode", "disableAllHooks"}
 
 
@@ -46,3 +48,25 @@ def settings_problems(root):
             *(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
               for part, entries in parts(shared).items() for entry in entries if entry not in mine.get(part, [])),
             *(f"{SETTINGS}: {key} is not for a project to set" for key in sorted(keys & OFF_SWITCHES))]
+
+
+def recipes(text):
+    """The targets of a makefile that have a recipe."""
+    found, targets = set(), []
+    for line in text.replace("\\\n", " ").splitlines():
+        if line.startswith("\t"):
+            found.update(targets)
+        elif rule := RULE.match(line):
+            targets = rule[1].split()
+            found.update(targets if rule[2] else [])
+        elif not re.match(r"\s*(?:#|$|if|else|endif)", line):  # these may stand between a rule and its recipe
+            targets = []
+    return found
+
+
+def lost_recipes(root):
+    """The project's recipes that make would leave out with only a warning: its tests may be one."""
+    mine, shared = (recipes(path.read_text(errors="replace")) if (path := Path(root) / name).is_file() else set()
+                    for name in ("Makefile", "foundation.mk"))
+    return [f"Makefile: its recipe for `{name}` never runs, since foundation.mk has one: call it `my-{name}` and add the line "
+            f"`{name}: my-{name}`" for name in sorted(mine & shared)]
