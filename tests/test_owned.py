@@ -45,7 +45,8 @@ class Owned(unittest.TestCase):
         rules = {f"{tool}({place})" for tool in ("Read", "Edit") for place in places} | {"Edit(/units/*/sealed/**)"}
         for path in map("/".join, self.guard.SELF_PROTECTED):
             if path != "makefile":  # where case does not count, that is the project's Makefile
-                rules.add(f"Edit(/{path})" if path in ("policy.toml", "foundation.mk", "GNUmakefile") else f"Edit(/{path}/**)")
+                folder = path.startswith(".") and not path.startswith(".git/") or path in ("tools/foundation", ".git/hooks")
+                rules.add(f"Edit(/{path}/**)" if folder else f"Edit(/{path})")
         steps = re.search(r"refuses `make ([a-z|-]+)`", " ".join((self.dest / "docs" / "guard.md").read_text().split()))[1].split("|")
         for target in {*steps, *re.findall(r"(?m)^([a-z-]+):", (self.dest / "foundation.mk").read_text())}:
             event = {"tool_name": "Bash", "tool_input": {"command": f"make {target}"}, "cwd": str(self.dest)}
