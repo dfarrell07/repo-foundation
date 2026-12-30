@@ -16,6 +16,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -161,7 +162,12 @@ def run_claude(claude, prompt, allowed, limits, cwd, out, budget="5", env=None, 
     env = clean_env(env)
     if config:
         env["CLAUDE_CONFIG_DIR"] = str(config)
-    with open(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    # O_NOFOLLOW: a link at `out` would send the result, and the truncation, elsewhere. The mode given to open applies only to a new file.
+    with open(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError(f"{out} is not a plain file")
+        os.fchmod(f.fileno(), 0o600)  # before anything is written: a file that was readable stays that way otherwise
+        f.truncate(0)
         try:
             return _run(cmd, timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f).returncode
         except subprocess.TimeoutExpired:
