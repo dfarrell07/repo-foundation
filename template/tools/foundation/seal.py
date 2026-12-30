@@ -196,7 +196,7 @@ def _keys(listed):
 def _texts_under_removed_keys(repo, main, commits, head):
     """(commit, bundle) for each ciphertext that one of `commits` brings, that `main` never had, and that a removed key opens: one that
     `head` does not list, or one that `main` dropped since the commit left it. A ciphertext that does not match its sidecar, or was sealed
-    to a list that is nowhere in the range, may open with any key."""
+    to a list that neither the range nor the commit before it has, may open with any key."""
     touched, at = [], ""
     for line in _git_for_each(repo, commits, "diff-tree", "--stdin", "--root", "-r", "-m", "--name-only", "--",
                               BUNDLE_FILES).decode().splitlines():
@@ -208,7 +208,8 @@ def _texts_under_removed_keys(repo, main, commits, head):
     if not touched:
         return
     touched = list(dict.fromkeys(touched))
-    files = _objects(repo, {f"{at}:{bundle}{end}" for commit, bundle in touched for at in (commit, head, main) for end in SEALED_SUFFIXES})
+    files = _objects(repo, {f"{at}:{bundle}{end}" for commit, bundle in touched for at in (commit, head, main) for end in SEALED_SUFFIXES}
+                     | {f"{commit}^{n}:{bundle}.recipients" for commit, bundle in touched for n in (1, 2)})  # a list older than the range
     lists = {hashlib.sha256(data).hexdigest(): _keys(data) for name, (_, data) in files.items() if name.endswith(".recipients")}
     published = set(_git_output(repo, "log", "--full-history", "--no-show-signature", "--format=", "--root", "-m", "--raw", "--no-abbrev",
                                 main, "--", BUNDLE_FILES).split())  # the ids of every file of a bundle that main ever had

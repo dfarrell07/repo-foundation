@@ -421,6 +421,22 @@ class PrePush(HookCase):
         done = b.git("push", "-q", "origin", "change", "change:main")
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_pushed_edit_may_be_sealed_again_after_main_added_a_key_but_not_after_it_removed_one(self):
+        for name, listed, refused in (("added", "old key\nnew key\n", False), ("removed", "new key\n", True)):
+            with self.subTest(name):
+                self.bundle(self.a, "old key\n", f"text {name}")
+                self.a.ok("push", "-q", "--no-verify", "-f", "origin", "main")
+                b = self.clone(f"b-{name}")
+                b.ok("checkout", "-q", "-b", name)
+                self.bundle(b, "old key\n", f"edit {name}")
+                b.ok("push", "-q", "origin", name)
+                self.bundle(self.a, listed)
+                self.a.ok("push", "-q", "--no-verify", "origin", "main")
+                b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+                self.bundle(b, listed, f"edit {name}, sealed again")
+                done = b.git("push", "-q", "origin", name)
+                self.assertEqual(done.returncode != 0, refused, done.stderr)
+
     def test_a_key_change_merged_both_ways_with_main_is_judged_by_either_merge_base(self):
         self.bundle(self.a, "old keys\n", "text")
         self.a.ok("push", "-q", "origin", "main")
