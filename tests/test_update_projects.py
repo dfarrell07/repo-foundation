@@ -619,7 +619,8 @@ class UpdateProjects(unittest.TestCase):
         self.project("demo")
         tryouts = [self.project(name, topics=["foundation-first"]) for name in ("one", "two")]
         self.release("v0.0.2", {"docs/runs.md": "two"})
-        self.run_script()
+        self.assertEqual(self.run_script(), "".join(f"me/{name}: opened https://example.invalid/me/{name}/pull/{n}\n"  # and no line of copier's
+                                                    for n, name in enumerate(("one", "two"), 1)))
         self.assertEqual([p["repo"] for p in self.pulls()], ["me/one", "me/two"])
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], tryouts[0])
         self.assertEqual(self.run_script(), "")  # still waiting for the other one

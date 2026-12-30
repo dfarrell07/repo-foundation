@@ -142,7 +142,8 @@ def update(root, ref, carry_over=carry_over, changed=()):
                   if not (mine := Path(root) / rel).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
         blocks = {rel: found for rel in owned.BLOCKS if (found := owned.block(Path(root) / rel)) not in (None, owned.block(old / rel))}
         removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
-        cmd = [*drift.COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref, *(f"-d{a}" for a in changed)]
+        cmd = [*drift.COPIER, "update", "--trust", "--defaults", "--quiet", "--conflict", "inline", "--vcs-ref", ref,
+               *(f"-d{a}" for a in changed)]
         if ref != pinned or changed:
             if subprocess.run(cmd, cwd=root, check=False).returncode:
                 raise drift.SealError("copier update failed")
