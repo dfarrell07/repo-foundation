@@ -135,7 +135,8 @@ The name and the keys go to `main` in one change: a listed owner without a prima
 3. Commit `policy.toml` and the `.recipients` files, and get them merged to `main`, then pull.
 4. For each {{ unit_word }}, someone who could already open it checks the new keys' fingerprints with the new owner, runs `make approve
    {{ unit_word | upper }}=<unit id>`, then `make unlock`, `make seal` and `make lock` for each bundle. Only then can the new keys open it.
-5. The other computers run `make approve` after pulling, again after checking the keys.
+5. Commit the resealed bundles and get them to `main`; until the new owner pulls them, their keys open nothing.
+6. The other computers run `make approve` after pulling, again after checking the keys.
 
 ## An owner leaves
 

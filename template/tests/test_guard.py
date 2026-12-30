@@ -76,6 +76,19 @@ class Codex(GuardCase):
         self.assert_allowed("apply_patch", self.patch("Update File: notes/a.md", "Move to: notes/b.md"))
         self.assert_allowed("Edit", self.patch("Update File: notes/a.md"))  # Codex may name it Edit
         self.assert_blocked("apply_patch", {"command": "no headers"})
+        indented = self.patch("Add File: notes/a.md", "Delete File: notes/b.md")["command"].replace(
+            "*** Delete File: notes/b.md", "  *** Update File: policy.toml")
+        self.assert_blocked("apply_patch", {"command": indented})
+        self.assert_blocked("exec_command", {"cmd": f"apply_patch <<'EOF'\n{indented}EOF"})
+
+    def test_an_unlisted_tool_has_its_paths_checked_beside_its_command(self):
+        self.assert_blocked("mcp__files__text_editor", {"command": "create", "path": "policy.toml", "file_text": "x"})
+        self.assert_allowed("mcp__files__text_editor", {"command": "create", "path": "notes/a.md", "file_text": "x"})
+
+    def test_the_folder_a_command_runs_in_counts(self):
+        self.assert_blocked("exec_command", {"cmd": "rm pre-commit", "workdir": ".githooks"})
+        self.assert_blocked("exec_command", {"cmd": "rm python3", "workdir": ".venv/bin"})
+        self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
 
     def test_exec_command_and_any_tool_carrying_a_command_is_a_shell(self):
         self.assert_blocked("exec_command", {"cmd": "git commit --no-verify -m x"})
@@ -91,10 +104,13 @@ class Files(GuardCase):
         for path in (".venv/lib/python3.12/site-packages/x.pth", ".venv/bin/python3"):
             self.assert_blocked("Write", {"file_path": str(self.root / path)})
         for command in ("ln -sf /usr/bin/true .venv/bin/python3", "cp notes/a.md .venv/bin/python3", "rm .venv/bin/python3",
-                        "echo x > .venv/x.pth", "rm -rf .venv"):
+                        "echo x > .venv/x.pth", "rm -rf .venv", "/bin/cp notes/a.md .venv/bin/python3", "/bin/rm -rf .venv",
+                        "install -m755 notes/a.md .venv/bin/python3", "sed -i s/a/b/ .venv/pyvenv.cfg", "find .venv -delete",
+                        "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3"):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
-        for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt"):
+        for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt", ".venv/bin/pip install ruff",
+                        "sed -n 1p .venv/pyvenv.cfg", "cd .venv && ls"):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 

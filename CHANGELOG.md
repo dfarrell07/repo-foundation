@@ -12,7 +12,7 @@ The engine is shorter. What a project can notice:
   a label, or the owner's key listed twice). If a write fails midway, run it again.
 - A bundle whose `.recipients` file is gone is a problem that `make check` names, not a crash.
 - Unattended runs load only the project's settings (`setting_sources="project"`): an "always allow" answer saved in
-  `.claude/settings.local.json` no longer widens them. A project that relied on one puts the rule in `.claude/settings.json` or `allowed`.
+  `.claude/settings.local.json` no longer widens them, and a deny rule or hook there no longer applies to them. A project that relied on one puts the rule in `.claude/settings.json` or `allowed`.
 - The guard refuses writes into `.venv`, and the hooks' Python loads no site packages (`pre-commit` still does, for the project's own check).
 - The guard reads Codex's `apply_patch` and `exec_command`, and any unlisted tool that carries a command as a shell.
 - The guard still runs when `[repo]` in `policy.toml` holds something that is not text; before, it crashed and blocked every call.
