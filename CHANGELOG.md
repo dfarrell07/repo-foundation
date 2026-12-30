@@ -11,9 +11,12 @@ request lists what to look over.
 
 To do, only where it applies:
 - Before the update: remove a line of `.foundation-paths` that moves a workflow or the engine's `__init__.py`.
-- `AGENTS.md`: drop any list of files that waits for an owner from the project's part, and what the shared rules already say.
-- Pages of the project that link to `docs/restore-drill.md` (now `docs/keys-runbook.md`, "Backup and yearly drill") or name `make agent-key`.
-- GitHub ruleset: `Gate`, `Lint extra` and `Drift re-render` are steps of the one job `All Checks Pass` now. Require only that one.
+- `AGENTS.md`: drop any list of files that waits for an owner from the project's part, and what the shared rules already say. Make its own
+  numbered rules bullets: the numbers are the shared rules'.
+- What the project's own pages name and this release no longer has: the pull request lists it. `docs/restore-drill.md` is now
+  `docs/keys-runbook.md`, "Backup and yearly drill".
+- GitHub ruleset: `Gate`, `Lint extra` and `Drift re-render` are steps of the one job `All Checks Pass` now. Require only that one: any other
+  blocks every merge, and `make project-settings` in repo-foundation names it.
 - Code under `tools/`: `launch.py` no longer finds a module at the top of the repository (move it under `tools/`), nor runs
   `tools/__init__.py`, and `multiprocessing` needs the `fork` method there. Import the scan as `tools.foundation.scan`, not by its path;
   there, `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
@@ -27,7 +30,7 @@ To do, only where it applies:
 - `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
-An update puts back a shared file that a project edited and says "the project's edit of X was dropped". `make foundation-update V=<the
+An update puts back a shared file or block that a project edited and says "the project's edit of X was dropped". `make foundation-update V=<the
 release that the project has>` does only this.
 
 On each computer `make check` warns while the git hooks are not installed, or while a project with sealed data finds no `scan-words`, and says
@@ -43,11 +46,16 @@ What moved:
   adds `.codex/hooks.json` and trusts it there.
 - The guard goes on with a newer Python from PATH or Homebrew, not the one in `.venv`, where `python3` is older than 3.11 (a Mac's Dock or
   launchd finds only Apple's). The hook entry stays.
+- The guard goes on with a newer Python where `python3` is older than 3.11 (a Mac's Dock or launchd finds only Apple's). The hook entry stays.
+- Another answer to the template's questions comes later by a pull request too: `make change-answers NAME=<project> sealed=true` in
+  repo-foundation. It says whether the change loosens anything. The folder of sealed data stays once something is sealed.
 - `tools/foundation/policy.py` has the allow and deny lists of every project. `[files]` in `policy.toml` only adds to them.
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read, in a
   repository that must stay private). A project with the engine becomes `sealed` without `private_files` and keeps its lists and rules. One
   without it now gets the guard, the hooks, the scan and CI too, and `private_files`. The answers are in `tools/foundation/project.toml`.
-- The shared rules in `AGENTS.md` are a third shorter. `[repo] github` in `policy.toml` names the owners' GitHub accounts, whose pull requests agents
+- `docs/security.md` is a quarter shorter, and says of `policy.toml` what the guard does: an agent writes the line that it wants into the pull
+  request or its report, and a person puts it in. New in `AGENTS.md`: whoever merges watches CI on `main` and first repairs or reverts what broke.
+- The shared rules in `AGENTS.md` are shorter. `[repo] github` in `policy.toml` names the owners' GitHub accounts, whose pull requests agents
   merge; without it, the account that the repository belongs to.
 - `foundation.mk` has `help`, `install`, `check` and `test` too. The `Makefile`
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.

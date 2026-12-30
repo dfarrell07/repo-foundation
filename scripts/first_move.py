@@ -75,7 +75,8 @@ def own_rules(mine, old, _new, notes):
     steps = difflib.SequenceMatcher(None, was, lines, autojunk=False).get_opcodes()
     if {step[0] for step in steps} <= {"equal", "insert"}:
         return "".join(line for step, _, _, first, last in steps if step == "insert" for line in lines[first:last]).lstrip("\n"), old
-    notes.append("AGENTS.md: the project's own text is whole below the shared rules; cut what they already say")
+    notes.append("AGENTS.md: the project's own text is whole below the shared rules; cut what they already say, and make its numbered "
+                 "rules bullets")
     return mine.removeprefix(was[0]).lstrip("\n"), old
 
 
