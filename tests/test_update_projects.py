@@ -54,6 +54,14 @@ if path.count("/") == 2:
     done(found[0]) if found else sys.exit("gh: Not Found (HTTP 404)")
 name, rest = "/".join(path.split("/")[1:3]), path.split("/", 3)[3]
 mine = [p for p in pulls if p["repo"] == name]
+if rest == "vulnerability-alerts":
+    known = json.loads((state / "settings.json").read_text())
+    if body is None and name + "/alerts" not in known:
+        sys.exit("gh: Vulnerability alerts are disabled. (HTTP 404)")
+    if body is not None:
+        assert args[args.index("--method") + 1] == "PUT"
+        (state / "settings.json").write_text(json.dumps({{**known, name + "/alerts": True}}))
+    sys.exit()  # HTTP 204: nothing to print
 if rest.startswith(("rulesets", "actions/")):
     if name == "me/private":
         sys.exit("gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)")
@@ -873,7 +881,9 @@ class UpdateProjects(unittest.TestCase):
         self.other("unrelated", "")
         said = run(code=1)
         lines = [line for line in said.splitlines() if "me/private" not in line]
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), 10)
+        self.assertEqual([line.split(":")[0] for line in said.splitlines() if line.endswith(": GitHub's alerts for packages with a known hole are off")],
+                         ["me/foundation", "me/demo", "me/hooks-only", "me/private"])
         self.assertIn("me/hooks-only: ruleset foundation: main is missing: deletion, non_fast_forward, pull_request", lines)
         self.assertIn('me/demo: workflows of outside pull requests: approval_policy: "first_time_contributors", not "all_external_contributors"',
                       lines)
@@ -881,7 +891,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertNotIn("unrelated", said)
         self.assertEqual(settings(), {})
 
-        self.assertEqual(run("--apply").count(" (set now)\n"), 7)
+        self.assertEqual(run("--apply").count(" (set now)\n"), 11)
         self.assertNotIn("ruleset foundation", run())
         rules = {(key.split("/")[1], value["name"]): {rule["type"]: rule.get("parameters") for rule in value["rules"]}
                  for key, value in settings().items() if "rulesets" in key}
@@ -924,8 +934,8 @@ class UpdateProjects(unittest.TestCase):
         now = settings()
         checks = next(rule for rule in now[key]["rules"] if rule["type"] == "required_status_checks")["parameters"]["required_status_checks"]
         checks.reverse()
-        self.assertEqual({k: flat(v) if "rules" in v else v for k, v in now.items()},
-                         {k: flat(v) if "rules" in v else v for k, v in strict.items()})
+        self.assertEqual({k: flat(v) if "rulesets" in k else v for k, v in now.items()},
+                         {k: flat(v) if "rulesets" in k else v for k, v in strict.items()})
 
         rules = settings()
         key = next(key for key in rules if key.startswith("me/demo/rulesets/99"))

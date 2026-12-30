@@ -59,13 +59,14 @@ def run(*cmd, cwd=None, stdin=None, check=True):
 
 
 def api(path, *args, fields=None):
-    """A GitHub REST call through `gh`; `fields` are sent as JSON. None when there is no such thing."""
-    done = run("gh", "api", path, *args, *(["--input", "-"] if fields else []), stdin=json.dumps(fields) if fields else None, check=False)
+    """A GitHub REST call through `gh`; `fields` are sent as JSON. None: there is no such thing. True: yes, without a word (HTTP 204)."""
+    done = run("gh", "api", path, *args, *(["--input", "-"] if fields is not None else []),
+               stdin=None if fields is None else json.dumps(fields), check=False)
     if done.returncode:
-        if "HTTP 404" in done.stderr and not fields:
+        if "HTTP 404" in done.stderr and fields is None:
             return None
         raise UpdateError(f"gh api {path} failed: {done.stderr.strip()[-600:]}")
-    return json.loads(done.stdout or "null")
+    return json.loads(done.stdout) if done.stdout else True
 
 
 def sealed_off(tmp):

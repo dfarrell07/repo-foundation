@@ -33,8 +33,8 @@ repository), in `car` `git init -b main`, `make install`, `make gate`, commit, `
 
 `make project-settings` shows what the GitHub settings of this repository and the projects lack, and `APPLY=1` adds it: `main` takes only
 pull requests with a green `All Checks Pass` and needs nobody's approval, a release tag here cannot be moved or deleted, and workflows for
-a pull request from outside a public repository wait for an owner. It has rulesets of its own (`foundation: main`) and lowers nothing. A
-free account has no such rules for a private repository.
+a pull request from outside a public repository wait for an owner. GitHub alerts the owner to a known hole in a package that a
+project pins. It has rulesets of its own (`foundation: main`) and lowers nothing. A free account has no such rules for a private repository.
 
 ## Shared and project-owned files
 

@@ -37,6 +37,7 @@ Unlocked, the data lies only in `{{ units_dir }}/*/unlocked/`, which git ignores
 {% endif %}
 Dependabot proposes weekly bumps of the packages in `requirements-dev.txt`. The workflows and the tools' pins (`requirements-drift.txt`,
 `-lint.txt`) are shared files, so Dependabot does not bump them: their bumps come with a release of repo-foundation, which audits them.
+GitHub alerts the owner to a known hole in any of them, also while no newer version mends it.
 
 ## Limits
 
