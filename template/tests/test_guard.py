@@ -78,6 +78,7 @@ class Spellings(GuardCase):
             "rm -rf .[c]laude", "rm -rf priv*", "rm -rf tool?", "rm -f t*/f*/g*.py", "rm -f houses/h/s[e]aled/*.age",
             "rm -f pol''icy.toml", 'rm -rf .cl"a"ude', "rm -rf pri\\vate", "rm -f polic{y,y}.toml", "rm -rf .{claude,githooks}",
             "perl -pi -e s/a/b/ p[o]licy.toml", "true && mv pol?cy.toml /tmp/x",
+            "rm $PWD/pol*.toml", 'rm -f "$PWD"/p[o]licy.toml', "rm ${PWD}/*.toml",
         ):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})

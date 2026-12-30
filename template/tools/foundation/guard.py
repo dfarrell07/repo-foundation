@@ -765,6 +765,7 @@ def expanded(word, cwd):
     paths, globbed = [], False
     for spelled in braced(word.pattern):
         spelled = re.sub(r"\[\[:\w+:\]\]", "?", spelled.translate(PLAIN_BRACES)).replace("[^", "[!")
+        spelled = re.sub(r"^\$(PWD|\{PWD\})(?=/|$)", lambda _: glob.escape(cwd), spelled)
         if spelled.startswith("~"):
             spelled = os.path.expanduser(spelled)
         matches = []
