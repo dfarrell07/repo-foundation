@@ -802,13 +802,19 @@ def backup(root, dest):
     root, dest = Path(root).resolve(), Path(dest).resolve()
     if dest == root or root in dest.parents:
         raise SealError("the backup folder must be outside the repository")
+    sources = sorted(src for src in (root / units_dir(root)).glob("*/sealed/*") if src.suffix in SEALED_SUFFIXES)
+    for src in sources:  # before the first copy: a link would put what it points to, maybe plaintext, in the backup
+        if src.parent.is_symlink() or src.parent.parent.is_symlink() or src.is_symlink() or not src.is_file():
+            raise SealError(f"{src.relative_to(root).as_posix()} is a link or not a plain file: only ciphertext belongs in sealed/")
+        if src.suffix == ".age" and not src.read_bytes().startswith(MAGIC):
+            raise SealError(f"{src.relative_to(root).as_posix()} is not age ciphertext (plaintext?): not backing it up")
     dest.mkdir(parents=True, exist_ok=True)
     sums = []
-    for src in sorted((root / units_dir(root)).glob("*/sealed/*")):
-        if src.suffix not in SEALED_SUFFIXES:
-            continue
+    for src in sources:
         rel = src.relative_to(root).as_posix()
         target = dest / rel
+        if dest not in target.parent.resolve().parents and target.parent.resolve() != dest:  # resolve follows the links that exist
+            raise SealError(f"{target.parent} leads outside the backup folder (a link?): not copying there")
         target.parent.mkdir(parents=True, exist_ok=True)
         _replace(target, src.read_bytes())
         sums.append(f"{file_sha(target)}  {rel}")
