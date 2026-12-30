@@ -21,8 +21,8 @@ The files under `_skip_if_exists` in [copier.yml](copier.yml) (`policy.toml`, `M
 `.claude/settings.json` and others) are written once and belong to the project.
 
 A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with
-one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks
-and tests cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
+one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks,
+workflows and tests cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
 the manifest too, so an edit of it shows as drift.
 
 ## Updating

@@ -32,7 +32,7 @@ install-git: ## set core.fsync committed, core.hooksPath .githooks and make ever
 	@# repository's core.hooksPath shadows.
 	@for h in commit-msg prepare-commit-msg pre-commit pre-push chain; do [ -x ".githooks/$$h" ] || { echo "install-git: .githooks/$$h is missing" >&2; exit 1; }; done
 
-# The same scan as the pre-push hook, over the commits BASE..HEAD (CI runs it with a pull request's base and head).
+# The same scan as the pre-push hook, over the commits BASE..HEAD (CI calls the engine for it, with a pull request's base and head).
 scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
 	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
 
@@ -45,7 +45,8 @@ foundation-update: ## [V=vX.Y.Z]  copier update on a clean tree, then show how p
 
 # Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent|inventory. Key steps need a person at a terminal.
 RUN = $(PY) -I -P tools/foundation/launch.py
-F = $(RUN) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
+# -S: a package in .venv cannot run code of its own at the start of a command that opens or seals data
+F = $(RUN:-P=-P -S) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 # FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment
 typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
 

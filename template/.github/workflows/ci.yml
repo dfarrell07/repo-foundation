@@ -30,7 +30,7 @@ jobs:
           python-version: '3.12'
       - name: Install age for the sealed-bundle tests
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age shellcheck
-      - name: Check the shared files, the tracked paths and the sealed bundles (before any file runs that an agent may merge)
+      - name: Check the shared files, the tracked paths and the sealed bundles (before anything of the project runs)
         run: |
           sh .githooks/manifest check
           python -I -P tools/foundation/launch.py tools.foundation check
@@ -103,7 +103,7 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-drift.txt
       - name: Render the template at the pinned commit and compare the shared files
-        run: make drift-rerender
+        run: .venv/bin/python -I -P tools/foundation/launch.py tools.foundation drift-rerender
 
   all-checks-pass:
     name: All Checks Pass

@@ -75,6 +75,8 @@ def violations(paths, files_policy, root=None):
             out.append(f"{p}: denied by policy (make reads it before Makefile)")
         elif low.startswith(".venv/"):
             out.append(f"{p}: denied by policy (each checkout makes its own .venv, and what is in it runs with every command)")
+        elif "unlocked" in low.split("/")[:-1]:  # whatever the pull request's own policy.toml says
+            out.append(f"{p}: denied by policy (unlocked data is never committed)")
         elif any(_match(d, low) for d in deny):
             out.append(f"{p}: denied by policy")
         elif not any(_match(a, low) for a in allow):

@@ -30,7 +30,7 @@ elif [ -e "$map" ]; then
         if [ -z "$to" ] || [ -n "$extra" ]; then
             echo "manifest: $map: want 'template-path project-path', got: $from $to $extra" >&2; exit 1
         fi
-        case $from in .githooks/*) echo "manifest: $map: $from cannot be mapped" >&2; exit 1 ;; esac
+        case $from in .githooks/*|.github/*|tools/foundation/__init__.py) echo "manifest: $map: $from cannot be mapped" >&2; exit 1 ;; esac
         case /$to/ in
         //*|*/../*|*/-*) echo "manifest: $map: unsafe target $to" >&2; exit 1 ;;
         esac
@@ -85,6 +85,10 @@ check)
         printf '%s\n' "$now" | diff "$manifest" - >&2  # the recorded template line shows as removed: ignore it
         exit 1
     fi
+    for path in tools/foundation/*; do  # Python would take a folder scan/ for scan.py
+        case $path in */__pycache__|*'*') continue ;; esac
+        printf '%s\n' "$paths" | grep -qxF "$path" || { echo "manifest: $path is not a file of the engine" >&2; exit 1; }
+    done
     # git skips a hook that is not executable, without a word. Only in a checkout: a scratch copy may lie on a disk that runs nothing.
     if [ -e .git ]; then
         for path in $paths; do

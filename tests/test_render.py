@@ -732,7 +732,7 @@ class Render(unittest.TestCase):
     def test_ci_runs_the_range_scan_on_full_history(self):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        # the engine alone, and before `make gate` or an install runs anything that an agent may merge
+        # the engine alone, and before `make gate` or an install runs anything of the project
         order = [ci.index(x) for x in ("manifest check", "launch.py tools.foundation check", "launch.py tools.foundation scan-range", "pip install", "make gate")]
         self.assertEqual(order, sorted(order))
         self.assertIn("fetch-depth: 0", ci.split("lint-extra:")[0])
@@ -926,6 +926,51 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("is not a GitHub template", done.stderr)
 
+    def test_a_pull_request_moves_the_pin_only_to_a_newer_release(self):
+        for name in ("v0.0.2", "side", "v0.0.3"):  # `side` is a branch, v0.0.3 a tag that never reached the template's main
+            if name != "v0.0.2":
+                sh(["git", "checkout", "-q", "-B", "side", "v0.0.2"], self.tpl)
+            sh(["git", "commit", "-q", "--allow-empty", "-m", name], self.tpl)
+            if name != "side":
+                sh(["git", "tag", name], self.tpl)
+        sh(["git", "checkout", "-q", "main"], self.tpl)
+        dest = self.copy("demo", project_name="demo")
+        answers = dest / ".copier-answers.yml"
+        text = answers.read_text()
+        for pinned, new, fine in (("v0.0.1", "v0.0.2", True), ("v0.0.2", "v0.0.1", False), ("v0.0.2", "side", False), ("v0.0.2", "v0.0.3", False),
+                                  ("side", "side", True)):
+            with self.subTest(pinned=pinned, new=new):
+                answers.write_text(re.sub(r"_commit: .*", f"_commit: {pinned}", text))
+                sh(["git", "add", "-A"], dest)
+                sh(["git", "commit", "-q", "--allow-empty", "-m", pinned], dest)
+                sh(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], dest)
+                answers.write_text(re.sub(r"_commit: .*", f"_commit: {new}", text))
+                done = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False)
+                self.assertEqual(done.returncode == 0, fine, done.stderr)
+                self.assertEqual("is not shown to be a release" in done.stderr, not fine, done.stderr)
+
+    def test_a_folder_that_python_would_take_for_an_engine_file_is_refused(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "foundation" / "__pycache__").mkdir(exist_ok=True)
+        sh(["sh", ".githooks/manifest", "check"], dest)
+        (dest / "tools" / "foundation" / "scan").mkdir()
+        done = sh(["sh", ".githooks/manifest", "check"], dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("tools/foundation/scan is not a file of the engine", done.stderr)
+
+    def test_unlocked_data_is_refused_whatever_the_policy_says(self):
+        dest = self.copy("demo", project_name="demo")
+        policy = dest / "policy.toml"
+        policy.write_text(policy.read_text().replace('"**/unlocked/**", ', ""))
+        self.assertNotIn("unlocked/", policy.read_text().split("deny =", 1)[1].split("]", 1)[0])
+        note = dest / "units" / "a" / "Unlocked" / "human" / "x.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("x\n")
+        sh(["git", "add", "-f", "-A"], dest)
+        done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unlocked data is never committed", done.stdout + done.stderr)
+
     def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
@@ -1018,7 +1063,7 @@ class Render(unittest.TestCase):
         dest = self.copy("demo", project_name="demo")
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("drift-rerender:", ci)
-        self.assertIn("run: make drift-rerender", ci)
+        self.assertIn("launch.py tools.foundation drift-rerender", ci)
         self.assertRegex(ci, r"needs: \[[^\]]*drift-rerender[^\]]*\]")
         self.assertIn("requirements-drift.txt", (dest / ".foundation-managed").read_text())
         self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
@@ -1110,11 +1155,12 @@ class Render(unittest.TestCase):
             shutil.copy(dest / "tools" / "foundation" / "runs.py", dest / "alt" / "runs.py")
         self.map_fails("demo", "tools/foundation/runs.py alt/runs.py\n", both)
 
-    def test_path_map_refuses_githooks_paths(self):
-        def moved(dest):
-            (dest / "alt").mkdir()
-            shutil.copy(dest / ".githooks" / "manifest", dest / "alt" / "m")
-        self.map_fails("demo", ".githooks/manifest alt/m\n", moved)
+    def test_path_map_refuses_a_hook_a_workflow_and_the_init_file_of_the_engine(self):
+        for name, path in (("a", ".githooks/manifest"), ("b", ".github/workflows/ci.yml"), ("c", "tools/foundation/__init__.py")):
+            def moved(dest, path=path):
+                (dest / "alt").mkdir()
+                shutil.copy(dest / path, dest / "alt" / "m")
+            self.map_fails(name, f"{path} alt/m\n", moved)
 
     def test_path_map_refuses_unsafe_targets(self):
         def gone(dest):
