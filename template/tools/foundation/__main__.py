@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import drift, guard, history, policy, scan, seal
+from . import drift, guard, history, owned, policy, scan, seal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -136,14 +136,15 @@ def cmd_drift_rerender(_args):
 
 
 def cmd_foundation_update(args):
-    """Update the shared files from repo-foundation, then show how the files copier never overwrites differ from the new template."""
-    diff = drift.update(ROOT, args.ref)
-    print("foundation-update: the shared files are updated and foundation.manifest rewritten. Review `git diff`, run make gate, commit.")
-    print("copier never overwrites policy.toml, Makefile, .claude/settings.json, AGENTS.md and the other project-owned files, so a")
-    print("new rule in them is not applied. Their differences from a fresh render of the new release (- is yours, + is the template's):")
-    print("".join(diff) if diff else "  none")
-    print("Take over by hand what you want (docs/keys-runbook.md, section 'Update the foundation').")
-    return 0
+    """Take a release of repo-foundation into the working tree."""
+    done = drift.update(ROOT, args.ref)
+    print("foundation-update: done. Review `git diff`, run make gate, commit.")
+    if done.kept:
+        print(f"Kept, since the project changed the same lines (the release's change to them follows): {', '.join(done.kept)}")
+        print(done.diff)
+    for problem in done.problems:
+        print(f"to fix, by taking the release's version: {problem}", file=sys.stderr)
+    return 1 if done.problems else 0
 
 
 def cmd_scan_message(args):
@@ -319,10 +320,11 @@ def cmd_approve(args):
 
 
 def cmd_check(_args):
-    """What must hold whatever the project's own check does (CI runs this one first)."""
+    """What must hold whatever the project's own check does (`make check` and CI run this one first)."""
     problems = policy.violations(policy.tracked(ROOT), policy.load(ROOT / "policy.toml")["files"], ROOT) + check_all(ROOT)
-    if problems:
-        print("\n".join(problems))
+    problems += owned.settings_problems(ROOT)
+    for problem in problems:
+        print(problem, file=sys.stderr)
     return 1 if problems else 0
 
 

@@ -3,6 +3,7 @@
 .DEFAULT_GOAL := help
 PY ?= .venv/bin/python
 PYTHON ?= python3
+RUN = $(PY) -I -P tools/foundation/launch.py
 
 .PHONY: help install gate drift lint{% if with_engine %} check test lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-inventory add-yubikey remove-owner remove-key recovery-key agent-key verify-backup{% endif %}
 
@@ -32,8 +33,9 @@ lint: ## {% if with_engine %}ruff check on tools and tests, {% endif %}shellchec
 {% endif %}	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
 	else echo "lint: shellcheck is not installed, skipped here{% if with_engine %} (CI runs it){% endif %}"; fi
 
-{% if with_engine %}check: ## policy and project checks (what the pre-commit hook and CI run)
-	$(PY) -I -P tools/foundation/launch.py tools.{{ package }} check
+{% if with_engine %}check: ## the engine's checks and the project's own
+	$(RUN) tools.foundation check
+	$(RUN) tools.{{ package }} check
 
 test: ## unit tests
 	$(PY) -m unittest discover -s tests
@@ -65,13 +67,12 @@ scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in 
 drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI job drift-rerender)
 	$(RUN) tools.foundation drift-rerender
 
-foundation-update: ## [V=vX.Y.Z]  copier update on a clean tree, then show how policy.toml, Makefile, .claude/settings.json ... differ from the template
+foundation-update: ## [V=vX.Y.Z]  take a release into this clean working tree (owner; it usually comes as a pull request)
 	$(RUN) tools.foundation foundation-update $(if $(V),--ref "$(V)")
 
 {% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
 UNIT ?= $({{ unit_word | upper }})
 {% endif %}# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|agent|inventory. Key steps need a person at a terminal.
-RUN = $(PY) -I -P tools/foundation/launch.py
 # -S: a package in .venv cannot run code of its own at the start of a command that opens or seals data
 F = $(RUN:-P=-P -S) tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 # FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment

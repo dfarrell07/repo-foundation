@@ -7,9 +7,15 @@ newest first. A release that changed no shared file says so, and needs no diff r
 
 Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating").
 
-A release no longer needs an edit by hand:
+A release no longer needs an edit by hand.
+- `AGENTS.md`, `.gitignore` and `.gitattributes` have a marked block that an update rewrites and CI compares. The rest is the project's; in
+  `AGENTS.md`, a stricter rule there holds. A project can no longer do without one of the three.
+- An update puts the shared deny rules and the guard's hook (`tools/foundation/settings.json`) into `.claude/settings.json`, takes out those that
+  the template dropped, and adds no permission. `make check` fails while one is missing, or where the file sets `defaultMode`
+  or `disableAllHooks`; `tests/test_guard.py` no longer looks at it.
 - `SECURITY.md`, `CLAUDE.md` (one line, `@AGENTS.md`), `requirements-lint.txt` and `requirements-audit.txt` are shared files now, which an update
   rewrites; Dependabot leaves the two pins alone (`exclude-paths`). `requirements-lint.in` and `requirements-audit.in` are gone.
+- `make check` runs the engine's check before the project's own.
 - `help`, `install`, `check` and `test` are in `foundation.mk`, which the `Makefile` includes last, so the shared recipe wins over one of the same
   name; a prerequisite (`check: my-check`) still adds to it. Without the engine, `lint`, `drift` and `gate` are there too.
 - The allow and deny lists that every project has are in `tools/foundation/policy.py`; `[files]` in `policy.toml` holds only what the project adds.
@@ -37,7 +43,7 @@ The engine is shorter. What a project can notice:
 - `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
 - Agents merge pull requests after a review panel and green CI, whatever files they touch, updates of this template included. An owner merges
   only what lets agents do something that is refused today, protects sealed data or keys less, or changes who can open them; with the engine, every
-  pull request says so in a line `Loosens: ...` (`docs/security.md`, Limits). The owner of all projects decided this for all of them. `AGENTS.md` is the project's: take over rules 4 and 5 and the section "Updating from the template" by hand, and drop any list of files there that waits for an owner.
+  pull request says so in a line `Loosens: ...` (`docs/security.md`, Limits). The owner of all projects decided this for all of them. Drop any list of files that waits for an owner from the project's part of `AGENTS.md`.
 - CI refuses a pull request that moves `_commit` in `.copier-answers.yml` to anything but a newer release of the template.
 - A file or folder in `tools/foundation/` that is not the template's fails
   `make drift` (Python takes a folder `scan/` for `scan.py`), `.foundation-paths` cannot move a workflow or the
@@ -46,7 +52,6 @@ The engine is shorter. What a project can notice:
 - CI checks the shared files, the tracked paths, the sealed bundles and the commits with the engine alone, before anything the project owns runs.
 - `launch.py` finds only the `tools` folder of the repository, no other file at its top (a project that imports one from there moves it under
   `tools/`), and no longer runs `tools/__init__.py`. Code that starts Python processes with `multiprocessing` needs the `fork` method there. A tracked `.venv/` is refused. make never rebuilds the `Makefile` from a `Makefile.sh`.
-- `tests/test_guard.py` expects the `Bash(make add-inventory:*)` deny rule in `.claude/settings.json` (a hand-merge since v0.5.5).
 
 Sealing:
 - While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass; before, they failed. The removed key opens
@@ -93,7 +98,7 @@ Guard:
 - A tool that the guard does not know counts as writing unless its name says that it reads, so `mcp__fs__copy` or `mcp__fs__update` no
   longer reaches the settings, the engine or a sealed bundle. It may be given the folder of a worktree (`EnterWorktree`).
 - A refused heredoc says what to do: write the file in a call of its own with the Write tool.
-- `.claude/settings.json` gained deny rules for `make approve-trust`, `remove-key`, `remove-owner` and `foundation-update`: take them over.
+- `.claude/settings.json` gained deny rules for `make approve-trust`, `remove-key`, `remove-owner` and `foundation-update`.
 
 ## v0.5.8 (from v0.5.7)
 

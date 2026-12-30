@@ -2309,7 +2309,9 @@ class Drift(unittest.TestCase):
             if "copier" not in cmd:
                 return real(cmd, **kwargs)
             ran.append(cmd)
-            return subprocess.CompletedProcess(cmd, 1, "", "")
+            if "copy" in cmd:  # the render of the pinned release, before the update
+                Path(cmd[-1]).mkdir()
+            return subprocess.CompletedProcess(cmd, "update" in cmd, "", "")
 
         with mock.patch.dict(os.environ, {"CI": ""}), mock.patch.object(drift.subprocess, "run", fake):
             try:
@@ -2342,7 +2344,7 @@ class Drift(unittest.TestCase):
         self.committed_answers(repo, f"v0.5.0-1-g{new[:7]}")
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
             ran, raised = self.run_update("main")
-            self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "main"]], raised)
+            self.assertEqual([c[-2:] for c in ran if "update" in c], [["--vcs-ref", "main"]], raised)
             ran, raised = self.run_update("v0.4.0")
             self.assertEqual(ran, [])
             self.assertIn("is not shown to be newer than the pinned", raised)
@@ -2352,7 +2354,7 @@ class Drift(unittest.TestCase):
             for tag in ("v0.10.0", "v1.0.0rc1", "other"):
                 self.git("tag", tag, at=repo)
             ran, raised = self.run_update()
-            self.assertEqual([c[-2:] for c in ran], [["--vcs-ref", "v0.10.0"]], raised)
+            self.assertEqual([c[-2:] for c in ran if "update" in c], [["--vcs-ref", "v0.10.0"]], raised)
             (self.root / "unsaved").write_text("x\n")
             ran, raised = self.run_update("main")
             self.assertEqual(ran, [])

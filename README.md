@@ -17,8 +17,19 @@ git hooks) and `make gate`.
 Shared files are listed in the generated `.foundation-managed` and hashed in `foundation.manifest`. Change them here, not in the copy: an
 edit there fails the drift check. What each check covers and where it runs is in the generated `docs/security.md`.
 
-The files under `_skip_if_exists` in [copier.yml](copier.yml) (`policy.toml`, `Makefile`, `.gitignore`, `requirements-dev.txt`,
-`.claude/settings.json` and others) are written once and belong to the project.
+The files under `_skip_if_exists` in [copier.yml](copier.yml) are written once and belong to the project. Those that the template has a part
+in are split, so that no release needs an edit by hand ([owned.py](template/tools/foundation/owned.py)):
+
+| File | The template's part | The project's part |
+| --- | --- | --- |
+| `AGENTS.md`, `.gitignore`, `.gitattributes` | the marked block; an update rewrites it, CI compares it | the rest |
+| `.claude/settings.json` | the deny rules and the hook in `tools/foundation/settings.json`; an update adds and retires them, `make check` finds a missing one | every other line; an update never adds a permission |
+| `policy.toml` | the allow and deny lists in `tools/foundation/policy.py` | its own patterns, words, hosts and owners |
+| `Makefile` | the recipes in `foundation.mk`, which it includes last | its own targets |
+| `requirements-dev.txt`, `.github/dependabot.yml`, `README.md`, `docs/decisions.md`, `tools/<package>/` | a first version | all of it |
+
+What a release changes in `policy.toml`, `Makefile`, `requirements-dev.txt` or `.github/dependabot.yml` goes in where the project did not
+change the same lines. So a release must work with the project's version of these four: put what it needs into a shared file.
 
 A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with
 one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks,
@@ -39,10 +50,9 @@ scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone o
 next run tries again. `DRY_RUN=1` opens nothing. It is not a workflow in each project: GitHub's token there may not change workflow files,
 and its pull requests start no CI.
 
-By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` runs `copier update`, then prints how the project-owned files
-differ from a fresh render, because copier never overwrites those: take over by hand what you want. [CHANGELOG.md](CHANGELOG.md) names, for
-each release, the shared files that changed and what to hand-merge. A project that does not use the engine runs `copier update --trust`
-itself, or compares its files with the hash list of `make release-notes FROM=vA TO=vB HASHES=1` (to compare with
+By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has.
+[CHANGELOG.md](CHANGELOG.md) names, for each release, what a project notices. A project that does not use the engine takes the pull request
+too, or compares its files with the hash list of `make release-notes FROM=vA TO=vB HASHES=1` (to compare with
 `git show vB:template/<path>`).
 
 The update and `make drift-rerender` (CI) render only a GitHub source (`gh:owner/name` or `https://github.com/owner/name`) at a plain ref,

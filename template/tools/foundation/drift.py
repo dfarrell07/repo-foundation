@@ -3,14 +3,15 @@
 person who edits a shared file and runs `sh .githooks/manifest update --force` passes it, and this check does not. CI runs it
 (`make drift-rerender`). Needs copier (`requirements-drift.txt`) and a way to reach the template's source (`_src_path`)."""
 
-import difflib
 import os
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
+from . import owned
 from .seal import SealError
 
 
@@ -82,8 +83,9 @@ def unmappable(root, rel, to):
 
 
 def compare(root, fresh):
-    """Problems: a shared file of the fresh render that is missing in this checkout or differs from it, and `.foundation-managed`
-    itself. A file a `.foundation-paths` map keeps elsewhere is compared at its mapped path, under the rules of the manifest check."""
+    """Problems: a shared file (or the shared block of one) of the fresh render that is missing in this checkout or differs from it, and
+    `.foundation-managed` itself. A file a `.foundation-paths` map keeps elsewhere is compared at its mapped path, under the rules of the
+    manifest check."""
     where = mapped(root)
     problems = []
     for rel, to in sorted(where.items()):
@@ -100,6 +102,9 @@ def compare(root, fresh):
             problems.append(f"{rel}: not in the template at the pinned commit")
         elif mine.read_bytes() != theirs.read_bytes():
             problems.append(f"{rel}: differs from the template at the pinned commit")
+    for rel in owned.BLOCKS:
+        if owned.block(Path(root) / rel) != owned.block(Path(fresh) / rel):
+            problems.append(f"{rel}: its shared block differs from the template at the pinned commit")
     return problems
 
 
@@ -176,7 +181,7 @@ def rerender(root):
     """Problems after rendering the template again at the commit named in .copier-answers.yml; raises SealError when the render fails."""
     with tempfile.TemporaryDirectory() as tmp:
         # tasks are skipped: the render runs no code of the template; --trust is only what copier asks for a template that has tasks
-        fresh = fresh_render(root, tmp)
+        fresh = fresh_render(root, Path(tmp) / "fresh")
         check_release(root)
         return compare(root, fresh)
 
@@ -194,23 +199,17 @@ def check_release(root):
         raise SealError(f"drift: {commit} is not shown to be a release of the template that is newer than origin/main's {pinned}; refusing")
 
 
-# Files copier writes once and never touches again (copier.yml `_skip_if_exists`); an update shows how each differs from a fresh render.
-PROJECT_OWNED = ("policy.toml", "Makefile", ".claude/settings.json", ".gitignore", "AGENTS.md", ".gitattributes",
-                 ".github/dependabot.yml", "requirements-dev.txt")
-
-
 COPIER = [sys.executable, "-P", "-m", "copier"]  # -P: not a copier.py or yaml.py at the top of the repository
 
 
-def fresh_render(root, tmp):
-    """Render the template at the commit now named in .copier-answers.yml, with tasks skipped, into `tmp`; returns that folder."""
+def fresh_render(root, fresh):
+    """Render the template at the commit now named in .copier-answers.yml, with tasks skipped, into the new folder `fresh`; returns it."""
     answers = read_answers(root)
     src, commit = answers.get("_src_path"), answers.get("_commit")
     if not src or not commit:
         raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
     check_source(src, commit)
     check_source_unchanged(root, src, commit)
-    fresh = Path(tmp) / "fresh"
     cmd = [*COPIER, "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
     try:
@@ -220,19 +219,6 @@ def fresh_render(root, tmp):
     if done.returncode:
         raise SealError(f"drift: copier could not render {src} at {commit}:\n{done.stderr[-1500:]}")
     return fresh
-
-
-def kept_file_diffs(root, fresh):
-    """Unified diffs (this checkout -> a fresh render) of the files copier never overwrites, empty ones left out."""
-    out = []
-    for rel in PROJECT_OWNED:
-        mine, theirs = Path(root) / rel, Path(fresh) / rel
-        if not theirs.is_file():
-            continue
-        old = mine.read_text(errors="replace").splitlines(keepends=True) if mine.is_file() else []
-        new = theirs.read_text(errors="replace").splitlines(keepends=True)
-        out += list(difflib.unified_diff(old, new, f"{rel} (this project)", f"{rel} (fresh render)"))
-    return out
 
 
 def clone_url(src):
@@ -265,10 +251,16 @@ def descends(src, *refs):
     return True
 
 
-def update(root, ref=None):
-    """`copier update` to `ref`, or to the newest release, on a clean tree (conflicts marked inline), then the diff of the files copier
-    keeps against a fresh render of that release. Returns the diff lines. The update changes the working tree only: review it and commit it
-    yourself."""
+class Update(NamedTuple):
+    problems: list  # shared files that do not match the release
+    taken: list  # files of the project that took the release's change
+    kept: list  # files of the project that changed the same lines and stay as they are
+    diff: str  # what the release changed in these (the template's text only)
+
+
+def update(root, ref=None, carry_over=owned.carry_over):
+    """`copier update` to `ref`, or to the newest release, on a clean tree (conflicts marked inline), then the release's part in the files
+    that copier leaves alone (owned.py). It changes the working tree only: review it and commit it yourself."""
     answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
     src, pinned = answers.get("_src_path"), answers.get("_commit")
     check_source(src, pinned)
@@ -278,13 +270,24 @@ def update(root, ref=None):
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")
+    if (Path(root) / "foundation.manifest").is_symlink():  # the template's task writes to it
+        raise SealError("foundation-update: foundation.manifest is a symlink")
     ref = ref or newest_release(src)
     if not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
         raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
                         "must be reachable); refusing a possible downgrade of the guard and the engine")
-    cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref]
-    done = subprocess.run(cmd, cwd=root, check=False)
-    if done.returncode:
-        raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
     with tempfile.TemporaryDirectory() as tmp:
-        return kept_file_diffs(root, fresh_render(root, tmp))
+        old = fresh_render(root, Path(tmp) / "old")
+        removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
+        cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref]
+        if subprocess.run(cmd, cwd=root, check=False).returncode:
+            raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
+        new = fresh_render(root, Path(tmp) / "new")
+        needed = {*listed(new, ".foundation-managed"), *owned.BLOCKS, owned.SETTINGS}
+        for rel in removed:  # copier writes a file of the project's own again that the project removed
+            if rel not in needed:
+                (Path(root) / rel).unlink(missing_ok=True)
+        taken, kept = carry_over(root, old, new)
+        diff = "".join(subprocess.run(["git", "diff", "--no-index", "--no-prefix", "--", f"old/{rel}", f"new/{rel}"], cwd=tmp, check=False,
+                                      capture_output=True, text=True).stdout for rel in kept if not rel.endswith(".txt"))
+        return Update(compare(root, new), taken, kept, diff)

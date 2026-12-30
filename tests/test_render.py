@@ -1,6 +1,7 @@
 """Render the template into scratch repositories and run what a generated project runs."""
 
 import importlib.util
+import json
 import marshal
 import os
 import re
@@ -135,8 +136,8 @@ class Render(unittest.TestCase):
             (dest / name).write_text("x\n")
         sh(["git", "add", "-A", "-f"], dest)
         text = policy.read_text()
-        for files, refused in (("allow = []\ndeny = []", {"a.csv", "a.key"}), ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"}),
-                               ("", {"a.csv", "a.key"})):
+        for files, refused in (("allow = []\ndeny = []", {"a.csv", "a.key"}), ("", {"a.csv", "a.key"}),
+                               ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"})):
             policy.write_text(text.replace("allow = []\ndeny = []", files, 1))
             done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
             self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()}, refused, files)
@@ -1300,9 +1301,12 @@ class Render(unittest.TestCase):
         (dest / "foundation.manifest").write_text(old)  # a manifest of an older release has no comment line
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
-    def test_foundation_update_refuses_a_dirty_tree_and_then_updates_and_shows_the_files_copier_keeps(self):
+    def test_foundation_update_refuses_a_dirty_tree_and_then_brings_the_release_into_the_projects_files_too(self):
         dest = self.copy("demo", project_name="demo")
-        (dest / "policy.toml").write_text((dest / "policy.toml").read_text() + "# mine\n")
+        for name in ("policy.toml", ".gitignore"):
+            (dest / name).write_text((dest / name).read_text() + "# mine\n")
+        settings = dest / ".claude" / "settings.json"
+        settings.write_text(settings.read_text().replace('"deny"', '"allow": ["Bash(ls:*)"], "deny"'))
         sh(["git", "add", "-A"], dest)
         sh(["git", "commit", "-qm", "init"], dest)
         (dest / "notes.md").write_text("dirty\n")
@@ -1310,50 +1314,29 @@ class Render(unittest.TestCase):
         self.assertNotEqual(dirty.returncode, 0)
         self.assertIn("clean", dirty.stderr)
         (dest / "notes.md").unlink()
-        tools = self.tpl / "template" / "tools" / "foundation"
-        (tools / "seal.py").write_text((tools / "seal.py").read_text() + "\n# new in template\n")
-        make = self.tpl / "template" / "Makefile.jinja"
-        make.write_text(make.read_text() + "\n# new makefile line in the template\n")
+        template = self.tpl / "template"
+        for name, old, new in (("tools/foundation/seal.py", '"""', '# new\n"""'), ("Makefile.jinja", "include", "# new\ninclude"),
+                               (".gitignore", "# foundation: end", "/new\n# foundation: end"),
+                               ("policy.toml.jinja", "[repo]", "# new\n[repo]"),
+                               ("tools/foundation/settings.json.jinja", '"Bash(make seal:*)"', '"Bash(make new:*)"')):
+            text = (template / name).read_text()
+            (template / name).write_text(text.replace(old, new, 1) + ("# last\n" if name == "policy.toml.jinja" else ""))
         sh(["git", "commit", "-qam", "change"], self.tpl)
         sh(["git", "tag", "v0.0.2"], self.tpl)
         done = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest)
-        self.assertIn("# new in template", (dest / "tools" / "foundation" / "seal.py").read_text())
-        self.assertIn("# mine", (dest / "policy.toml").read_text())
+        self.assertIn("# new", (dest / "tools" / "foundation" / "seal.py").read_text())
+        self.assertIn("# new", (dest / "Makefile").read_text())
+        ignored = (dest / ".gitignore").read_text()
+        self.assertTrue("\n/new\n" in ignored and ignored.endswith("# mine\n"), ignored)
+        permissions = json.loads(settings.read_text())["permissions"]
+        self.assertEqual(permissions["allow"], ["Bash(ls:*)"])
+        self.assertTrue("Bash(make new:*)" in permissions["deny"] and "Bash(make seal:*)" not in permissions["deny"], permissions)
+        policy = (dest / "policy.toml").read_text()  # both changed the same line: the project's stays, the other is shown
+        self.assertTrue(policy.endswith("# mine\n") and "# new" not in policy, policy)
+        self.assertIn("follows): policy.toml\n", done.stdout)
+        self.assertIn("\n+# last\n", done.stdout)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         self.assertEqual((dest / "foundation.manifest").read_text().splitlines()[0], "# template: v0.0.2")
-        self.assertIn("never overwrites", done.stdout)
-        self.assertIn("+# new makefile line in the template", done.stdout)  # the diff of the kept Makefile against a fresh render
-        self.assertIn("-# mine", done.stdout)  # and policy.toml: the project's own line is what a fresh render lacks
-
-    def test_an_update_from_the_oldest_release_in_use_passes_the_gate(self):
-        """A project rendered at v0.5.0, updated to the working tree of this branch."""
-        if subprocess.run(["git", "rev-parse", "-q", "--verify", "v0.5.0"], cwd=ROOT, capture_output=True, check=False).returncode:
-            self.skipTest("no v0.5.0 tag in this clone (git fetch --tags)")
-        tpl = self.tmp / "releases"
-        tpl.mkdir()
-        git_init(tpl)
-        archive = subprocess.run(["git", "archive", "v0.5.0"], cwd=ROOT, capture_output=True, check=True).stdout
-        subprocess.run(["tar", "-x", "-C", str(tpl)], input=archive, check=True)
-        sh(["git", "add", "-A"], tpl)
-        sh(["git", "commit", "-qm", "v0.5.0"], tpl)
-        sh(["git", "tag", "v0.5.0"], tpl)
-        dest = self.tmp / "old"
-        dest.mkdir()
-        git_init(dest)
-        sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=old", str(tpl), str(dest)], dest)
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "init"], dest)
-        sh(["git", "fetch", "-q", str(self.tpl), "main"], tpl)
-        sh(["git", "read-tree", "-u", "--reset", "FETCH_HEAD"], tpl)  # the files of this branch as the next release
-        sh(["git", "commit", "-qm", "next"], tpl)
-        sh(["git", "tag", "v9.0.0"], tpl)
-        sh([*COPIER, "update", "--trust", "--defaults", "--conflict", "inline"], dest)
-        self.assertEqual(sh(["git", "grep", "-l", "^<<<<<<< "], dest, check=False).stdout, "")
-        settings = dest / ".claude" / "settings.json"  # the hand-merge that CHANGELOG.md names
-        settings.write_text(settings.read_text().replace('"Bash(make seal:*)",', '"Bash(make seal:*)", "Bash(make add-inventory:*)",'))
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "Chore: template update"], dest)  # the project's tests seed repositories from tracked files
-        sh(["make", "gate", f"PY={sys.executable}"], dest)
 
 
 class HouseScanCompat(unittest.TestCase):

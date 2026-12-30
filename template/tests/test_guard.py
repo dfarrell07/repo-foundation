@@ -1100,55 +1100,5 @@ class Events(GuardCase):
         self.assertEqual(run("{").returncode, 2)
 
 
-class Settings(unittest.TestCase):
-    """.claude/settings.json belongs to the project, but the guard hook and the deny rules must stay in it."""
-
-    def setUp(self):
-        self.settings = json.loads((PROJECT / ".claude" / "settings.json").read_text())
-
-    def test_the_hook_runs_the_guard_and_blocks_on_any_failure(self):
-        commands = [h["command"] for entry in self.settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
-        (command,) = [c for c in commands if "tools/foundation/guard.py" in c]
-        self.assertIn("CLAUDE_PROJECT_DIR", command)
-        self.assertTrue(command.rstrip().endswith("|| exit 2"), command)  # Claude Code lets a call through on status 1
-        entry = next(e for e in self.settings["hooks"]["PreToolUse"] if command in [h["command"] for h in e["hooks"]])
-        self.assertIn(entry.get("matcher", ""), ("", "*"))  # every tool, so an unknown or later-added tool is seen
-
-    def expected_deny(self):
-        """The deny rules a rendered project must have: every one is checked, so removing any single rule fails."""
-        units = re.search(r'^units_dir\s*=\s*"([^"]+)"', (PROJECT / "policy.toml").read_text(), re.M).group(1)
-        places = [f"/{units}/*/unlocked/**", "**/unlocked/**", "/private/**", "/originals/**", "**/identity*", "**/*.key", "**/*.pem",
-                  f"~/.config/{guard.PROJECT}/**"]
-        rules = [f"{tool}({place})" for tool in ("Read", "Edit") for place in places]
-        rules += [f"Edit(/{units}/*/sealed/**)", "Edit(/tools/foundation/guard.py)", "Edit(/tools/foundation/seal.py)",
-              "Edit(/foundation.mk)", "Edit(/GNUmakefile)", "Edit(/.claude/**)", "Edit(/policy.toml)", "Edit(/.githooks/**)",
-              "Edit(/tools/foundation/**)"]
-        rules += [f"Bash(make {target}:*)" for target in ("seal", "unlock", "lock", "approve", "add-inventory", "add-yubikey",
-                                                          "recovery-key", "agent-key")]
-        rules += ["Bash(python3 -m tools.foundation:*)", "Bash(.venv/bin/python -m tools.foundation:*)"]
-        return rules
-
-    def test_no_default_mode_is_committed(self):
-        def keys(value):
-            if isinstance(value, dict):
-                for k, v in value.items():
-                    yield k
-                    yield from keys(v)
-            elif isinstance(value, list):
-                for v in value:
-                    yield from keys(v)
-
-        self.assertNotIn("defaultMode", set(keys(self.settings)))
-
-    def test_every_deny_rule_is_present(self):
-        """.claude/settings.json is written once and never updated by `copier update`: a project made before a rule was added
-        fails here until its owner adds the rule by hand."""
-        deny = self.settings["permissions"]["deny"]
-        for rule in self.expected_deny():
-            with self.subTest(rule=rule):
-                self.assertIn(rule, deny)
-        self.assertFalse([d for d in deny if d.startswith("Read(") and "sealed" in d])  # ciphertext stays readable
-
-
 if __name__ == "__main__":
     unittest.main()

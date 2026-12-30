@@ -56,7 +56,7 @@ for a person. Neither replaces file permissions.
   from another revision (`git checkout <rev> .`, also after `--`, `git restore --source=<rev> .`, `:/`, or a pattern
   that can match such a file: `**`, `[a-z]*`, `p*`, `t*/foundation`; `docs/*` and `*.md` are fine), `.githooks/` (including `chmod -x`), `policy.toml`, `foundation.mk` and `GNUmakefile` are refused like the
   guard: the guard reads the allowed hosts, the words and the project name from `policy.toml`, so an agent that could edit it would loosen
-  the guard. An existing project adds the matching `Edit(...)` deny rules by hand.
+  the guard.
 - Web access needs a listed host: WebFetch, `curl` and `wget` only reach hosts under `[net] allow` in `policy.toml` (a host and its
   sub-domains). The host is read as curl reads it (a URL with a backslash, whitespace or a `?` or `#` before an `@` does not pass),
   and `curl` and `wget` may be given only the flags listed in the guard (harmless ones such as `-sSL`, `-o file`, `-H 'Accept: x'`,
@@ -148,12 +148,11 @@ with or without a slash, `guard.py`) or that follows a `cd` into them are refuse
 
 The hard limits are elsewhere: owner-only file permissions on the key files, the OS account boundary, and the unlock and
 key commands refusing to run without a person at a terminal or while an agent program is running (`docs/keys-runbook.md`).
-Unlocked working copies are git-ignored and never tracked (`policy.toml` denies them).
+Unlocked working copies are git-ignored and never tracked (`tools/foundation/policy.py` denies them).
 
 ## Changing it
 
 `tools/foundation/guard.py`, `tests/test_guard.py` and this file come from repo-foundation: change them there. The project
-owns `.claude/settings.json` (add allow rules or hooks as needed), and `copier update` never rewrites it (it is
-`skip_if_exists`). So when the template adds a deny rule, an existing project has to add it by hand: the test
-`test_every_deny_rule_is_present` lists every rule and fails until it is there. It also fails if the guard hook is removed,
-or if the file sets `defaultMode`: a committed mode outranks the user's own and makes every session ask.
+owns `.claude/settings.json` (add rules or hooks as needed); an update puts the deny rules and the hook of `tools/foundation/settings.json`
+into it, takes out those that the template dropped, and touches nothing else. `make check` fails while one is missing, and when the file
+sets `disableAllHooks` or `defaultMode` (a committed mode outranks the user's own and makes every session ask).

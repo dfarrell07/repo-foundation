@@ -56,7 +56,7 @@ class Notes(unittest.TestCase):
         self.release("v2")
         out = rn.notes("v1", "v2")
         self.assertIn("Shared files changed (`copier update` rewrites them): none", out)
-        self.assertIn("Project-owned files changed (hand-merge what you want): none", out)
+        self.assertIn("Project-owned files changed (an update merges them where it can): none", out)
 
     def test_shared_and_owned_are_sorted_and_rendered_names(self):
         self.write("template/docs/guard.md.jinja", "g2\n")

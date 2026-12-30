@@ -4,11 +4,10 @@
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
 template, so a new project needs no entry anywhere. For each one behind the newest release tag it makes a fresh clone in a temporary
-folder, updates it there as `make foundation-update` would, carries the release's changes to project-owned files over where they merge
-cleanly, and pushes a branch foundation-vX.Y.Z with a pull request. It merges nothing, touches no checkout on this machine and runs no
-code of the project. A pull request that was closed is not opened again; the next release gets its own, which replaces
-one that is still open and whose branch nobody changed. It prints only what it did or could not do. The same update always gives the same
-commit, so a run that stopped anywhere is finished by the next one.
+folder, updates it there as `make foundation-update` would, and pushes a branch foundation-vX.Y.Z with a pull request. It merges nothing,
+touches no checkout on this machine and runs no code of the project. While nobody changed the branch, the next release's
+pull request replaces this one. A pull request that was closed is not opened again. It prints
+only what it did or could not do. The same update always gives the same commit, so a run that stopped anywhere is finished by the next one.
 """
 
 import argparse
@@ -16,7 +15,6 @@ import base64
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -107,50 +105,6 @@ def answers_of(repo):
     return None
 
 
-def carry_over(root, old, new):
-    """Take what the release changed in the files copier never overwrites (`old` and `new`: the template rendered at the pinned and at the
-    new release) where the project left the file alone or both changes merge cleanly. Returns (taken, left for a person). A lock file is
-    only taken whole: lines of two versions would make a third that nobody compiled."""
-    taken, left = [], []
-    for rel in drift.PROJECT_OWNED:
-        mine, before, after = (base / rel for base in (root, old, new))
-        if not mine.is_file() or not after.is_file() or (before.is_file() and before.read_bytes() == after.read_bytes()):
-            continue
-        if mine.read_bytes() == after.read_bytes():
-            continue
-        merged = None
-        if before.is_file() and mine.resolve() == root.resolve() / rel:  # not through a symlink out of the clone
-            if mine.read_bytes() == before.read_bytes():
-                merged = after.read_bytes()
-            elif not rel.endswith(".txt"):
-                done = subprocess.run(["git", "merge-file", "-p", str(mine), str(before), str(after)], capture_output=True, check=False)
-                merged = done.stdout if done.returncode == 0 else None
-        if merged is None:
-            left.append(rel)
-        else:
-            mine.write_bytes(merged)
-            taken.append(rel)
-    return taken, left
-
-
-def update_clone(root, tmp, release):
-    """Update the clone at `root`. Returns the shared files that do not match the release, the project-owned files that took its change,
-    those left for a person, and the release's own change to these (template text only)."""
-    if (root / "foundation.manifest").is_symlink():  # the template's task writes to it
-        raise UpdateError("foundation.manifest is a symlink")
-    old = Path(shutil.move(drift.fresh_render(root, tmp), Path(tmp) / "old"))
-    files = [p.relative_to(old) for p in old.rglob("*") if p.is_file()]
-    dropped = [p for p in files if not os.path.lexists(root / p) and str(p) not in drift.listed(old, ".foundation-managed")]
-    drift.update(root, release)
-    for path in dropped:  # copier writes a project-owned file again that the project removed
-        (root / path).unlink(missing_ok=True)
-    new = drift.fresh_render(root, tmp)
-    taken, left = carry_over(root, old, new)
-    diff = "".join(run("git", "diff", "--no-index", "--no-prefix", "--", f"old/{p}", f"{new.name}/{p}", cwd=tmp, check=False).stdout
-                   for p in left if not p.endswith(".txt"))
-    return drift.compare(root, new), taken, left, diff
-
-
 def notes(template, pinned, release):
     """The changelog sections after the pinned release, up to the new one."""
     old, out = version(re.sub(r"-\d+-g[0-9a-f]+$", "", pinned)) or (0, 0, 0), []
@@ -165,18 +119,19 @@ def bullets(title, items):
     return "\n".join([title, *(f"- {i}" for i in items), "", ""]) if items else ""
 
 
-def description(answers, release, commit, kept, changelog, differ, taken, left, diff):
+def description(answers, release, commit, touched, changelog, done):
     text = (f"From {answers['_commit']} to {release} of the shared template, opened by `make update-projects` in repo-foundation "
             f"{AS_COMMIT.format(commit)}. While that is the branch's last commit, the next release's pull request replaces this one.")
     if answers.get("with_engine") != "false":
         text += " CI compares every shared file with the release."
     return (text + "\n\n"
-            + bullets("To fix before merging, by taking the release's version:", differ)
-            + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in kept])
-            + bullets("Changed by the release and by this project: take over what fits (the release's change is at the end).", left)
-            + bullets("Files of the project that took the release's change:", taken)
-            + "The changelog; the lists above replace its lists of hand-merges:\n\n" + changelog
-            + (f"\n\n````diff\n{diff}````" if diff else ""))[:60000]
+            + bullets("To fix before merging, by taking the release's version:", done.problems)
+            + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in touched])
+            + bullets("Files of the project that took the release's change:", done.taken)
+            + bullets("Files of the project that changed the same lines and stay as they are, which works (that change is at the end):",
+                      done.kept)
+            + "The changelog (what older sections say to merge by hand is done):\n\n" + changelog
+            + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:60000]
 
 
 def older_pulls(name, release):
@@ -208,9 +163,9 @@ def update(repo, answers, template, release, dry_run):
         # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
         base = run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
         run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
-        result = differ, _, left, _ = update_clone(root, tmp, release)
+        done = drift.update(root, release)
         if dry_run:
-            return f"would open a pull request for {release}; by hand: {', '.join(differ + left) or 'nothing'}"
+            return f"would open a pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
         title = f"Chore: take repo-foundation {release}"
         when = run("git", "log", "-1", "--format=%cI", cwd=root).stdout.strip()  # a clock would make another commit each time
         os.environ.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
@@ -218,8 +173,8 @@ def update(repo, answers, template, release, dry_run):
         run("git", "commit", "--quiet", "--signoff", "-m", title, cwd=root)
         run("git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=root)  # refused if the branch holds somebody's work
         commit = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
-        kept = [number for number, untouched in older_pulls(name, release) if not untouched]
-        body = description(answers, release, commit, kept, notes(template, pinned, release), *result)
+        touched = [number for number, untouched in older_pulls(name, release) if not untouched]
+        body = description(answers, release, commit, touched, notes(template, pinned, release), done)
         made = api(f"repos/{name}/pulls", fields={"title": title, "head": branch, "base": repo["default_branch"], "body": body})
     close_older(name, release)
     return f"opened {made['html_url']}"

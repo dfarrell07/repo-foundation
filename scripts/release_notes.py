@@ -3,8 +3,8 @@
     python scripts/release_notes.py FROM TO [--hashes]
 
 Compares the template folder at two refs and sorts each changed file into shared files (`copier update` rewrites them: the
-drift manifest changes) and project-owned files (`_skip_if_exists` in copier.yml: `copier update` leaves them, so the project
-hand-merges). With --hashes it also lists the SHA-256 of every shared template file at TO, so a project that does not use the
+drift manifest changes) and project-owned files (`_skip_if_exists` in copier.yml: tools/foundation/owned.py brings in what
+fits). With --hashes it also lists the SHA-256 of every shared template file at TO, so a project that does not use the
 engine can compare `git show TO:template/<path>` against its own copy instead of reading a diff.
 """
 
@@ -80,7 +80,7 @@ def notes(old, new, hashes=False):
     owned = {p: s for p, s in diff.items() if is_owned(p, entries)}
     lines = [f"## {label[1]} (from {label[0]})", ""]
     for title, group in (("Shared files changed (`copier update` rewrites them)", shared),
-                         ("Project-owned files changed (hand-merge what you want)", owned)):
+                         ("Project-owned files changed (an update merges them where it can)", owned)):
         lines.append(f"{title}: {'none' if not group else len(group)}")
         lines.extend(f"- {p} ({s})" for p, s in sorted(group.items()))
         lines.append("")

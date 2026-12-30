@@ -81,12 +81,12 @@ class UpdateProjects(unittest.TestCase):
                     "FOUNDATION_DRIFT_SOURCE": str(self.tpl), "COPIER_CACHE_DIR": str(self.tmp / "cache"), "CI": ""}
         self.release("v0.0.1", {})
 
-    def project(self, name, edit=None, **flags):
-        """A bare repository `me/<name>` rendered from the template's v0.0.1, on the stand-in's list."""
+    def project(self, name, edit=None, ref="v0.0.1", **flags):
+        """A bare repository `me/<name>` rendered from this release of the template, on the stand-in's list."""
         work, bare = self.tmp / name, self.state / "me" / name
         work.mkdir()
         git_init(work)
-        sh([*COPIER, "copy", "--trust", "--defaults", "-d", f"project_name={name}", str(self.tpl), str(work)], work)
+        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", ref, "-d", f"project_name={name}", str(self.tpl), str(work)], work)
         if edit:
             edit(work)
         self.listed(name, work, bare, **flags)
@@ -146,6 +146,7 @@ class UpdateProjects(unittest.TestCase):
             (work / "Makefile").write_text((work / "Makefile").read_text() + "# mine\n")
             (work / "requirements-dev.txt").write_text("# mine\n" + (work / "requirements-dev.txt").read_text())
             (work / ".gitattributes").unlink()
+            (work / "README.md").unlink()
             (work / "AGENTS.md").unlink()
             (work / "AGENTS.md").symlink_to(self.tmp / "only-on-the-owners-machine.md")
             (work / ".gitignore").write_text((work / ".gitignore").read_text() + "*.added\n")
@@ -174,21 +175,23 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("# new", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
         policy = self.show(demo, "foundation-v0.0.2", "policy.toml")
         self.assertTrue("# mine" in policy and "# new" in policy, "both changes to a file of the project's own merge")
-        by_hand, taken = pull["body"].split("take over what fits")[1].split("took the release's change:")
+        taken, kept = pull["body"].split("took the release's change:")[1].split("stay as they are")
         # a lock file is taken whole or not at all, and nothing is written through a symlink out of the clone
-        self.assertIn("- Makefile\n- .github/dependabot.yml\n- requirements-dev.txt\n", by_hand)
+        self.assertIn("- Makefile\n- .github/dependabot.yml\n- requirements-dev.txt\n", kept)
+        self.assertIn("- AGENTS.md: its shared block differs", pull["body"].split("To fix before merging")[1].split("\n\n")[0])
         self.assertNotIn("# new", outside.read_text())
         self.assertIn("- policy.toml\n", taken)
         self.assertEqual(self.show(demo, "foundation-v0.0.2", "docs/new.added"), "new\n")  # also what the project's .gitignore covers
         diff = pull["body"].split("````diff")[1]
         self.assertTrue("\n+# new\n" in diff and "requirements" not in diff and "mine" not in pull["body"], diff)
         self.assertEqual(self.show(demo, "foundation-v0.0.2", "Makefile"), self.show(demo, "main", "Makefile"))
-        self.assertNotIn(".gitattributes", sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split())
-        self.assertIn("AGENTS.md", sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split())  # a link to nowhere here
+        files = sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split()
+        self.assertTrue(".gitattributes" in files and "README.md" not in files)  # the template has a part in the first
+        self.assertIn("AGENTS.md", files)  # a link to nowhere here
         self.assertEqual(sh(["git", "rev-parse", "main"], demo).stdout, before)
         clone = self.tmp / "clone"
         sh(["git", "clone", "-q", "-b", "foundation-v0.0.2", str(demo), str(clone)], self.tmp)
-        subprocess.run(["make", "drift", "drift-rerender", f"PY={sys.executable}"], cwd=clone, env={**os.environ, **self.env}, check=True,
+        subprocess.run(["make", "drift", f"PY={sys.executable}"], cwd=clone, env={**os.environ, **self.env}, check=True,
                        capture_output=True)
 
         self.assertEqual(self.run_script(), "")

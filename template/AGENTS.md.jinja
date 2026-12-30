@@ -2,6 +2,7 @@
 
 Repository `{{ project_name }}`: {% if with_engine %}sensitive data lives only in sealed bundles, never in plain text here{% else %}no sensitive data belongs here{% endif %}. Shared foundation: repo-foundation (see `.copier-answers.yml`).
 
+<!-- foundation: shared, changed in repo-foundation -->
 ## Rules
 
 {% if with_engine %}1. **Tiers.** Plain tracked files hold specs, schemas and tools. Sensitive data goes only in sealed bundles
@@ -9,7 +10,8 @@ Repository `{{ project_name }}`: {% if with_engine %}sensitive data lives only i
 {% else %}1. **Sensitive data** goes in no file of this repository: nothing here can seal it. Never print or paste it.
 {% endif %}2. **Never touch hardware or keys.** Enrolling a YubiKey, creating or removing a recipient, and the recovery key are the
    owners' steps at the machine: write them as steps, do not run them.{% if with_engine %} Agents unlock at most the agent bundle.{% endif %}
-3. **Shared files** listed in `.foundation-managed` change in repo-foundation, not here (`sh .githooks/manifest check`).
+3. **Shared files** listed in `.foundation-managed`, and the marked block in this file, `.gitignore` and `.gitattributes`, change in
+   repo-foundation, not here.
 4. **Changes.** Feature branch, `make gate`, commits with `--signoff`, no AI attribution lines. Merge pull requests yourself, without
    asking, whatever files they touch, once {% if with_engine %}CI{% else %}`make gate`{% endif %} is green and a review panel finds nothing that blocks: at least three reviewers that did not
    write the change, each in a session of its own, on different models where possible, on the final diff. An owner merges only what lets agents do
@@ -27,6 +29,11 @@ Repository `{{ project_name }}`: {% if with_engine %}sensitive data lives only i
 ## Updating from the template
 
 A release arrives as a pull request that repo-foundation's update script opened: review and merge it like any other change (rule 4). What the
-release changes, in this project's own files too, was settled there; judge the rest.{% if with_engine %} The guard lets no agent edit `policy.toml` or `.claude/`:
-if the pull request asks for a change there by hand, name it to an owner and merge the rest, unless CI is red without it.{% endif %} By hand, an owner runs {% if with_engine %}`make foundation-update` on a clean tree (an agent does not: the guard refuses it and a direct `copier update`){% else %}`copier update --trust` on a clean tree (an agent does not: it runs the template's code){% endif %};
-review the diff, run `make gate`.
+release changes, in this project's own files too, was settled there; judge the rest.{% if with_engine %} By hand, an owner runs
+`make foundation-update` on a clean tree, reviews the diff and runs `make gate`; an agent does not: the guard refuses it and a direct
+`copier update`.{% endif %}
+<!-- foundation: end -->
+
+## This project
+
+Where a rule here is stricter than one above, this one holds.
