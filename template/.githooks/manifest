@@ -27,8 +27,8 @@ update)
 check)
     [ -f "$manifest" ] || { echo "manifest: no $manifest (run: sh .githooks/manifest update)" >&2; exit 1; }
     if [ "$now" != "$(grep -v '^#' "$manifest")" ]; then
-        echo "manifest: shared files differ from $manifest; change them in repo-foundation, or put them back" >&2
-        printf '%s\n' "$now" | diff "$manifest" - >&2  # the recorded template line shows as removed: ignore it
+        echo "manifest: shared files differ from the release that this project has: undo the edit here, and make it in repo-foundation:" >&2
+        { printf '%s\n' "$now"; grep -v '^#' "$manifest"; } | sort | uniq -u | sed 's/^[^ ]* */  /' | sort -u >&2
         exit 1
     fi
     for path in tools/foundation/*; do  # Python would take a folder scan/ for scan.py

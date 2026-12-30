@@ -1,15 +1,17 @@
 """Make a project from the newest release of this template: a folder next to this checkout, and its repository on GitHub.
 
     make new-project NAME=car sealed=true|false private_files=true|false [PUBLIC=1] [OWNER=<account>] [<question>=<answer> ...]
-                     [file_kinds="*.csv *.pdf"] [hosts="example.org"] [websearch=true]
+                     [file_kinds="*.csv *.pdf"] [hosts="example.org"] [websearch=true] [owners="ada bob"] [github="ada-l bob"]
 
 An agent passes only what the owner said, and asks for what is missing: an answer decides who may read what.
 - sealed: whether the project will hold data that would do harm if it were published. true: it is sealed to the owners' YubiKeys, and no
   agent can open it. false: such data may go into no file.
 - private_files: whether its plain files hold private data that agents may read. true: the repository must stay private. false: it may be
   public, so nothing private goes into a plain file. With PUBLIC=1 it is false.
-file_kinds, hosts and websearch are what the owner named for the start: kinds of files that may be tracked besides the shared ones, and
-where agents may read on the web. They go into policy.toml, which only a person changes later.
+The rest is what the owner named for the start. It goes into policy.toml, which only a person changes later: kinds of files that may be
+tracked besides the shared ones, where agents may read on the web, who may open the sealed data, each with a YubiKey (`owners`, lowercase
+names), and with a second person the GitHub names of all owners, since agents merge nobody else's pull requests (`github`; everybody who
+reads the repository sees them, so only with that person's consent).
 
 It copies the release (into .car.part, which then becomes car), installs, runs the gate, commits, creates the repository (private without
 PUBLIC=1; without OWNER in the account that `gh` is signed in to), pushes `main` and adds the GitHub settings. It writes nowhere else, and
@@ -32,7 +34,9 @@ from update_projects import TEMPLATE, UpdateError, api, drift, releases, run, se
 
 FOLDER = Path(__file__).resolve().parents[2]
 ONLY_SEALED = ("owners", "unit_word", "units_dir", "env_prefix")
-ONCE = {"file_kinds": r"\*\.[A-Za-z0-9.]+", "hosts": r"[a-z0-9-]+(\.[a-z0-9-]+)+"}
+ONCE = {  # for policy.toml: the form of each word, and an example
+    "file_kinds": (r"\*\.[A-Za-z0-9.]+", "*.csv"), "hosts": (r"[a-z0-9-]+(\.[a-z0-9-]+)+", "example.org"),
+    "owners": (r"[a-z]+", "ada"), "github": (r"[A-Za-z0-9-]+", "ada-l")}
 UNSAID = {
     "sealed": "will the project hold data that would do harm if it were published, which only the owners open with their YubiKeys and no "
               "agent can read?",
@@ -57,9 +61,12 @@ def checked(answers, public):
     early = [key for key in ONLY_SEALED if key in answers]
     if early and answers["sealed"] == "false":
         sys.exit(f"new-project: {', '.join(early)}: only with sealed=true")
-    for key, shape in ONCE.items():
-        if odd := [part for part in answers.get(key, "").split() if not re.fullmatch(shape, part)]:
-            sys.exit(f"new-project: {key}: {' '.join(odd)} is not of the form {'*.csv' if key == 'file_kinds' else 'example.org'}")
+    for key, (shape, example) in ONCE.items():
+        words = answers.get(key, "").replace(",", " ").split()
+        if odd := [word for word in words if not re.fullmatch(shape, word)]:
+            sys.exit(f"new-project: {key}: {' '.join(odd)} is not of the form {example}")
+        if words:
+            answers[key] = " ".join(words)
     if answers.pop("websearch", "false") == "true":
         answers["hosts"] = f"websearch {answers.get('hosts', '')}".strip()
     return answers

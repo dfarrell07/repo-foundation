@@ -54,6 +54,14 @@ if path.count("/") == 2:
     done(found[0]) if found else sys.exit("gh: Not Found (HTTP 404)")
 name, rest = "/".join(path.split("/")[1:3]), path.split("/", 3)[3]
 mine = [p for p in pulls if p["repo"] == name]
+if rest == "vulnerability-alerts":
+    known = json.loads((state / "settings.json").read_text())
+    if body is None and name + "/alerts" not in known:
+        sys.exit("gh: Vulnerability alerts are disabled. (HTTP 404)")
+    if body is not None:
+        assert args[args.index("--method") + 1] == "PUT"
+        (state / "settings.json").write_text(json.dumps({{**known, name + "/alerts": True}}))
+    sys.exit()  # HTTP 204: nothing to print
 if rest.startswith(("rulesets", "actions/")):
     if name == "me/private":
         sys.exit("gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)")
@@ -327,7 +335,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("# new", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
         policy = self.show(demo, "foundation-v0.0.2", "policy.toml")
         self.assertTrue("# mine" in policy and "# new" in policy, "both changes to a file of the project's own merge")
-        taken, kept = pull["body"].split("took the release's change:")[1].split("changed the same lines")
+        taken, kept = pull["body"].split("took the template's change:")[1].split("changed the same lines")
         # a lock file is taken whole or not at all, and nothing is written through a symlink out of the clone
         self.assertIn("- Makefile\n- .github/dependabot.yml\n- requirements-dev.txt\n", kept)
         self.assertIn("- AGENTS.md: its shared block differs", pull["body"].split("To fix before merging")[1].split("\n\n")[0])
@@ -429,7 +437,7 @@ class UpdateProjects(unittest.TestCase):
                    ("allow = []", 'allow = ["example.org"]'), ("[scan]", '[spec]\nfields = ["street"]\n\n[scan]'))
             change("Makefile", ("%-12s", "%-17s"), ("include", "serve: ## run it\n\techo run\n\ninclude"))
             change(".claude/settings.json", ('"deny": [', '"allow": ["Bash(ls:*)"],\n    "deny": [\n      "Read(/mine/**)",'),
-                   ('      "Bash(make approve:*)",\n', ""))
+                   ('      "Bash(make unlock:*)",\n', ""))
             change(".gitignore", ("__pycache__/", "/build/\n__pycache__/"))
             change("SECURITY.md", ("may be", "is"))
             (work / "tests" / "test_own.py").write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        pass\n")
@@ -454,9 +462,10 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual(moved.split("correct them here:\n")[1].split("\n\n")[0],
                          "- docs/own.md names `agent bundle` (line 5)\n- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1, 4)\n"
                          "- docs/own.md names `make remove-owner` (line 4)")
-        self.assertNotIn("no longer has", clean)
+        self.assertNotIn("what is gone now", clean)
         looked = moved.split("Moved once")[1].split("\n\n")[0]
-        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
+        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
+        self.assertIn("- the project's edit of SECURITY.md was dropped\n", moved)
         self.assertNotIn("stay as they are", moved)  # policy.toml lost the shared patterns, and only its other lines are the old ones
         self.assertIn("own for help", looked)
         for repo, sealed in ((old, "true"), (plain, "true"), (lite, "false")):  # sealed as before, or for the first time a checked project
@@ -529,7 +538,7 @@ class UpdateProjects(unittest.TestCase):
         settings = json.loads(self.show(repo, ref, ".claude/settings.json"))
         self.assertEqual(settings["permissions"]["allow"], ["Bash(ls:*)"])
         self.assertEqual(settings["permissions"]["deny"][0], "Read(/mine/**)")
-        self.assertIn("Bash(make approve:*)", settings["permissions"]["deny"])
+        self.assertIn("Bash(make unlock:*)", settings["permissions"]["deny"])
         makefile = self.show(repo, ref, "Makefile")
         self.assertTrue("\nserve: ## run it\n\techo run\n" in makefile and "help:" not in makefile, makefile)
         self.assertTrue(self.show(repo, ref, "AGENTS.md").endswith("\n1. My rule.\n"))
@@ -599,6 +608,7 @@ class UpdateProjects(unittest.TestCase):
                 self.assertIn(old, (work / name).read_text())
                 (work / name).write_text((work / name).read_text().replace(old, new, 1))
             (work / "docs" / "older.md").unlink()
+            (work / "docs" / "newer.md").write_text("the project's own page of that name\n")
         managed = self.tpl / "template" / ".foundation-managed.jinja"
         before = managed.read_text()
         self.release("v0.0.2", {"docs/old.md": "one", "docs/older.md": "one", ".foundation-managed.jinja": "docs/old.md\ndocs/older.md"})
@@ -606,12 +616,12 @@ class UpdateProjects(unittest.TestCase):
         for name in ("old.md", "older.md"):
             (self.tpl / "template" / "docs" / name).unlink()
         managed.write_text(before)
-        self.release("v0.0.3", {})
+        self.release("v0.0.3", {"docs/newer.md": "three", ".foundation-managed.jinja": "docs/newer.md"})
         self.run_script(code=1)
         [pull] = self.pulls()
         dropped = pull["body"].split("what is needed of this.\n")[1].split("\n\n")[0]
         self.assertEqual(dropped.splitlines(), [f"- the project's edit of {name} was dropped" for name in (
-            "docs/old.md", "AGENTS.md (inside its shared block)", ".gitignore (inside its shared block)")])
+            "docs/newer.md", "docs/old.md", "AGENTS.md (inside its shared block)", ".gitignore (inside its shared block)")])
         self.assertNotIn("docs/old.md", sh(["git", "ls-tree", "-r", "--name-only", pull["head"]["ref"]], demo).stdout)
         self.assertNotIn("mine", self.show(demo, pull["head"]["ref"], ".gitignore"))
 
@@ -619,7 +629,8 @@ class UpdateProjects(unittest.TestCase):
         self.project("demo")
         tryouts = [self.project(name, topics=["foundation-first"]) for name in ("one", "two")]
         self.release("v0.0.2", {"docs/runs.md": "two"})
-        self.run_script()
+        self.assertEqual(self.run_script(), "".join(f"me/{name}: opened https://example.invalid/me/{name}/pull/{n}\n"  # and no line of copier's
+                                                    for n, name in enumerate(("one", "two"), 1)))
         self.assertEqual([p["repo"] for p in self.pulls()], ["me/one", "me/two"])
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], tryouts[0])
         self.assertEqual(self.run_script(), "")  # still waiting for the other one
@@ -710,27 +721,29 @@ class UpdateProjects(unittest.TestCase):
             policy = (work / "policy.toml").read_text()
             net = policy.index("[net]")
             policy = policy[:net] + policy[net:].replace("allow = []", 'allow = ["example.org"]')
-            (work / "policy.toml").write_text(policy.replace("github = []", 'github = ["ada"]').replace("deny = []", 'deny = ["*.mine"]'))
+            (work / "policy.toml").write_text(policy.replace("github = []", 'github = ["ada"]  # why').replace("deny = []", 'deny = ["*.mine"]'))
         demo = self.project("demo", edit)
-        self.assertIn("opened https://", change("demo", "sealed=true", "owners=ada, bob", "units_dir=trips"))
+        self.assertIn("opened https://", change("demo", "sealed=true", "units_dir=trips"))
         [pull] = self.pulls()
         self.assertEqual((pull["head"]["ref"], pull["base"]), ("change-answers", "main"))
         self.assertIn("\nLoosens: no\n", pull["body"])
-        self.assertNotIn("\n- ", pull["body"])  # no edit that nobody made, nothing left to do by hand
+        for line in ("was dropped", "To fix before merging", "its lines stay"):  # no edit that nobody made, nothing left to do by hand
+            self.assertNotIn(line, pull["body"])
         self.assertIn("is open: merge or close it first", change("demo", "sealed=true", code=1))
         self.merge(demo, "change-answers")
         self.edit_pulls(state="closed", merged_at="2026-01-01T00:00:00Z")
         policy = tomllib.loads(self.show(demo, "main", "policy.toml"))
-        self.assertEqual((policy["keys"]["owners"], policy["repo"]["units_dir"], policy["repo"]["github"], policy["net"]["allow"],
-                          policy["files"]["deny"]), (["ada", "bob"], "trips", ["ada"], ["example.org"], ["*.mine"]))
+        self.assertEqual((policy["keys"]["owners"], policy["repo"]["github"], policy["net"]["allow"], policy["files"]["deny"]),
+                         ([], ["ada"], ["example.org"], ["*.mine"]))
+        self.assertIn('\nunits_dir = "trips"\n', self.show(demo, "main", "tools/foundation/project.toml"))
         work = self.tmp / "work"
         sh(["git", "clone", "-q", str(demo), str(work)], self.tmp)
         sh(["make", "gate", f"PY={sys.executable}"], work)
         self.assertIn("First setup", (work / "docs" / "keys-runbook.md").read_text())
         self.assertEqual(self.run_script(), "")  # the shared files are those of the release with these answers
 
-        change("demo", "private_files=false", "owners=ada")
-        self.assertIn("\nLoosens: yes, private_files was true and is false; owners was ada, bob and is ada\n", self.pulls()[1]["body"])
+        change("demo", "private_files=false")
+        self.assertIn("\nLoosens: yes, private_files was true and is false\n", self.pulls()[1]["body"])
         self.edit_pulls(state="closed")
         change("demo", "private_files=no", "unit_word=trip")  # a closed one is written over
         self.assertIn("\nLoosens: yes, private_files was true and is false\n", self.pulls()[2]["body"])
@@ -739,7 +752,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("\nLoosens: no\n", self.pulls()[3]["body"])
         self.edit_pulls(state="closed")
         self.assertIn("has these answers already", change("demo", "sealed=true", code=1))
-        self.assertIn("does not ask me/demo for colour", change("demo", "colour=red", code=1))
+        self.assertIn("does not ask me/demo for colour, owners (a person changes", change("demo", "colour=red", "owners=ada", code=1))
         self.assertIn("project_name names files", change("demo", "project_name=x", code=1))
         self.assertIn("me/none is no project of this template", change("none", "sealed=true", code=1))
         self.assertIn("make change-answers NAME=", change("demo", code=1))
@@ -755,7 +768,7 @@ class UpdateProjects(unittest.TestCase):
 
         self.project("bare", answers=["sealed=true"])
         change("bare", "sealed=no")
-        self.assertIn("they name what goes:\n- README.md names `docs/keys-runbook.md` (line 3)\n\n", self.pulls()[4]["body"])
+        self.assertIn("correct them here:\n- README.md names `docs/keys-runbook.md` (line 3)\n\n", self.pulls()[4]["body"])
 
     def test_a_new_project_is_one_command_that_can_be_repeated_until_it_is_done(self):
         def make(*words, code=0):
@@ -868,7 +881,9 @@ class UpdateProjects(unittest.TestCase):
         self.other("unrelated", "")
         said = run(code=1)
         lines = [line for line in said.splitlines() if "me/private" not in line]
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(len(lines), 10)
+        self.assertEqual([line.split(":")[0] for line in said.splitlines() if line.endswith(": GitHub's alerts for packages with a known hole are off")],
+                         ["me/foundation", "me/demo", "me/hooks-only", "me/private"])
         self.assertIn("me/hooks-only: ruleset foundation: main is missing: deletion, non_fast_forward, pull_request", lines)
         self.assertIn('me/demo: workflows of outside pull requests: approval_policy: "first_time_contributors", not "all_external_contributors"',
                       lines)
@@ -876,7 +891,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertNotIn("unrelated", said)
         self.assertEqual(settings(), {})
 
-        self.assertEqual(run("--apply").count(" (set now)\n"), 7)
+        self.assertEqual(run("--apply").count(" (set now)\n"), 11)
         self.assertNotIn("ruleset foundation", run())
         rules = {(key.split("/")[1], value["name"]): {rule["type"]: rule.get("parameters") for rule in value["rules"]}
                  for key, value in settings().items() if "rulesets" in key}
@@ -919,8 +934,8 @@ class UpdateProjects(unittest.TestCase):
         now = settings()
         checks = next(rule for rule in now[key]["rules"] if rule["type"] == "required_status_checks")["parameters"]["required_status_checks"]
         checks.reverse()
-        self.assertEqual({k: flat(v) if "rules" in v else v for k, v in now.items()},
-                         {k: flat(v) if "rules" in v else v for k, v in strict.items()})
+        self.assertEqual({k: flat(v) if "rulesets" in k else v for k, v in now.items()},
+                         {k: flat(v) if "rulesets" in k else v for k, v in strict.items()})
 
         rules = settings()
         key = next(key for key in rules if key.startswith("me/demo/rulesets/99"))

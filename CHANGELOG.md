@@ -13,7 +13,9 @@ To do, only where it applies:
 - Keys, by a person: delete `sealed/agent.*` and the agent key in the vault (the `agent` bundle is gone: the guard never let an agent open
   it), and `identity-*.txt` in the config folder (nothing reads it now). On every computer that seals, install `age` 1.3.0
   and `age-plugin-yubikey` 0.6.0 or newer before the next seal.
-- A list of keys with a comment of your own: a person takes the comment out and runs `make approve`. That needs no new seal.
+- Backups, by a person: `make backup DEST=<folder>` writes into `<folder>/<project>/` now, since a second project with a unit of the same name
+  replaced the backup of the first. Make a new one of each project; what lies in `<folder>/` itself is of the project that wrote last.
+- A list of keys with a comment of your own: a person takes the comment out. That needs no new seal.
 - A check or test of the project's own that reads a list of keys has to take the line `# removed <owner> <kind> <fingerprint>`, which
   `make remove-key` leaves there, or goes: the engine checks these lists.
 - `policy.toml`: agents merge pull requests of the GitHub accounts in `[repo] github` only. Empty or missing, it is the account that the
@@ -26,11 +28,14 @@ To do, only where it applies:
   other blocks every merge.
 - Code under `tools/`: `launch.py` no longer finds a module at the top of the repository (move it under `tools/`), nor runs
   `tools/__init__.py`, and `multiprocessing` needs the `fork` method there. Import the scan as `tools.foundation.scan`, not by its path;
-  `names_inventory_id` is `scan_name` now, and `secret_key_files` is `secret_files`, which returns (path, kind).
+  `names_inventory_id` is `scan_name` now, and `secret_key_files` is `secret_files(root, paths)`, which returns (path, kind).
 - The project's own `check` may drop its calls of `policy.violations` and `foundation.check_all`, and its checks of what lies in `sealed/`
-  or of sealed files elsewhere: the engine's check runs before it.
+  or of sealed files elsewhere: the engine's check runs before it. `check_all` looks at the bundles only, no longer for keys in other files:
+  a test that expects that of it goes.
+- The monthly workflow and `requirements-audit.txt` are gone: Dependabot proposes a newer version of each pin of the project every week, GitHub
+  alerts to a known hole, and repo-foundation audits the shared pins.
 - CI no longer installs `age`: a test of the project that needs it installs or skips.
-- A test or page that holds a private key block or an AWS, GitHub or Slack token builds it from parts.
+- A test or page that holds a private key block, an AWS, GitHub or Slack token or an `sk-` API key builds it from parts.
 - Unattended runs load only the project's settings: a run that relied on an "always allow" answer in `.claude/settings.local.json` gets the
   rule in `.claude/settings.json` or in `allowed`. TERM or HUP to a runner ends its run (exit status 143 or 129); a refused login or a rate
   limit is an "error". No run and no alert starts while a sealed bundle is unlocked in any project on the computer, or a damaged list of
@@ -44,7 +49,7 @@ Newly allowed:
   merges only what loosens something (`docs/security.md`, Limits); every pull request says so in a line `Loosens: ...`. The owner of all
   projects decided this. A pull request from anybody but an owner's account, its agents or Dependabot is not merged.
 - The required check passes four things that v0.5.8 refused: the keys of an owner who comes or leaves with the change, without the new seal;
-  any other change while that seal waits on `main` (until `make reseal` a removed key still opens the text, and `make check` warns); a
+  any other change while that seal waits on `main` (until `make seal` a removed key still opens the text, and `make check` warns); a
   comment taken out of a list of keys; and the commit that removes a leaked key. A merge that brings a published key in is still refused:
   rebase.
 - `make unlock` no longer takes a program in a folder such as `claude-flow/` for an agent.
@@ -59,13 +64,13 @@ Newly refused by the gate, the commit hook and CI:
   command (`Bash`, `Bash(*)`, `Bash(bash:*)`).
 - A recipe in the `Makefile` for a target of `foundation.mk`, as `test:`: make leaves it out, so those tests never ran. Call it `my-test`
   and add the line `test: my-test`; the packages of a recipe for `install` go into `requirements-dev.in`.
-- A `units_dir` in `policy.toml` that is not the one in `.copier-answers.yml`: the deny rules protect the other folder.
 - Whatever `policy.toml` allows: a path in `unlocked/`, `private/` or `originals/`, a file named `identity*`, `*.pem` or `*.key`, a tracked
   `.venv/`, and an `allow` list that lets every file in.
 - A file or folder in `tools/foundation/` that is not the template's.
-- A private word in the name or the text of a tracked file, on a computer that has a list of them, unless `private_files` is true. One list
-  now serves every project there, `~/.config/foundation/scan-words`, beside that of a clone in `.git/info/`.
-- A private key block or an AWS, GitHub or Slack token in a tracked file or a pushed diff.
+- A private word in the name or the text of a tracked file that is not a shared one, on a computer that has a list of them, unless
+  `private_files` is true. One list now serves every project there, `~/.config/foundation/scan-words`, beside that of a clone in
+  `.git/info/`. The push hook looks in the files of each commit that GitHub does not have yet: the way out is a new commit in its place.
+- A private key block, an AWS, GitHub or Slack token or an API key that starts with `sk-` in a tracked file or a pushed diff.
 - In `sealed/`: a list of keys with a comment that the tool does not write, and an `.age` or `.sealed-to` file that carries text beside what
   it does. A `*.age`, `*.recipients` or `*.sealed-to` anywhere else.
 - In CI also: a move of `_commit` in `.copier-answers.yml` to anything but a newer release, any line there that is not a plain `key: value`,
@@ -76,8 +81,8 @@ Newly refused by a push and by CI:
   `policy.toml` (`docs/keys-runbook.md`, "Retire a ...").
 - New sealed text that a removed key may open, in any commit: a new seal on top is not enough, since the old text stays in the history
   (`docs/keys-runbook.md`, "Merge conflict on a `.age` file").
-- A sealed word in a branch or tag name, a secret or a sealed word in the message of an annotated tag or in a message line that starts with
-  `#`, and a sealed phrase over a line break. A tag on a file or a folder: put it on a commit.
+- A private word in a branch or tag name, a secret or a private word in the message of an annotated tag or in a message line that starts with
+  `#`, and a private phrase over a line break. A tag on a file or a folder: put it on a commit.
 - Where `private_files` is true: a push to a repository that can be read without signing in, or that is not on GitHub, and CI in a public
   one.
 
@@ -96,28 +101,36 @@ Newly refused by the guard (`docs/guard.md` has the whole table, with what to do
 What moved:
 - `AGENTS.md`, `.gitignore` and `.gitattributes` hold a marked block that an update rewrites and CI compares; the rest is the project's. An
   update puts the shared deny rules and the guard's hook into `.claude/settings.json`, and no permission.
-- `[files]` in `policy.toml` only adds to the lists of every project (`tools/foundation/policy.py`). `[repo] github` names the owners'
-  accounts.
+- Each setting has one place. The project's name, `units_dir`, `unit_word` and `env_prefix` are in `tools/foundation/project.toml`, a shared
+  file that `make change-answers` changes; the update takes them out of `policy.toml`, and code of the project gets the folder from
+  `seal.units_dir(root)`. What a person edits is in `policy.toml` only: `[keys] owners` and `[repo] github` are no answers any more.
+- `[files]` in `policy.toml` only adds to the lists of every project (`tools/foundation/policy.py`). `[identifiers] words` still counts, but
+  is the same as `[scan] words`, the only one in a new project.
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read,
   in a repository that must stay private). A project with the engine becomes `sealed`; one without it gets the guard, the hooks, the scan
   and CI too, and `private_files`. `make change-answers` in repo-foundation changes an answer by a pull request.
-- `foundation.mk` has `help`, `install`, `check` and `test` too: its recipe wins over one of the same name in the `Makefile`, a prerequisite
-  (`check: my-check`) adds to it. A worktree without a `.venv` uses the main checkout's, but for the sealing steps.
+- `foundation.mk` has `help` (in groups), `install`, `check` and `test` too: its recipe wins over one of the same name in the `Makefile`, a
+  prerequisite (`check: my-check`) adds to it. A worktree without a `.venv` uses the main checkout's, but for the sealing steps.
 - The engine's tests run in repo-foundation only, and the update deletes them.
 - CI has a second, small check, `Key lists unchanged`: red while a pull request changes a list of keys, which an owner merges. Do not
   require it.
 
 Sealing and keys (`docs/keys-runbook.md`):
-- `make reseal` seals every bundle whose list changed again, one touch each.
+- Commands that went: `make approve`, `reseal`, `add-inventory`, `remove-owner`, `agent-key` and `foundation-update`, and `KIND=` of
+  `make add-yubikey`. The next lines say what does their work.
+- `make unlock` and `make seal` show a list of keys that is new to the computer, or changed, and ask; a key that was approved there before
+  for the same owners is marked. `make unlock` needs a terminal, as the key commands do.
+- `make seal` without `UNIT=` seals every unit that is unlocked, and every bundle whose list of keys changed: those in memory, with one
+  touch each. One that was cut short only has to run again, also after more edits. After a lock that was cut short it says that files may
+  be missing, and no longer offers `FORCE=1`. An editor's backup and swap files are sealed too: until now `make lock` deleted them.
+- `make add-yubikey` works again: the first YubiKey of an owner is the primary, the next a spare. It refuses one that has a key of the
+  same list already.
 - `make add-keys FROM=<unit or checkout>` takes over the owners' keys and the paper, so nobody enrolls a YubiKey twice.
   `make remove-key KEY=<last 8 characters>` takes a key out of every unit or of none, and names the other projects that have it. With
-  `ALL=1`, these, `make approve` and `make reseal` do every project on the computer, and print as commands what they could not finish.
-  `make approve` marks a key that was approved here before for the same owners.
+  `ALL=1`, these and `make seal` do every project on the computer, and print as commands what they could not finish.
 - An owner who leaves: take the name out of `[keys] owners`, then `make remove-key` for each key. For a paper it asks whether that is lost
   or only leaves this project; Enter means lost.
-- `make unlock` needs a terminal, as the key commands do.
 - New lists are post-quantum, the paper key too. A list that has classic keys goes on with classic ones. Fingerprints are 20 characters.
-- `make add-yubikey` works again.
 - `make seal`, `make check` and `make backup` refuse when a folder cannot be read, or a file is missing or too large to commit. Only a typed
   `FORCE=1` or `DISCARD=1` counts.
 

@@ -14,19 +14,14 @@ from pathlib import Path
 
 import first_move
 from new_project import given
-from update_projects import AS_COMMIT, LONGEST, UpdateError, answers_of, api, bullets, drift, newest_pull, run, sealed_off, take
+from update_projects import UpdateError, answers_of, api, description, drift, newest_pull, run, sealed_off, updating
 
 BRANCH = "change-answers"
-LOOSENS = {  # question: whether going from one answer to another lets somebody do or read more (docs/security.md, Limits)
-    "sealed": ("true", "false"), "private_files": ("true", "false"), "owners": None, "github": None}
 
 
 def loosens(old, new):
-    """The changed answers that an owner decides about: who may open or merge, and a protection that goes. Where nothing was sealed, nobody
-    could open anything yet."""
-    old = {**old, "owners": old.get("owners", "") if old["sealed"] == "true" else new.get("owners", "")}
-    return [f"{key} was {old.get(key) or 'empty'} and is {new.get(key) or 'empty'}" for key, step in LOOSENS.items()
-            if old.get(key, "") != new.get(key, "") and step in (None, (old.get(key), new.get(key)))]
+    """The changed answers that an owner decides about, since a protection goes."""
+    return [f"{key} was {old[key]} and is {new[key]}" for key in ("sealed", "private_files") if (old[key], new[key]) == ("true", "false")]
 
 
 def change(root, repo, old, wanted):
@@ -35,10 +30,10 @@ def change(root, repo, old, wanted):
     if first_move.is_due(old):
         raise UpdateError(f"{name} is at {old['_commit']}: it takes a newer release first (make update-projects)")
     holds = any(root.glob(f"{units}/*/sealed/*.age"))
-    done, _, names = take(root, old["_commit"], [f"{key}={value}" for key, value in wanted.items()])
+    done = updating.update(root, old["_commit"], [f"{key}={value}" for key, value in wanted.items()])
     new = drift.read_answers(root)
     if unknown := wanted.keys() - new.keys():
-        raise UpdateError(f"the template does not ask {name} for {', '.join(sorted(unknown))}")
+        raise UpdateError(f"the template does not ask {name} for {', '.join(sorted(unknown))} (a person changes what is in policy.toml)")
     if holds and (new["sealed"] == "false" or new["units_dir"] != units):  # as the template reads the answer: `no` is false too
         raise UpdateError(f"{name} holds sealed data in {units}/, which CI lets nobody move or leave behind")
     run("git", "add", "--all", "--force", cwd=root)
@@ -46,17 +41,10 @@ def change(root, repo, old, wanted):
         raise UpdateError(f"{name} has these answers already")
     said = ", ".join(f"{key}: {new[key] or 'empty'}" for key in wanted)
     run("git", "commit", "--quiet", "--signoff", "-m", f"Chore: answer the template anew ({said})", cwd=root)
-    commit, why = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip(), loosens(old, new)
-    body = (f"New answers to the questions of repo-foundation, at the release that this project has ({old['_commit']}): {said}. Opened by "
-            f"`make change-answers` there, {AS_COMMIT.format(commit)}.\n\nLoosens: {'yes, ' + '; '.join(why) if why else 'no'}\n\n"
-            + bullets("To fix before merging, by taking the release's version:", done.problems)
-            + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
-                      [f"the project's edit of {rel} was dropped" for rel in done.dropped])
-            + bullets("Correct these files, they name what goes:", names)
-            + bullets("Changed only where the project has no lines of its own. Put in by hand what is missing of what follows "
-                      "(policy.toml: a person does):",
-                      done.kept)
-            + (f"````diff\n{done.diff}````" if done.diff else ""))[:LONGEST]
+    why = "; ".join(loosens(old, new))
+    what = (f"New answers to the questions of repo-foundation, at the release that this project has ({old['_commit']}): {said}. Opened by "
+            "`make change-answers` there.")
+    body = description(what, f"yes, {why}" if why else "no", done)
     run("git", "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=root)  # nothing open is on that branch
     fields = {"title": f"Chore: {said}", "head": BRANCH, "base": repo["default_branch"], "body": body}
     return api(f"repos/{name}/pulls", fields=fields)["html_url"]

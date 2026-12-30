@@ -35,8 +35,11 @@ def unit_dir(root, unit):
     base = Path(root) / seal.units_dir(root)
     if not unit:
         found = sorted(p.name for p in base.glob("*/") if p.is_dir()) if base.is_dir() else []
+        if not found:
+            raise seal.SealError(f"there is no {seal.UNIT_WORD} yet: mkdir -p {seal.units_dir(root)}/first, then docs/keys-runbook.md, "
+                                 "section 'First setup'")
         if len(found) != 1:
-            raise seal.SealError(f"which {seal.UNIT_WORD}? UNIT=<{' or '.join(found) or 'none exists yet'}>")
+            raise seal.SealError(f"which {seal.UNIT_WORD}? UNIT=<{' or '.join(found)}>")
         unit = found[0]
     if not re.fullmatch(r"[a-z][a-z0-9_-]*", unit):
         raise seal.SealError(f"the {seal.UNIT_WORD} id is lowercase letters, digits, dashes and underscores")
@@ -48,8 +51,7 @@ def unit_dir(root, unit):
 
 def check_all(root):
     """Problems in every unit's bundles (the gate)."""
-    own = owners(root)
-    problems = [f"{p}: holds {kind} (remove it from git history and replace it)" for p, kind in scan.secret_files(root)]
+    own, problems = owners(root), []
     for d in sorted((Path(root) / seal.units_dir(root)).glob("*/")):
         problems += seal.check_sealed_folder(d)
         for name in seal.BUNDLES:
@@ -58,13 +60,13 @@ def check_all(root):
                 found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
             age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
             if seal.reseal_pending(d, name) and not list_from_main(d, name):
-                if seal.missing_history(ROOT):
-                    said = seal.NO_HISTORY
+                if history.missing_history(ROOT):
+                    said = history.NO_HISTORY
                 else:
-                    said = ("changed but is not sealed to the current recipients: make reseal (after a merge: "
+                    said = ("changed but is not sealed to the current recipients: make seal (after a merge: "
                             "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where that refuses "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
-                            f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
+                            f"keep it aside and put main's bundle back: git checkout {history.branch_bases(ROOT)[0][:12]} -- "
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")
                 found.append(f"{d.name}/{name}: {age.name} {said}")
             problems += [seal.typed(problem, d, name) for problem in found]
@@ -74,7 +76,7 @@ def check_all(root):
 def list_from_main(d, name):
     """ROOT, not the folder of the unit: the hook checks an export of the index, which has no .git."""
     age = seal.paths(d, name)[0]
-    return seal.list_from_main(ROOT, age.relative_to(d.parents[1]).as_posix(), age)
+    return history.list_from_main(ROOT, age.relative_to(d.parents[1]).as_posix(), age)
 
 
 def warn_all(root):
@@ -91,7 +93,7 @@ def setup_warnings(root):
         yield "this checkout does not run the git hooks, so no commit or push is scanned: make install-git"
     if not any(file.is_file() for file in guard.words_files(root)) and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
         yield (f"no {guard.words_files(root)[0]} on this computer: no scan looks for your private words "
-               "(docs/keys-runbook.md, section 'A new computer')")
+               "(docs/guard.md, section 'Private words')")
     if not policy.answers()["private_files"]:  # what lies there on purpose must not go into a file that everybody may read
         return
     ignored = guard.git_says(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ":(exclude).venv",
@@ -105,15 +107,26 @@ def scan_words(root=ROOT):
     return guard.protected_words(policy.load(Path(root) / "policy.toml")) + guard.words_kept_here(root)
 
 
+def file_words(root=ROOT):
+    """The private words that may stand in no file: CI has no list of them, so this protects what leaves a computer that has one."""
+    return [] if policy.answers()["private_files"] else guard.words_kept_here(root)
+
+
+def shared_files(root=ROOT):
+    """Everybody may read them in repo-foundation, and nobody can take a word out of them here."""
+    return {".foundation-managed", "foundation.manifest", *drift.listed(root, ".foundation-managed")}
+
+
 def report_range(base, head, main, remote=None):
     """Scan the commits of base..head, and compare their bundles with those of `main`, where the range goes in the end."""
     lost = []
     try:
-        problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
-        touched = history.commits(ROOT, base, head, remote, seal.BUNDLE_FILES)
-        problems += seal.stale_bundles(ROOT, main, touched, head)
-        lost = history.lost_bundles(ROOT, main, head, seal.merge_bases(ROOT, main, head), retired_units())
-    except (history.HistoryError, seal.SealError) as e:
+        problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote, file_words(),
+                                      shared_files())
+        touched = history.commits(ROOT, base, head, remote, history.BUNDLE_FILES)
+        problems += history.stale_bundles(ROOT, main, touched, head)
+        lost = history.lost_bundles(ROOT, main, head, history.merge_bases(ROOT, main, head), retired_units())
+    except seal.SealError as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
         print("refused, a commit or tag in the range would publish data that is not allowed:", file=sys.stderr)
@@ -154,7 +167,7 @@ def cmd_scan_push(args):
 def cmd_scan_range(args):
     """CI: the commits of a pull request or a push (base..head)."""
     status = report_range(args.base, args.head, args.base)  # not origin/main: after a push to main that is `head`
-    for problem in (unsealed := seal.unsealed_lists(ROOT, args.base, args.head)):  # not in the push hook: a branch may wait for who seals
+    for problem in (unsealed := history.unsealed_lists(ROOT, args.base, args.head)):  # not in the push hook: a branch may wait for its seal
         print(f"refused: {problem}", file=sys.stderr)
     return 1 if unsealed else status
 
@@ -183,7 +196,7 @@ def cmd_scan_message(args):
 def need_person():
     if not sys.stdin.isatty() or os.environ.get("CLAUDECODE"):
         raise seal.SealError("this step is for a person at a terminal, with no agent program running")
-    seal.refuse_beside_agents("this step waits")
+    seal.refuse_beside_agents("this step is refused")
 
 
 def owner_bundles(unit):
@@ -206,37 +219,42 @@ def add_and_say_next(unit, entries):
     print(f"Added to {' and '.join(names)}.")
     missing = seal.check_recipients("human", human_keys(unit), owners())
     if missing:
-        said = "The list is not complete, so do not approve or commit it yet. " + "; ".join(missing)
+        said = "The list is not complete, so do not commit it yet. " + "; ".join(missing)
     elif seal.paths(unit, "human")[0].exists():
-        said = "Next, once every list has its new keys: make reseal, which shows them for approval and seals the data again. Commit."
+        said = "Next, once every list has its new keys: make seal, which shows them for approval and seals the data again. Commit."
     else:
-        said = f"Next: make approve, put the files into {unit.name}/unlocked/human/, make seal, make lock. Commit."
+        said = "Next: make seal, which shows the keys for approval and makes the folder for the files."
     print(seal.typed(said, unit))
 
 
 def cmd_add_yubikey(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
-    if args.kind not in ("primary", "spare"):
-        raise seal.SealError("a YubiKey is a primary or a spare key")
     if args.owner not in owners():
-        raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
-    input(f"Plug in only the key to enroll ({args.owner} {args.kind}), then press Enter. It will ask for a PIN, then a touch. ")
-    name, entries = f"{args.owner}-{args.kind}", human_keys(d)
+        raise seal.SealError(f"{f'unknown owner {args.owner}' if args.owner else 'say whose key it is, OWNER=<name>'}: policy.toml [keys] "
+                             f"owners has {', '.join(owners()) or 'nobody yet'}; a new name goes there first, on main")
+    entries = human_keys(d)
+    kind = "spare" if any(entry[:2] == (args.owner, "primary") for entry in entries) else "primary"  # both open the same
+    input(f"Plug in only the key to enroll ({args.owner} {kind}), then press Enter. It will ask for a PIN, then a touch. ")
+    name = f"{args.owner}-{kind}"
+    here = {key for key, *_ in seal.plugged_in()}
+    if both := [entry for entry in entries if entry[2] in here]:
+        raise seal.SealError(f"this YubiKey has a key of the list already ({seal.named(both)}), and who loses it would lose both: plug in "
+                             "only the other YubiKey; nothing was made")
     found = seal.unused_key(d, name, entries)
-    if found and input(f"It already holds a key for {args.owner} {args.kind} that no list on this computer has (a failed enrolment?). "
+    if found and input(f"It already holds a key for {args.owner} {kind} that no list on this computer has (a failed enrolment?). "
                        "Enter takes it; type new to make another (it has room for 20): ").strip() == "new":
         found = None
     key, identity = found or seal.new_yubikey(name, entries)
-    print(f"Key: {seal.shown(args.owner, args.kind, key)}")
+    print(f"Key: {seal.shown(args.owner, kind, key)}")
     print("It must open a test message now (PIN once, then a touch).")
     seal.prove_key(key, identity)  # the recipients file is written only after this succeeds
-    add_and_say_next(d, [(args.owner, args.kind, key)])
+    add_and_say_next(d, [(args.owner, kind, key)])
 
 
 def run_in(root, *args):
     """Run a key command in another checkout, with the engine and the questions of its own. Whether it worked."""
-    print(f"\n{root}: {' '.join(args)}", flush=True)
+    print(f"\n{root}: {as_make(args)}", flush=True)
     command = [sys.executable, "-I", "-P", "-S", "tools/foundation/launch.py", "tools.foundation", *args]
     return subprocess.run(command, cwd=root, check=False).returncode == 0
 
@@ -320,20 +338,22 @@ def cmd_remove_key(args):
                 todo[root] = steps
         except (seal.SealError, OSError, ValueError) as e:
             unread.append(f"{e}: correct it, then there, if it has this key: make remove-key KEY={key[-8:]}")
+    if todo and not args.all:  # said now: once the key is gone here, ALL=1 finds it no more
+        print(f"Other projects on this computer have this key too: {len(todo)}. With ALL=1 this command goes on there: Ctrl-C, and add it.")
     if input(f"Remove {seal.shown(owner, kind, key)} from {', '.join(places)}? Type its last 8 characters: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing removed")
     for place, *entry, note in seal.remove_key(ROOT, key, owners(), stays):
         print(f"REMOVED {place}: {seal.shown(*entry)}  ({note})")
-    print("Next: make reseal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
-    print("older backups. Change what the key could read. Another checkout of this project needs a git pull after that.")
+    print("Next: make seal (with any key that was listed until now), commit the changed files in sealed/, make backup, and destroy the")
+    print("older backups, which the key opens. Change what it could read. Another checkout of this project needs a git pull after that.")
     if stays:
         print("The other projects keep this paper. Mind where the new one goes: docs/keys-runbook.md, \"An owner leaves\".")
     elif leaves:
         print(f"{owner} may be an owner of other projects too, so the key stays there: where they leave one as well, the same in it.")
     if args.all:
-        return run_all([(ROOT, "reseal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
+        return run_all([(ROOT, "seal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
     if todo:
-        print("Other projects on this computer have the same key. In each (with ALL=1, make remove-key does all of it at once):")
+        print("Other projects on this computer have the same key. What is left to do there:")
     print("".join(f"  {as_line(root, steps)}\n" for root, steps in todo.items()), end="")
     if unread:
         print("\n  ".join(["Not looked at:", *unread]))
@@ -341,7 +361,7 @@ def cmd_remove_key(args):
 
 def steps_for_lost_key(units, key, source):
     """What takes a key out of every list of another project, as arguments of this command: `add-keys` where a list lacks a key that
-    `source` has in its place, then `remove-key` and `reseal`. Nothing where no list has it."""
+    `source` has in its place, then `remove-key` and `seal`. Nothing where no list has it."""
     listed = {unit: human_keys(unit) for unit in units}
     gone = next((entry for keys in listed.values() for entry in keys if entry[2] == key), None)
     if not gone:
@@ -349,7 +369,7 @@ def steps_for_lost_key(units, key, source):
     instead = {new for owner, kind, new in human_keys(source)
                if (kind == "recovery") == (gone[1] == "recovery") and owner == gone[0] and new != key}
     short = [unit for unit, keys in listed.items() if key in {k for *_, k in keys} and instead - {k for *_, k in keys}]
-    return [*(("--unit", unit.name, "add-keys", str(source)) for unit in short), ("remove-key", key), ("reseal",)]
+    return [*(("--unit", unit.name, "add-keys", str(source)) for unit in short), ("remove-key", key), ("seal",)]
 
 
 def as_line(root, steps):
@@ -379,26 +399,18 @@ def cmd_recovery_key(args):
     print(block)
     print("Now prove the paper: type the same passphrase once more; the block is decrypted again and compared.")
     seal.verify_paper(block, secret)
-    print(f"The paper decrypts back to the key: {seal.shown('offline', 'recovery', pub)}")
+    print(f"The paper decrypts back to the key: {seal.shown('offline', 'recovery', pub)}\nWrite this fingerprint on it.")
     add_and_say_next(d, [("offline", "recovery", pub)])
     if [kind for _, kind, _ in human_keys(d)].count("recovery") > 1:
-        print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make reseal.")
+        print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make seal.")
 
 
-def cmd_approve(args):
-    """Without a unit: every list that waits for it."""
-    need_person()
-    lists = seal.key_lists(ROOT / seal.units_dir(ROOT))
-    waiting = list(dict.fromkeys(d for d, name, _ in lists if not seal.approved(d, name)))
-    if args.unit or not lists:
-        waiting = [unit_dir(ROOT, args.unit)]
-    for d in waiting:
+def approve_waiting(d):
+    """Before a unit's bundle is opened or sealed: a list that changed since it was approved on this computer is shown and asked about."""
+    if not all(seal.approved(d, name) for name in seal.BUNDLES if seal.paths(d, name)[1].exists()):
+        need_person()
         print(f"{seal.UNIT_WORD} {d.name}:")
         approve_unit(d)
-    if not waiting:
-        print("nothing to approve: each list is the one approved on this computer")
-    if args.all:
-        run_all([(root, "approve") for root in seal.other_projects(ROOT)])
 
 
 def approve_unit(d):
@@ -408,8 +420,6 @@ def approve_unit(d):
         problems = seal.check_recipients(name, seal.parse_recipients(raw.decode(errors="replace")), owners())
         if problems:
             raise seal.SealError(seal.typed("; ".join(problems), d))
-    if not raws:
-        raise seal.SealError(seal.typed("no keys to approve yet: make add-yubikey, or make add-keys (from another list)", d))
     changes = {name: seal.recipient_changes(d, name, raw) for name, raw in raws.items()}
     for name, lines in changes.items():
         print(f"--- {name}.recipients: changes since the last approval on this computer")
@@ -419,8 +429,6 @@ def approve_unit(d):
         print("your own, and a recovery key, with the one shown when it was made. A Git author name is no proof.")
     if input("Are these the right keys? Type yes: ").strip() != "yes":
         raise seal.SealError("not approved")
-    if any(not seal.paths(d, name)[0].exists() for name in raws):  # its files come next: made by hand, the folder would be open to others
-        seal.make_unlocked(d)
     for name, raw in raws.items():
         seal.approve(d, name, owners(), raw)
     print("approved on this computer")
@@ -432,10 +440,10 @@ def cmd_check(args):
     files = policy.load(root / "policy.toml")["files"]
     tracked = policy.tracked(ROOT)
     problems = policy.violations(tracked, files, root) + owned.settings_problems(root) + owned.lost_recipes(root) + check_all(root)
+    problems += [f"{p}: holds {kind} (remove it from git history and replace it)" for p, kind in scan.secret_files(root, tracked)]
     if policy.answers()["sealed"]:  # elsewhere no such file may be tracked at all
         problems += seal.stray_files(tracked, seal.units_dir(root))
-    if not policy.answers()["private_files"]:  # CI has no list of words: this protects what leaves a computer that has one
-        problems += scan.word_files(root, tracked, guard.words_kept_here(ROOT))
+    problems += scan.word_files(root, set(tracked) - shared_files(root), file_words())
     if not policy.violations(["any/file.unlisted"], files):
         problems.append("policy.toml: [files] allow lets every file in: name the kinds that belong here")
     warnings = warn_all(root)
@@ -447,35 +455,54 @@ def cmd_check(args):
 
 
 def cmd_seal(args):
-    print("sealed" if seal.seal(unit_dir(ROOT, args.unit), args.bundle, owners(), args.force) else "unchanged")
-
-
-def cmd_reseal(args):
-    """Seal every bundle again whose list of keys changed, one touch each."""
-    need_person()
-    units = [unit_dir(ROOT, args.unit)] if args.unit else sorted((ROOT / seal.units_dir(ROOT)).glob("*/"))
-    waiting = [(d, name) for d in units for name in seal.BUNDLES if seal.reseal_pending(d, name) or seal.reseal_interrupted(d, name)]
-    for d, name in waiting:
-        seal.refuse_to_open(d, name)  # before any question
-    for d in dict.fromkeys(d for d, _ in waiting):
-        if not all(seal.approved(d, name) for unit, name in waiting if unit == d):
-            print(f"{seal.UNIT_WORD} {d.name}:")
-            approve_unit(d)
-    for d, name in waiting:
-        try:
-            entries = seal.reseal(d, name, os.environ.get(seal.IDENTITY_ENV) or None, owners())
-        except seal.SealError as e:
-            raise seal.SealError(f"{d.name}/{name}: {e}") from e
-        print(f"{d.name}/{name}: sealed again, to {seal.named(entries)}")
-    print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now." if waiting else "nothing to do: each bundle is sealed to its list")
+    """Bring the bundles in step with what is unlocked and with their lists of keys. A bundle that is locked is opened only when its list
+    changed: in memory, with one touch."""
+    units = [unit_dir(ROOT, args.unit)] if args.unit or args.force else sorted((ROOT / seal.units_dir(ROOT)).glob("*/"))
+    names = [args.bundle or "human"] if args.bundle or args.force else seal.BUNDLES
+    bundles = [(d, name) for d in units for name in names if seal.paths(d, name)[1].exists()]
+    if not bundles:
+        raise seal.SealError(seal.typed("no list of keys yet: make add-yubikey, or make add-keys (from another list)",
+                                        units[0] if units else ROOT / seal.units_dir(ROOT) / "first"))
+    unlocked = [(d, name) for d, name in bundles if seal.paths(d, name)[2].exists()]
+    first = [(d, name) for d, name in bundles if (d, name) not in unlocked and not seal.paths(d, name)[0].exists()]
+    opened = [bundle for bundle in bundles if bundle not in unlocked and seal.reseal_pending(*bundle)]
+    if opened:
+        need_person()
+    for bundle in opened:
+        seal.refuse_to_open(*bundle)  # before any question
+    for d in dict.fromkeys(d for d, _ in [*unlocked, *first, *opened]):
+        approve_waiting(d)
+    for d, name in first:
+        seal.make_unlocked(d)  # made by hand, it would be open to others, and in Time Machine
+        said = (f"{d.name}/{name}: mkdir {seal.paths(d, name)[2].relative_to(ROOT)}, put the files into it, then make seal, make lock, and "
+                f"commit {d.relative_to(ROOT)}/sealed")
+        print(seal.typed(said, d, name))
+    wrote = False
+    for d, name in bundles:
+        if (d, name) not in first:
+            try:
+                now = seal.seal(d, name, owners(), args.force, os.environ.get(seal.IDENTITY_ENV) or None)
+            except seal.SealError as e:
+                raise seal.SealError(f"{d.name}/{name}: {e}") from e
+            if now:
+                files = f" {len(seal.read_tree(seal.paths(d, name)[2]))} files" if (d, name) in unlocked else ""
+                print(f"{d.name}/{name}: sealed{files}, to {seal.named(human_keys(d))}")
+            wrote |= now
+    if wrote:
+        print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now.")
+    elif not first:
+        print("nothing to do: each bundle holds what is unlocked, and is sealed to its list")
     if args.all:
-        run_all([(root, "reseal") for root in seal.other_projects(ROOT)])
+        run_all([(root, "seal") for root in seal.other_projects(ROOT)])
 
 
 def cmd_unlock(args):
     need_person()
-    files = seal.unlock(unit_dir(ROOT, args.unit), args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
-    print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
+    d = unit_dir(ROOT, args.unit)
+    approve_waiting(d)
+    files = seal.unlock(d, args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
+    folder = seal.paths(d, args.bundle)[2].relative_to(ROOT)
+    print(f"unlocked {len(files)} files into {folder}/ (make seal after a change, make lock when done)")
 
 
 def cmd_lock(args):
@@ -486,12 +513,19 @@ def cmd_lock(args):
               f"{seal.units_dir(ROOT)}/{d.name}/sealed/ now", file=sys.stderr)
 
 
+def backup_folder(dest):
+    """Each project's own folder on the disk that holds the backups: the units of two projects often have the same names."""
+    if not dest:
+        raise seal.SealError("DEST=<a folder outside this repository> is missing: where the backup lies")
+    return Path(dest) / seal.PROJECT
+
+
 def cmd_backup(args):
-    print(f"backed up and verified {seal.backup(ROOT, args.dest)} files")
+    print(f"backed up and verified {seal.backup(ROOT, backup_folder(args.dest))} files in {backup_folder(args.dest)}")
 
 
 def cmd_verify_backup(args):
-    print(f"verified {seal.verify_backup(args.dest, ROOT)} files")
+    print(f"verified {seal.verify_backup(backup_folder(args.dest), ROOT)} files")
 
 
 def main(argv=None):
@@ -506,11 +540,12 @@ def main(argv=None):
             parser.add_argument(argument)
         return parser
 
-    for name, run, flag in (("seal", cmd_seal, "--force"), ("unlock", cmd_unlock, None), ("lock", cmd_lock, "--discard")):
-        parser = command(name, run)
+    sealing, locking = command("seal", cmd_seal), command("lock", cmd_lock)
+    sealing.add_argument("bundle", nargs="?", choices=seal.BUNDLES)
+    for parser in (command("unlock", cmd_unlock), locking):
         parser.add_argument("bundle", choices=seal.BUNDLES)
-        if flag:
-            parser.add_argument(flag, action="store_true")
+    sealing.add_argument("--force", action="store_true")
+    locking.add_argument("--discard", action="store_true")
     command("check", cmd_check, "--content-root")  # an exported copy of the index (the commit hook)
     command("scan-message", cmd_scan_message, "file")
     push = command("scan-push", cmd_scan_push)
@@ -520,18 +555,21 @@ def main(argv=None):
     command("drift-rerender", cmd_drift_rerender)
     command("backup", cmd_backup, "dest")
     command("verify-backup", cmd_verify_backup, "dest")
-    command("add-yubikey", cmd_add_yubikey, "owner", "kind")
+    command("add-yubikey", cmd_add_yubikey, "owner")
     add_keys = command("add-keys", cmd_add_keys, "source")
     add_keys.add_argument("--paper", choices=("same", "own"), default="same")
     command("recovery-key", cmd_recovery_key)
-    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("approve", cmd_approve), command("reseal", cmd_reseal)):
+    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), sealing):
         parser.add_argument("--all", action="store_true", help="and in every other project that has a list approved on this computer")
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0
-    except (seal.SealError, OSError, ValueError) as e:  # a full disk, a folder or a list of words that cannot be read
+    except (seal.SealError, guard.GitSilent, OSError, ValueError) as e:  # a full disk, a list of words that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except (KeyboardInterrupt, EOFError):  # Ctrl-C or Ctrl-D at a question
+        print("\nstopped", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

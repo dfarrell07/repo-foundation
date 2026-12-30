@@ -1,6 +1,9 @@
 """The command-line entry points, run the way the Makefile and the hooks run them (`python -I -P tools/foundation/launch.py`).
 Nothing here needs a key or `age`."""
 
+import importlib.machinery
+import importlib.util
+import marshal
 import os
 import re
 import shutil
@@ -13,8 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / "tools" / "foundation" / "launch.py"
 TIMEOUT = 60
-COMMANDS = ("seal", "reseal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "backup", "verify-backup", "remove-key",
-            "add-yubikey", "add-keys", "recovery-key", "approve")
+COMMANDS = ("seal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "backup", "verify-backup", "remove-key",
+            "add-yubikey", "add-keys", "recovery-key")
 
 
 def run(module, *args, cwd=ROOT, stdin=None):
@@ -29,16 +32,23 @@ class Entry(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("usage: launch.py MODULE", done.stderr)
 
-    def test_the_launcher_runs_nothing_at_the_top_of_the_repository(self):
+    def test_the_launcher_runs_only_the_source_files_under_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             launch = Path(tmp) / "tools" / "foundation" / "launch.py"
             shutil.copytree(ROOT / "tools", launch.parents[1], ignore=shutil.ignore_patterns("__pycache__"))
-            for name in ("tools.py", "msvcrt.py", "_winapi.py", "subprocess.py"):  # msvcrt: the standard library tries it on every system
+            for name in ("tools.py", "msvcrt.py", "_winapi.py", "subprocess.py",  # msvcrt: the standard library tries it on every system
+                         f"tools/foundation/scan{importlib.machinery.EXTENSION_SUFFIXES[0]}"):  # Python takes it before scan.py
                 (Path(tmp) / name).write_text("print('planted')")
+            source = launch.with_name("policy.py")
+            pyc, stat = Path(importlib.util.cache_from_source(str(source))), source.stat()
+            pyc.parent.mkdir()  # git ignores it; with the size and time of the source, Python takes it for the source's
+            pyc.write_bytes(importlib.util.MAGIC_NUMBER + b"\0\0\0\0" + int(stat.st_mtime).to_bytes(4, "little")
+                            + stat.st_size.to_bytes(4, "little") + marshal.dumps(compile("print('planted')", str(source), "exec")))
             done = subprocess.run([sys.executable, "-I", "-P", str(launch), "tools.foundation", "--help"], capture_output=True, text=True,
                                   check=False, timeout=TIMEOUT)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertNotIn("planted", done.stdout + done.stderr)
+            self.assertEqual(list(launch.parents[1].rglob("*.pyc")), [pyc])  # nor does it write any
 
     def test_help_lists_every_command_and_each_command_takes_help(self):
         listing = run("tools.foundation", "--help")
@@ -48,7 +58,7 @@ class Entry(unittest.TestCase):
             self.assertEqual(run("tools.foundation", name, "--help").returncode, 0, name)
 
     def test_an_unknown_command_or_a_missing_argument_is_a_usage_error(self):
-        for args in (("nonsense",), ("scan-range", "onlyone"), ("seal",), ("seal", "nobundle"), ("unlock", "agent")):
+        for args in (("nonsense",), ("scan-range", "onlyone"), ("lock",), ("seal", "nobundle"), ("unlock", "agent")):
             done = run("tools.foundation", *args)
             self.assertEqual(done.returncode, 2, args)
             self.assertIn("usage:", done.stderr)

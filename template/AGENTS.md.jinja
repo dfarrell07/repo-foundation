@@ -11,7 +11,7 @@ Repository `{{ project_name }}`. Shared foundation: repo-foundation (see `.copie
 {% else %}It goes into no file: everybody may read this repository.
 {% endif %}   A commit message, a branch name and a text on GitHub hold only what a plain file may, also when an owner said it in chat. A search or
    web request holds nothing private.
-{% if sealed %}   Only owners open a bundle: when the work needs one, name what they run (`make unlock B=human`, `make seal B=human`).
+{% if sealed %}   Only owners open a bundle: when the work needs one, name what they run (`make unlock`, `make seal`).
 {% endif %}2. **An owner** is needed for a password, a {% if sealed %}hardware or recovery key, a list of keys{% else %}hardware key{% endif %}, a line in `policy.toml`, a public post or a
    signature in their name, a deletion that cannot be undone, and the merge that rule 4 leaves to them. Put such a step, or the line that you
    want, into the pull request or your report. Decide the rest yourself, and keep going.

@@ -116,14 +116,6 @@ class Owned(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("call it `my-check` and add the line `check: my-check`", done.stderr)
 
-    def test_the_gate_names_deny_rules_that_are_for_another_folder_than_the_sealed_data(self):
-        for units, problems in (("units", 0), ("cars", 1)):
-            (self.tmp / "policy.toml").write_text((self.dest / "policy.toml").read_text().replace('"units"', f'"{units}"'))
-            found = self.problems(self.shared)
-            self.assertEqual(len(found), problems, found)
-        self.assertIn("units_dir is 'cars', but the deny rules", found[0])
-        self.assertIn("put the old name back here, then `make change-answers NAME=demo units_dir=cars`", found[0])  # the hook refuses the rest
-
     def test_make_check_fails_without_a_shared_deny_rule(self):
         settings = self.dest / ".claude" / "settings.json"
         self.addCleanup(settings.write_text, settings.read_text())
@@ -178,15 +170,15 @@ class Owned(unittest.TestCase):
         for folder in (mine, old, new):
             folder.mkdir()
         same = "\n[a]\nx = 1\n\n# far away\n\n[b]\n"
-        for ours, was, now, text, taken, kept in (
-                ("k = 2\n", "k = 1\n", "k = 3\n", "k = 2\n" + same + "new = 1\n", ["policy.toml"], ["policy.toml"]),
-                ("# mine\nk = 1\n", "k = 1\n", "k = 1\n", "# mine\nk = 1\n" + same + "new = 1\n", ["policy.toml"], []),
-                ("[b.c]\nnew = 2\n", "", "[c]\n", None, [], ["policy.toml"])):  # half of the release would be no TOML
+        for ours, was, now, text, kept in (
+                ("k = 2\n", "k = 1\n", "k = 3\n", "k = 2\n" + same + "new = 1\n", ["policy.toml"]),
+                ("# mine\nk = 1\n", "k = 1\n", "k = 1\n", "# mine\nk = 1\n" + same + "new = 1\n", []),
+                ("[b.c]\nnew = 2\n", "", "[c]\n", None, ["policy.toml"])):  # half of the release would be no TOML
             with self.subTest(ours=ours):
                 end = "[b.c]\n" if text is None else ""
                 for folder, start, last in ((mine, ours, ""), (old, was, ""), (new, now, f"{end}new = 1\n")):
                     (folder / "policy.toml").write_text(start + same + last)
-                self.assertEqual(updating.carry_over(mine, old, new), (taken, kept))
+                self.assertEqual(updating.carry_over(mine, old, new), kept)
                 self.assertEqual((mine / "policy.toml").read_text(), text or ours + same)
 
     def update(self, source, pinned, ref):
@@ -198,9 +190,7 @@ class Owned(unittest.TestCase):
             if "copier" not in cmd:
                 return real(cmd, **kwargs)
             ran.append(cmd)
-            if "copy" in cmd:  # the render of the pinned release, before the update
-                Path(cmd[-1]).mkdir()
-            return subprocess.CompletedProcess(cmd, "update" in cmd, "", "")
+            return subprocess.CompletedProcess(cmd, ref in cmd, "", "")  # the render of the pinned release passes, the new one fails
 
         with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(self.dest.parent / "tpl")}), \
                 mock.patch.object(updating.subprocess, "run", fake), self.assertRaises(updating.drift.SealError) as refused:
@@ -220,7 +210,8 @@ class Owned(unittest.TestCase):
                 self.assertEqual(ran, [])
                 self.assertIn(why, said)
         ran, said = self.update(tpl, "v0.0.1", "v0.0.2")
-        self.assertEqual([cmd[-2:] for cmd in ran if "update" in cmd], [["--vcs-ref", "v0.0.2"]], said)
+        self.assertEqual([cmd[cmd.index("--vcs-ref") + 1] for cmd in ran], ["v0.0.1", "v0.0.2"], said)
+        self.assertTrue(all("copy" in cmd and "--skip-tasks" in cmd for cmd in ran), ran)  # nothing of the template runs
 
 
 if __name__ == "__main__":

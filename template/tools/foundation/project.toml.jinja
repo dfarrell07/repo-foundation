@@ -1,3 +1,11 @@
-# This project's answers to two of the template's questions: a shared file, so an update writes it and CI compares it. The hooks and checks read it.
+# This project's answers to the template's questions: a shared file, so an update writes it and CI compares it. The hooks and checks read it;
+# `make change-answers` in repo-foundation changes it.
+name = "{{ project_name }}"
 sealed = {{ sealed | lower }}
 private_files = {{ private_files | lower }}
+{% if sealed %}# The folder with the sealed units, one sub-folder each; the word that make and the docs use for one; and the prefix of the environment
+# variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY.
+units_dir = "{{ units_dir }}"
+unit_word = "{{ unit_word }}"
+env_prefix = "{{ env_prefix }}"
+{% endif %}

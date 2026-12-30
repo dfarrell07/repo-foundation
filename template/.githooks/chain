@@ -1,11 +1,10 @@
 #!/bin/sh
-# Installed by `make install` under the name of each other hook in a global core.hooksPath (commit-msg, say), which
-# this repository's own core.hooksPath shadows: it runs that global hook, if it is still there. A hook of this repository
-# that chains on sets CHAIN_HOOK to its own name (commit-msg does).
+# Runs the hook of the name $CHAIN_HOOK in a global core.hooksPath, which this repository's own shadows, if there is one: the last step of
+# each hook here. A global hook of another name (post-commit, say) does not run in this repository.
 global=$(git config --global --includes --path --get core.hooksPath)  # --includes: with --global, git reads no included file unasked
-name="${CHAIN_HOOK:-$(basename "$0")}"
+name=$CHAIN_HOOK
 hook="$global/$name"
 # shellcheck disable=SC3013  # -ef: every sh used here has it, older shellcheck releases warn
-# Not the hook that chained here (a global hooksPath that is this directory would loop), nor this script.
-[ -n "$global" ] && [ -x "$hook" ] && [ ! "$hook" -ef "$0" ] && [ ! "$hook" -ef "$(dirname "$0")/$name" ] || exit 0
+# Not the hook that chained here: a global hooksPath that is this directory would loop.
+[ -n "$global" ] && [ -x "$hook" ] && [ ! "$hook" -ef "$(dirname "$0")/$name" ] || exit 0
 exec "$hook" "$@"

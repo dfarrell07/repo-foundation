@@ -7,6 +7,7 @@ missing.
 deleted or force-pushed. No approval is asked for: agents share the owner's account, and GitHub lets nobody approve a pull request of
 their own. A release tag of the template cannot be moved or deleted, because the projects pin it. In a public repository no workflow runs
 for a pull request from outside before an owner allows it. Pushing other branches, as Dependabot and the update script do, stays free.
+Everywhere GitHub tells the owner of a known hole in a package that the repository pins, also where no newer version mends it yet.
 The rules are in rulesets of this script's own, "foundation: main" and "foundation: releases". It lowers no value in them that somebody
 raised and touches no other ruleset, nor the older branch protection; GitHub asks for all that any of them asks for. So it names what that
 protection adds, and a check that some rule requires and no workflow of the project reports, which blocks every merge; where an update is
@@ -69,6 +70,8 @@ def raised(want, have, at, said):
 def differences(repo, template, with_ci):
     """What one repository lacks: in words, and the call that adds it."""
     name = repo["full_name"]
+    if not api(path := f"repos/{name}/vulnerability-alerts"):
+        yield "GitHub's alerts for packages with a known hole are off", (path, "PUT", {})
     if not repo["private"]:
         path, said = f"repos/{name}/actions/permissions/fork-pr-contributor-approval", []
         raised(OUTSIDERS, api(path), "", said)
@@ -122,9 +125,8 @@ def blocking(repo, protection):
 
 def settle(repo, template, with_ci, apply):
     """Print what one repository lacks, and add it if asked to. Whether something is still missing."""
-    name = repo["full_name"]
+    name, missing = repo["full_name"], False
     try:
-        missing = False
         for what, (path, method, fields) in differences(repo, template, with_ci):
             if apply:
                 api(path, "--method", method, fields=fields)
@@ -141,7 +143,7 @@ def settle(repo, template, with_ci, apply):
         if "Upgrade to GitHub Pro" not in str(e):
             raise
         print(f"{name}: private, and this account's plan has no rulesets for it, so GitHub does not protect main there")
-        return False
+        return missing
 
 
 def main():

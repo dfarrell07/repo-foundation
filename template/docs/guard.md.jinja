@@ -10,7 +10,7 @@ calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does
 
 ## What is refused, and what to do instead
 
-{% if sealed %}The guard refuses `make seal|reseal|unlock|lock|approve|approve-trust|add-yubikey|add-keys|recovery-key|remove-key`
+{% if sealed %}The guard refuses `make seal|unlock|lock|approve-trust|add-yubikey|add-keys|recovery-key|remove-key`
 and `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`. These are
 for a person at a terminal (`docs/keys-runbook.md`). The rest:
 {% else %}The guard refuses `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`;
@@ -34,15 +34,16 @@ for a person at a terminal (`docs/keys-runbook.md`). The rest:
 | `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits only for the required check) | `gh pr checks --watch`, then `gh pr merge` |
 {% if private_files %}| `gh repo edit --visibility public`, `gh repo create --public`, and a `gh api` call that does this or adds a reader (a collaborator, team, key or page) | A person does it. `--visibility private` may stay |
 {% endif %}| WebFetch, `curl` or `wget` to a host that `[net] allow` in `policy.toml` lacks, or with a flag that the guard does not list (a proxy, `-K`, `-d`); WebSearch without `"websearch"` there; `gh gist` | A person adds the host |
-| A web request, commit, branch, tag, push or `gh` text with a word of `[scan] words`, `[identifiers] words` or `scan-words` (below) | Leave the word out; do not move it to a file |
+| A web request, commit, branch, tag, push or `gh` text with a word of `[scan] words` or `scan-words` (below) | Leave the word out; do not move it to a file |
 | A command whose text only names one of these things | See below |
 
 ## Private words
 
 `~/.config/foundation/scan-words` has the words that no project of this computer may publish, one per line: names, a street, devices. A person writes
-it, since `policy.toml` is published itself; a word for one project only goes into the `.git/info/scan-words` of its clone. The guard, the commit
-and push hooks and, unless the files of the project are private, `make check` (names and contents of tracked files) look for them as whole
-words and never show one. CI has no such list.
+it, since `policy.toml` is published itself; a word for one project only goes into the `.git/info/scan-words` of its clone. The guard and the
+commit and push hooks look for them as whole words and never show one: in what is sent out and, unless the files of the project are private,
+in each file and file name but the shared ones (`make check` too). CI has no such list. A word that everybody may read, as `alarm code`, goes
+into `[scan] words` of `policy.toml`: CI has that one.
 
 ## Text that names such a thing
 

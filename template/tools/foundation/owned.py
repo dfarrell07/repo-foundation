@@ -6,7 +6,6 @@ repo-foundation (scripts/updating.py).
 
 import json
 import re
-import tomllib
 from pathlib import Path
 
 BLOCKS = ("AGENTS.md", ".gitignore", ".gitattributes")
@@ -33,8 +32,7 @@ def parts(settings):
 
 
 def settings_problems(root):
-    """What the project's settings lack of the template's entries, a key that would switch these off, a permission for every command, and
-    rules for another folder of sealed data than the project's."""
+    """What the project's settings lack of the template's entries, a key that would switch these off, and a permission for every command."""
     shared, keys = json.loads(Path(__file__).with_name("settings.json").read_text()), set()
     try:
         settings = json.loads((Path(root) / SETTINGS).read_text(), object_hook=lambda table: keys.update(table) or table)
@@ -42,14 +40,7 @@ def settings_problems(root):
         opening = [rule for rule in allowed if OPENS_ALL.fullmatch(rule)]
     except (OSError, ValueError, AttributeError, TypeError) as e:
         return [f"{SETTINGS}: cannot be read as agent settings ({type(e).__name__})"]
-    policy = Path(root) / "policy.toml"
-    repo = tomllib.loads(policy.read_text()).get("repo", {}) if policy.is_file() else {"units_dir": ""}
-    units = repo.get("units_dir", "units")
-    other = units and f"Edit(/{units}/*/sealed/**)" not in shared["permissions"]["deny"]
-    return [*([f"policy.toml: [repo] units_dir is {units!r}, but the deny rules and the shared pages are for another folder: put the "
-               f"old name back here, then `make change-answers NAME={repo.get('name', '')} units_dir={units}` in repo-foundation "
-               "changes all of them by a pull request (not once there is sealed data)"] if other else []),
-            *(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
+    return [*(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
               for part, entries in parts(shared).items() for entry in entries if entry not in mine.get(part, [])),
             *(f"{SETTINGS}: {json.dumps(rule)} allows every command: name the programs that need no question, as `Bash(make gate)`"
               for rule in opening),

@@ -19,10 +19,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import drift, history, policy, seal  # noqa: E402
+from tools.foundation import drift, guard, history, policy, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
+UNITS = seal.units_dir(ROOT)  # the project's unit folder name
 OWNERS = ["alpha", "beta"]
 REAL_EXCLUDE = seal.exclude_from_backup
 for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX"):
@@ -84,6 +84,7 @@ elif args[0] == "--generate":
     show(held[-1])
 elif args == ["--identity"]:
     [show(name) for name in held]
+    print("Warning: Slot 82\\nRecipient: age1...\\nIf you intended to select a slot, use --slot.", file=sys.stderr)
 else:
     given = []
     while (got := read())[0] != ["done"]:
@@ -196,6 +197,11 @@ class Bundles(unittest.TestCase):
             seal.age(["-d", "-i", str(evil)], (self.house / "sealed" / "human.age").read_bytes())
         seal.age(["-d", "-i", str(self.keys["alpha"][0])], (self.house / "sealed" / "human.age").read_bytes())
 
+    def test_a_list_named_from_the_folder_one_stands_in_is_found_from_any_other(self):
+        with contextlib.chdir(self.tmp):
+            self.assertEqual(seal.keys_from(self.tmp, f"{UNITS}/x")[0], self.house)
+            self.assertEqual(seal.keys_from(self.tmp / "elsewhere", ".")[0], self.house)
+
     def test_lock_refuses_unsealed_changes(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -218,7 +224,7 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
             seal.lock(self.house, "human")
-        with self.assertRaises(seal.SealError):
+        with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
             seal.seal(self.house, "human", OWNERS)
         self.assertEqual((self.house / "sealed" / "human.age").read_bytes(), before)
         with self.assertRaises(seal.SealError) as caught:
@@ -232,7 +238,7 @@ class Bundles(unittest.TestCase):
         shutil.rmtree(self.human())
         self.assertFalse(seal.lock(self.house, "human"))
         self.make("only this")  # a new folder, not the bundle's content
-        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+        with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
             seal.seal(self.house, "human", OWNERS)
 
     def test_an_unlock_cut_short_after_a_copy_was_deleted_by_hand_is_not_sealed(self):
@@ -246,7 +252,7 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal, "write_tree", side_effect=half), self.assertRaises(KeyboardInterrupt):
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+        with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
             seal.seal(self.house, "human", OWNERS)
 
     def test_unapproved_recipient_change_blocks_unlock(self):
@@ -257,7 +263,7 @@ class Bundles(unittest.TestCase):
         add_key(self.house, ["human"], "alpha", "spare", extra)
         with self.assertRaises(seal.SealError) as caught:
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertIn("never approved", str(caught.exception))
+        self.assertIn("not approved", str(caught.exception))
         # the stale ciphertext no longer matches the recipients: the gate says so
         self.assertTrue(any("its list changed after the seal" in p for p in seal.bundle_warnings(self.house, "human")))
 
@@ -294,7 +300,10 @@ class Bundles(unittest.TestCase):
         (self.human() / "codes.yml").write_text("v2")
         seal.seal(self.house, "human", OWNERS)
         (self.house / "sealed" / "human.age").write_bytes(old)  # a checkout put the older ciphertext back
-        with self.assertRaises(seal.SealError):
+        with self.assertRaisesRegex(seal.SealError, "human has no edit, but human.age is another one"):  # not "make seal", which refuses
+            seal.lock(self.house, "human")
+        (self.human() / "codes.yml").write_text("v3")
+        with self.assertRaisesRegex(seal.SealError, "has changes that are not sealed"):
             seal.lock(self.house, "human")
         self.assertTrue(self.human().exists())
 
@@ -333,17 +342,6 @@ class Bundles(unittest.TestCase):
         self.assertNotEqual(mine, theirs)
         self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
 
-    def test_symlinked_unlocked_folder_is_refused(self):
-        self.make()
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        elsewhere = self.tmp / "elsewhere"
-        elsewhere.mkdir()
-        (self.house / "unlocked").rmdir() if (self.house / "unlocked").exists() else None
-        (self.house / "unlocked").symlink_to(elsewhere)
-        with self.assertRaises(seal.SealError):
-            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-
     def test_unlock_refusals_and_modes(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -370,12 +368,17 @@ class Bundles(unittest.TestCase):
         with self.assertRaisesRegex(seal.SealError, "no primary key for gamma"):
             seal.seal(self.house, "human", [*OWNERS, "gamma"])
 
+    def pair(self):
+        """What the sidecar holds after a seal."""
+        age_path, rec, _, _ = seal.paths(self.house, "human")
+        return f"{seal.recipients_hash(rec)} {seal.file_sha(age_path)}"
+
     def test_the_gate_compares_the_ciphertext_with_the_list_of_keys(self):
         """The sidecar is a plain file, so a ciphertext sealed to other keys than the list says is found even when it vouches for it."""
         self.make()
         seal.seal(self.house, "human", OWNERS)
         add_key(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "s.txt"))
-        seal.sidecar(self.house, "human").write_text(seal.sealed_pair(self.house, "human") + "\n")
+        seal.sidecar(self.house, "human").write_text(self.pair() + "\n")
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "sealed to 3 keys but recipients lists 4")
         seal.paths(self.house, "human")[0].unlink()
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "recipients without human.age")
@@ -480,15 +483,6 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             seal.verify_backup(dest)
 
-    def test_unlock_human_refused_while_agents_run(self):
-        self.make()
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        for running in ([["claude"]], [[], ["claude"]]):  # one that starts while the YubiKey waits for its PIN
-            with mock.patch.object(seal, "agents_running", side_effect=running), self.assertRaisesRegex(seal.SealError, "agent programs run"):
-                seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-            self.assertFalse(self.human().exists())
-
     def test_a_working_copy_in_any_project_of_this_computer_is_known_until_it_is_locked(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -505,6 +499,19 @@ class Bundles(unittest.TestCase):
         self.assertEqual(n, 3)
         with self.assertRaises(seal.SealError):
             seal.backup(self.tmp, self.tmp / "inside")
+
+    def test_two_projects_with_a_unit_of_the_same_name_share_a_backup_folder(self):
+        dest = self.tmp / "stick"
+        for project, text in (("one", "secret one"), ("two", "secret two")):
+            unit = self.tmp / project / UNITS / "first"
+            shutil.copytree(self.house, unit)
+            shutil.copy(self.tmp / "policy.toml", self.tmp / project)
+            (unit / "sealed" / "human.age").write_bytes(seal.MAGIC + text.encode())
+            with mock.patch.object(cli, "ROOT", self.tmp / project), mock.patch.object(seal, "PROJECT", project), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(cli.main(["backup", str(dest)]))
+                self.assertFalse(cli.main(["verify-backup", str(dest)]))
+        self.assertEqual([(dest / project / UNITS / "first/sealed/human.age").read_bytes()[-3:] for project in ("one", "two")], [b"one", b"two"])
 
     def test_a_failed_backup_keeps_the_copy_already_there(self):
         self.make()
@@ -556,14 +563,14 @@ class Bundles(unittest.TestCase):
         self.make("the codes")
         seal.seal(self.house, "human", OWNERS)
         sealed = self.house / "sealed"
-        for stray in ("notes.txt", "human.age.bak", ".human.sealing", "run.sh"):
+        for stray in ("notes.txt", "human.age.bak", "run.sh"):
             (sealed / stray).write_text("x")
         dest = self.tmp.parent / ("bk-suffix-" + self.tmp.name)
         self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
         seal.backup(self.tmp, dest)
         names = {p.name for p in (dest / UNITS / "x" / "sealed").iterdir()}
         self.assertTrue({"human.age", "human.recipients", "human.sealed-to"} <= names, names)
-        self.assertFalse(names & {"notes.txt", "human.age.bak", ".human.sealing", "run.sh"})
+        self.assertFalse(names & {"notes.txt", "human.age.bak", "run.sh"})
         sums = dest / "SHA256SUMS"
         (dest / UNITS / "x" / "sealed" / "run.sh").write_text("x")
         sums.write_text(sums.read_text() + f"{seal.file_sha(dest / UNITS / 'x' / 'sealed' / 'run.sh')}  {UNITS}/x/sealed/run.sh\n")
@@ -645,7 +652,7 @@ class Bundles(unittest.TestCase):
         self.git("commit", "-q", "-m", "x")
         self.assertEqual(warned(), "")
         age_file = self.house / "sealed" / "human.age"
-        age_file.write_bytes(age_file.read_bytes() + b"sealed again")
+        age_file.write_bytes(age_file.read_bytes() + b"changed")
         self.assertIn("warning: human.age", warned())
         shutil.rmtree(self.tmp / ".git")
         self.assertEqual(warned(), "")
@@ -697,7 +704,7 @@ class Bundles(unittest.TestCase):
             self.assertIn("DISCARD=1", str(caught.exception))
 
     def hold_lock(self):
-        fd = os.open(seal.lock_file(self.house), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(self.house, os.O_RDONLY)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -724,31 +731,13 @@ class Bundles(unittest.TestCase):
             return real(*a, **k)
         return mock.patch.object(seal, "atomic_write", flaky)
 
-    def test_crash_on_the_marker_write_keeps_the_stamp_and_a_plain_reseal_works(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        stamp = seal.paths(self.house, "human")[3]
-        (self.human() / "codes.yml").write_text("v2")
-        with self.fail_on_write(1), self.assertRaises(RuntimeError):  # the marker write is first: the stamp must not be gone yet
-            seal.seal(self.house, "human", OWNERS)
-        self.assertTrue(stamp.exists())
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # no force
-        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
-
-    def test_unlock_of_human_is_refused_under_an_agent_session(self):
+    def test_every_file_is_sealed_that_lock_deletes_but_for_what_finder_writes(self):
         self.make()
+        for name in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
+            (self.human() / name).write_text("typed")
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertIn("agent", str(caught.exception))
-
-    def test_swap_files_and_backup_files_are_not_sealed(self):
-        self.make()
-        for junk in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
-            (self.human() / junk).write_bytes(b"junk")
-        self.assertEqual(sorted(seal.read_tree(self.human())), ["codes.yml"])
+        self.assertEqual(sorted(seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)), [".codes.yml.swp", "codes.yml", "codes.yml~"])
 
     def test_a_working_copy_over_the_limits_is_not_sealed(self):
         self.make()
@@ -777,14 +766,15 @@ class Bundles(unittest.TestCase):
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
         self.assertEqual(policy.violations([rel], files, self.tmp), [f"{rel}: larger than 1 MiB"])
 
-    def test_symlinked_unlocked_folder_is_refused_by_seal_and_lock(self):
+    def test_symlinked_unlocked_folder_is_refused(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         elsewhere = self.tmp / "elsewhere"
         elsewhere.mkdir()
-        shutil.rmtree(self.house / "unlocked")
+        seal.lock(self.house, "human")
         (self.house / "unlocked").symlink_to(elsewhere)
-        for call in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.lock(self.house, "human", discard=True)):
+        for call in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.lock(self.house, "human", discard=True),
+                     lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
             with self.assertRaises(seal.SealError) as caught:
                 call()
             self.assertIn("real folder", str(caught.exception))
@@ -837,123 +827,73 @@ class Bundles(unittest.TestCase):
         (self.human() / "other.yml").write_text("other")
         with self.assertRaises(seal.SealError) as caught:
             seal.seal(self.house, "human", OWNERS)
-        self.assertIn("changed since you unlocked", str(caught.exception))
+        self.assertIn("Do not seal it", str(caught.exception))
+        self.assertNotIn("FORCE", str(caught.exception))
         self.assertEqual(age_file.read_bytes(), before)
 
-    def _fail_once(self, name, target):
-        real = getattr(seal, name)
-
-        def wrapper(*a, **k):
-            if target(*a, **k):
-                raise OSError("simulated crash")
-            return real(*a, **k)
-        return mock.patch.object(seal, name, side_effect=wrapper)
-
-    def test_interrupted_seal_recovers_by_plain_reseal(self):
+    def sealed_until(self, nth):
+        """v1 sealed, v2 written, and its seal cut short before the write number `nth`: sidecar and stamp with both ciphertexts, the
+        ciphertext, the sidecar and the stamp with the new one."""
+        shutil.rmtree(self.house / "unlocked", ignore_errors=True)
         self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
+        seal.seal(self.house, "human", OWNERS, force=True)
         (self.human() / "codes.yml").write_text("v2")
-        with self._fail_once("write_stamp", lambda *a, **k: True):
-            with self.assertRaises(OSError):
-                seal.seal(self.house, "human", OWNERS)
-        self.assertTrue((self.house / "sealed" / ".human.sealing").exists())
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # no force
-        self.assertFalse((self.house / "sealed" / ".human.sealing").exists())
-        seal.lock(self.house, "human")
-        seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertEqual((self.human() / "codes.yml").read_text(), "v2")
-
-    def test_crash_between_ciphertext_and_sidecar_says_interrupted(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text("v2")
-        side = seal.sidecar(self.house, "human")
-        with self._fail_once("atomic_write", lambda path, *a, **k: Path(path) == side):
-            with self.assertRaises(OSError):
-                seal.seal(self.house, "human", OWNERS)
-        problems = seal.check_bundle(self.house, "human", OWNERS)
-        self.assertTrue(any("previous seal was interrupted" in p for p in problems), problems)
-        self.assertFalse(any("changed since you unlocked" in p for p in problems))
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # the marker proves it: no force
-        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
-
-    def test_stale_marker_does_not_allow_overwriting_a_pulled_ciphertext(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text("v2")
-        with self._fail_once("write_stamp", lambda *a, **k: True):
-            with self.assertRaises(OSError):
-                seal.seal(self.house, "human", OWNERS)
-        other = self.tmp / "other"
-        other.mkdir()
-        (other / "theirs.yml").write_text("theirs")
-        age_file = self.house / "sealed" / "human.age"
-        theirs = seal.age(["-R", str(self.house / "sealed" / "human.recipients")], seal.pack(seal.read_tree(other)))
-        age_file.write_bytes(theirs)  # a pull replaced it after the crash
-        with self.assertRaises(seal.SealError):
-            seal.seal(self.house, "human", OWNERS)
-        self.assertEqual(age_file.read_bytes(), theirs)
-
-    def marker(self):
-        return self.house / "sealed" / ".human.sealing"
-
-    def crash_after_marker(self, text="v2"):
-        """Seal v1, edit to `text`, then crash right after the marker is written (before the ciphertext)."""
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text(text)
-        with self.fail_on_write(2), self.assertRaises(RuntimeError):
+        with self.fail_on_write(nth), self.assertRaises(RuntimeError):
             seal.seal(self.house, "human", OWNERS)
 
-    def test_crash_before_the_ciphertext_leaves_the_marker_and_a_plain_reseal_repairs_it(self):
-        self.crash_after_marker()
-        self.assertTrue(self.marker().exists())  # written before the ciphertext
-        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])  # the old ciphertext still matches its sidecar
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # the ciphertext on disk is the old one: no force
-        self.assertFalse(self.marker().exists())
+    def holds(self):
+        """The text that the ciphertext on the disk opens to."""
+        return seal.unpack(seal.age(["-d", "-i", str(self.keys["alpha"][0])], seal.paths(self.house, "human")[0].read_bytes()))["codes.yml"]
 
-    def test_a_stale_marker_and_a_hand_made_working_copy_do_not_overwrite_the_ciphertext(self):
-        self.crash_after_marker()
-        age_file = self.house / "sealed" / "human.age"
-        before = age_file.read_bytes()
-        shutil.rmtree(self.house / "unlocked")  # removed by hand, not by make lock
-        self.human().mkdir(parents=True)
-        (self.human() / "other.yml").write_text("hand made")
-        with self.assertRaises(seal.SealError) as caught:
-            seal.seal(self.house, "human", OWNERS)
-        self.assertIn("working copy no longer matches", str(caught.exception))
-        self.assertIn("FORCE=1", str(caught.exception))
-        self.assertEqual(age_file.read_bytes(), before)
-        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
+    def test_a_seal_that_was_cut_short_only_has_to_run_again_also_after_another_edit(self):
+        for nth in range(1, 6):
+            for text in ("v2", "v3"):
+                with self.subTest(write=nth, text=text):
+                    self.sealed_until(nth)
+                    (self.human() / "codes.yml").write_text(text)
+                    seal.seal(self.house, "human", OWNERS)  # no force
+                    self.assertEqual(seal.check_sealed_folder(self.house) + seal.check_bundle(self.house, "human", OWNERS), [])
+                    self.assertEqual(self.holds(), text.encode())
+                    self.assertTrue(seal.lock(self.house, "human"))
 
-    def test_crash_then_edit_then_reseal_is_refused_until_forced(self):
-        self.crash_after_marker()
-        age_file = self.house / "sealed" / "human.age"
-        before = age_file.read_bytes()
-        (self.human() / "codes.yml").write_text("v3")
-        with self.assertRaises(seal.SealError) as caught:
-            seal.seal(self.house, "human", OWNERS)
-        self.assertIn("working copy no longer matches", str(caught.exception))
-        self.assertIn("Nothing was overwritten", str(caught.exception))
-        self.assertEqual(age_file.read_bytes(), before)
-        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
-        self.assertFalse(self.marker().exists())
+    def test_after_a_seal_that_was_cut_short_lock_removes_only_what_was_sealed(self):
+        for nth in range(1, 6):
+            with self.subTest(write=nth):
+                self.sealed_until(nth)
+                if nth < 4:
+                    with self.assertRaisesRegex(seal.SealError, "changes that are not sealed"):
+                        seal.lock(self.house, "human")
+                else:
+                    self.assertTrue(seal.lock(self.house, "human"))
+                    self.assertEqual(self.holds(), b"v2")
 
-    def test_the_gate_does_not_advise_make_seal_when_the_marker_would_not_be_accepted(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text("v2")
-        with self.fail_on_write(3), self.assertRaises(RuntimeError):  # marker and ciphertext written, sidecar not
-            seal.seal(self.house, "human", OWNERS)
-        problems = seal.check_bundle(self.house, "human", OWNERS)
-        self.assertTrue(any("re-seal: make seal" in p for p in problems), problems)
-        shutil.rmtree(self.house / "unlocked")
-        self.human().mkdir(parents=True)
-        (self.human() / "other.yml").write_text("hand made")
-        problems = seal.check_bundle(self.house, "human", OWNERS)
-        self.assertTrue(problems)
-        self.assertFalse(any("re-seal: make seal" in p for p in problems), problems)
-        self.assertTrue(any("by hand" in p for p in problems), problems)
+    def test_the_gate_names_a_seal_that_was_cut_short_until_it_is_finished(self):
+        for nth, named in ((1, False), (2, True), (3, True), (4, True), (5, False)):
+            with self.subTest(write=nth):
+                self.sealed_until(nth)
+                self.assertEqual(seal.check_sealed_folder(self.house), [])
+                self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: a seal was cut short here: make seal"] * named)
+                self.assertEqual(seal._settle(self.house, "human"), named)
+                self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
+
+    def test_a_seal_that_was_cut_short_allows_no_overwriting_of_what_the_working_copy_never_had(self):
+        age_file = seal.paths(self.house, "human")[0]
+        for nth in range(1, 6):
+            with self.subTest(write=nth, now="a ciphertext that a pull brought"):
+                self.sealed_until(nth)
+                theirs = seal.age(["-R", str(self.house / "sealed" / "human.recipients")], seal.pack({"codes.yml": b"theirs"}))
+                age_file.write_bytes(theirs)
+                with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+                    seal.seal(self.house, "human", OWNERS)
+                self.assertEqual(age_file.read_bytes(), theirs)
+            with self.subTest(write=nth, now="a working copy made by hand"):
+                self.sealed_until(nth)
+                before = age_file.read_bytes()
+                shutil.rmtree(self.house / "unlocked")  # removed by hand, not by make lock
+                self.make("hand made")
+                with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
+                    seal.seal(self.house, "human", OWNERS)
+                self.assertEqual(age_file.read_bytes(), before)
 
     def test_a_ciphertext_replaced_while_age_runs_is_not_overwritten(self):
         self.make("v1")
@@ -971,29 +911,6 @@ class Bundles(unittest.TestCase):
         self.assertIn("changed while sealing", str(caught.exception))
         self.assertIn("Merge by hand", str(caught.exception))
         self.assertEqual(age_file.read_bytes(), b"age-encryption.org/v1\npulled in meanwhile")
-        self.assertFalse(self.marker().exists())
-
-    def test_a_no_op_seal_removes_the_marker(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        self.marker().write_text("pending:a:b:c")
-        self.assertFalse(seal.seal(self.house, "human", OWNERS))
-        self.assertFalse(self.marker().exists())
-
-    def test_lock_removes_the_marker(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        self.marker().write_text("pending:a:b:c")
-        seal.lock(self.house, "human")
-        self.assertFalse(self.marker().exists())
-
-    def test_unlock_removes_the_marker(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        seal.lock(self.house, "human")
-        self.marker().write_text("pending:a:b:c")
-        seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertFalse(self.marker().exists())
 
     def test_seal_and_unlock_exclude_the_folder_from_backup_before_writing_plaintext(self):
         seen = []
@@ -1021,13 +938,13 @@ class Bundles(unittest.TestCase):
             seal.approve(self.house, "human", OWNERS)
         self.assertEqual(len(reads), 1)
 
-    def test_config_and_lock_folders_are_private_when_created(self):
+    def test_the_config_folder_is_private_when_created(self):
         cfg = self.tmp / "fresh" / "deeper" / "cfg"
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
         with mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(cfg)}):
-            seal.lock_file(self.house)
-        for d in (cfg.parent, cfg, cfg / "locks"):
+            seal.approve(self.house, "human", OWNERS)
+        for d in (cfg.parent, cfg):
             self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
 
     def test_add_recipient_writes_neither_file_when_staging_fails(self):
@@ -1109,14 +1026,12 @@ class Bundles(unittest.TestCase):
         (sealed / "agent.recipients").write_text("no bundle")
         (sealed / "sub").mkdir()
         (sealed / "sub" / "codes.yml").write_text("plain")
-        (sealed / "sub" / ".human.sealing").write_text("a marker belongs beside its bundle")
         (sealed / "link.age").symlink_to("human.age")
         (sealed / "linked").symlink_to("sub")
-        (sealed / ".human.sealing").write_text("pending")  # the marker of an interrupted seal is not a stray file
         found = "\n".join(seal.check_sealed_folder(self.house))
-        for name in ("notes.txt", "other.age", "agent.recipients: the bundles are human and inventory", "sub/codes.yml", "sub/.human.sealing", "link.age: a link", "linked: a link"):
+        for name in ("notes.txt", "other.age", "agent.recipients: the bundles are human and inventory", "sub/codes.yml", "link.age: a link", "linked: a link"):
             self.assertIn(name, found)
-        self.assertEqual(len(seal.check_sealed_folder(self.house)), 7)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 6)
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
@@ -1131,13 +1046,13 @@ class Bundles(unittest.TestCase):
         for data in (good[:head] + text, good[:head] + filled, good + text, good[:-len(text)] + text * 60, good.replace(b"\n--- ", b"\n" + text + b"--- "),
                      good[:head] + "za\u017c\u00f3\u0142\u0107 ".encode("utf-16") * 1000, good[:head]):
             age_path.write_bytes(data)
-            side.write_text(seal.sealed_pair(self.house, "human") + "\n")
+            side.write_text(self.pair() + "\n")
             with self.subTest(data=data[-40:]):
                 self.assertEqual(seal.check_sealed_folder(self.house), ["x/sealed/human.age: holds something that the sealing tool does not write"])
         age_path.write_bytes(good)
-        side.write_text(seal.sealed_pair(self.house, "human") + "\n")
+        side.write_text(self.pair() + "\n")
         self.assertEqual(seal.check_sealed_folder(self.house), [])
-        side.write_text(seal.sealed_pair(self.house, "human") + "\n# in the closet\n")
+        side.write_text(self.pair() + "\n# in the closet\n")
         self.assertIn("human.sealed-to: holds something", seal.check_sealed_folder(self.house)[0])
 
     def test_a_ciphertext_of_any_size_and_with_post_quantum_keys_is_one_of_the_sealing_tool(self):
@@ -1162,16 +1077,6 @@ class Bundles(unittest.TestCase):
         self.assertEqual(len(found), 2, found)
         self.assertIn("left by a write that was cut short: delete it", found[0])
         self.assertIn("notes.tmp: only", found[1])
-
-    def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
-        (self.tmp / "notes").mkdir()
-        for kind in ("", "PQ-"):  # a classic key and a post-quantum one, as age-keygen prints them
-            with self.subTest(kind=kind):
-                fake = f"AGE-SECRET-KEY-{kind}1" + "Q" * 20
-                (self.tmp / "notes" / "todo.bin").write_bytes(b"\x00\x01 " + fake.encode() + b" \x02")
-                problems = cli.check_all(self.tmp)
-                self.assertTrue(any("notes/todo.bin" in p and "age secret key" in p for p in problems), problems)
-                self.assertNotIn(fake, "\n".join(problems))
 
     def git_checkout(self):
         """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""
@@ -1216,7 +1121,7 @@ class Bundles(unittest.TestCase):
         new = rec.read_text()
         problems, shown = gate()
         self.assertEqual(problems, [])
-        self.assertRegex(shown, r"^x/human: beta spare \.\.\.\w{8} was added and cannot open human.age yet: make reseal$")
+        self.assertRegex(shown, r"^x/human: beta spare \.\.\.\w{8} was added and cannot open human.age yet: make seal$")
         rec.write_text(old.replace(self.keys["beta"][1], keygen(self.tmp / "beta2.txt")))
         self.assertRegex(gate()[1], rf"beta primary \.\.\.{self.keys['beta'][1][-8:]} was removed and still opens human.age, beta primary \S+ was added")
         rec.write_text(old.replace("# beta primary", "# beta spare"))
@@ -1319,7 +1224,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(history.message_of(self.tmp, "HEAD").strip(), "sealed")
         add_key(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
         rel = f"{UNITS}/x/sealed/human.age"
-        self.assertTrue(seal.list_from_main(self.tmp, rel, self.tmp / rel))
+        self.assertTrue(history.list_from_main(self.tmp, rel, self.tmp / rel))
 
     def test_a_key_change_in_a_clone_without_the_history_of_main_names_what_is_missing(self):
         self.make()
@@ -1348,7 +1253,7 @@ class Bundles(unittest.TestCase):
         engine.write_text("# engine changed\n")
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
-        self.assertIn("differ from HEAD", str(caught.exception))
+        self.assertIn("changed here and not committed: tools", str(caught.exception))
         # committed files of a unit that look like a repository of their own, one without any engine, do not answer for this one
         at = [f"--git-dir={self.house}"]
         git("init", "-q", "--bare", str(self.house))
@@ -1366,14 +1271,22 @@ class Bundles(unittest.TestCase):
         git("commit", "-q", "-m", "change the engine on a branch")
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
-        self.assertIn("origin/main", str(caught.exception))
+        self.assertIn("on main", str(caught.exception))
+        git("replace", "refs/remotes/origin/main", "HEAD")  # what this computer shows in the place of main is not what was reviewed
+        with self.assertRaisesRegex(seal.SealError, "this branch changes tools/foundation/seal.py"):
+            seal.refuse_unreviewed_engine(self.house)
+        git("replace", "-d", "refs/remotes/origin/main")
         self.make()
         for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
-            with self.assertRaisesRegex(seal.SealError, "HEAD's engine files differ"):
+            with self.assertRaisesRegex(seal.SealError, "this branch changes tools/foundation/seal.py.*on main"):
                 operation()
         git("push", "-q", "origin", "main")
         git("fetch", "-q", "origin")
         seal.refuse_unreviewed_engine(self.house)  # reviewed and merged: fine again
+        git("reset", "-q", "--hard", "HEAD~1")
+        with self.assertRaisesRegex(seal.SealError, "main has a newer tools/foundation/seal.py: git pull"):  # nothing here to merge
+            seal.refuse_unreviewed_engine(self.house)
+        git("reset", "-q", "--hard", "origin/main")
         git("rm", "-q", "policy.toml")
         git("commit", "-q", "-m", "remove a file that main still has")
         with self.assertRaisesRegex(seal.SealError, "policy.toml"):
@@ -1432,13 +1345,6 @@ class Bundles(unittest.TestCase):
 
     # --- review of the first engine commits: owners, comments, proofs, the CLI order of key steps ---
 
-    def second_house(self):
-        other = self.tmp / UNITS / "y"
-        (other / "sealed").mkdir(parents=True)
-        for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
-            add_key(other, ["human"], who, kind, self.keys[who][1])
-        return other
-
     def policy_with_owners(self, line='owners = ["alpha", "beta"]'):
         (self.tmp / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\n{line}\n')
 
@@ -1461,17 +1367,10 @@ class Bundles(unittest.TestCase):
         self.assertEqual([r[3] for r in seal.remove_key(self.tmp, self.keys["beta"][1], ["alpha"])], [self.keys["beta"][1]])
         self.assertIn(recovery, self.recipients_text())
 
-    def test_the_proof_of_a_new_key_fails_when_the_decrypted_challenge_differs(self):
-        replies = iter([b"locked", b"not the challenge"])
-        with mock.patch.object(seal, "age", side_effect=lambda *a, **k: next(replies)):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.prove_key(self.keys["alpha"][1], "x")
-        self.assertIn("something else", str(caught.exception))
-
     def test_a_yubikey_from_its_enrolment_to_unlock(self):
         self.policy_with_owners()
         plug_in(self.tmp, "spare")
-        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        args = mock.Mock(unit="x", owner="alpha")
         [asked] = self.run_cli_step(cli.cmd_add_yubikey, args, [""])
         self.assertIn("Plug in only the key to enroll (alpha spare), then press Enter", asked)
         self.assertEqual(self.recipients_text().count("age1yubikey1"), 1)
@@ -1556,10 +1455,10 @@ class Bundles(unittest.TestCase):
     def test_a_key_that_a_failed_enrolment_left_on_the_yubikey_is_offered_before_a_new_one(self):
         self.policy_with_owners()
         plug_in(self.tmp, "spare")
-        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        args = mock.Mock(unit="x", owner="alpha")
 
         def slots():
-            return len((self.tmp / "spare").read_text().split())
+            return len(Path(os.environ["FAKE_YUBIKEY"]).read_text().split())
 
         with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")), self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_add_yubikey, args, [""])
@@ -1567,11 +1466,13 @@ class Bundles(unittest.TestCase):
         asked = self.run_cli_step(cli.cmd_add_yubikey, args, ["", ""])
         self.assertIn("It already holds a key for alpha spare that no list on this computer has", asked[1])
         self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (1, 1))
-        self.assertEqual(len(self.run_cli_step(cli.cmd_add_yubikey, args, [""])), 1)  # the first is in a list now
+        with self.assertRaisesRegex(seal.SealError, "has a key of the list already"):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [""])
+        plug_in(self.tmp, "another")
         with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")), self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_add_yubikey, args, [""])
         self.run_cli_step(cli.cmd_add_yubikey, args, ["", "new"])
-        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (4, 3))
+        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (2, 2))
 
     def test_only_a_key_like_a_new_one_is_taken_from_the_yubikey(self):
         key = "age1yubikey1q" + "q" * 40
@@ -1581,7 +1482,7 @@ class Bundles(unittest.TestCase):
                  ("no PIN", lambda text: text.replace("Once ", "Never"), False), ("no touch", lambda text: text.replace("Always", "Cached"), False),
                  ("another sort", lambda text: text.replace("age1yubikey1", "age1tag1"), False))
         for what, change, taken in cases:
-            printed = mock.Mock(returncode=0, stdout=change(block))
+            printed = mock.Mock(returncode=0, stdout=change(block), stderr="")
             with self.subTest(what), mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), \
                     mock.patch.object(seal, "run_tool", return_value=printed):
                 found = seal.unused_key(self.house, "alpha-spare", [])
@@ -1589,16 +1490,17 @@ class Bundles(unittest.TestCase):
         rec = self.rec_path("human")
         rec.write_text(rec.read_text() + seal.removed_mark("alpha", "spare", key) + "\n")
         with mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), \
-                mock.patch.object(seal, "run_tool", return_value=mock.Mock(returncode=0, stdout=block)):
+                mock.patch.object(seal, "run_tool", return_value=mock.Mock(returncode=0, stdout=block, stderr="")):
             self.assertIsNone(seal.unused_key(self.house, "alpha-spare", []))
 
     def test_add_yubikey_writes_only_after_the_key_proved_itself(self):
         self.policy_with_owners()
         key = "age1yubikey1q" + "q" * 40
-        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        args = mock.Mock(unit="x", owner="alpha")
         events = []
         rec = self.house / "sealed" / "human.recipients"
-        for patch in (mock.patch.object(seal, "unused_key", return_value=None), mock.patch.object(seal, "new_yubikey", return_value=(key, "x"))):
+        for patch in (mock.patch.object(seal, "plugged_in", return_value=[]), mock.patch.object(seal, "unused_key", return_value=None),
+                      mock.patch.object(seal, "new_yubikey", return_value=(key, "x"))):
             patch.start()
             self.addCleanup(patch.stop)
         with mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append(key in rec.read_text())):
@@ -1616,25 +1518,20 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         good = self.recipients_text()
         self.rec_path().write_text(good)
-        args = mock.Mock(unit="x", all=False)
         with self.assertRaises(seal.SealError):
-            self.run_cli_step(cli.cmd_approve, args, ["no"])
+            self.run_cli_step(lambda _: cli.approve_waiting(self.house), None, ["no"])
         self.assertFalse(seal.approved(self.house, "human"))
         self.rec_path().write_text(good.replace("# offline recovery", "# gamma spare"))  # a rule break in the later bundle
         with self.assertRaises(seal.SealError):
-            self.run_cli_step(cli.cmd_approve, args, ["yes"])
+            self.run_cli_step(lambda _: cli.approve_waiting(self.house), None, ["yes"])
         self.assertFalse(seal.approved(self.house, "human"), "the human bundle was recorded although the inventory failed")
         self.rec_path().write_text(good)
-        self.run_cli_step(cli.cmd_approve, args, ["yes"])
+        self.run_cli_step(lambda _: cli.approve_waiting(self.house), None, ["yes"])
         self.assertTrue(seal.approved(self.house, "human"))
 
     # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
 
     # --- the optional inventory bundle (owner-only, like human) ------------------------------------------------------
-
-    def bundle_problems(self):
-        """check_all without the findings about the test's own identity files, which sit in the scanned folder."""
-        return [p for p in cli.check_all(self.tmp) if "holds an age secret key" not in p]
 
     def with_inventory(self, content="box-ab12: cables\n"):
         """A unit with both owner-only bundles sealed and locked."""
@@ -1652,24 +1549,22 @@ class Bundles(unittest.TestCase):
     def rec_path(self, name="inventory"):
         return self.house / "sealed" / f"{name}.recipients"
 
-    def test_unlock_of_inventory_is_refused_under_an_agent_session(self):
-        self.policy_with_owners()
+    def test_no_bundle_is_unlocked_beside_an_agent(self):
         self.with_inventory()
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
-        self.assertIn("inventory data stays locked", str(caught.exception))
-        with mock.patch.object(seal, "agents_running", return_value=["codex"]):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.unlock(self.house, "inventory", self.keys["alpha"][0], OWNERS)
-        self.assertIn("inventory data stays locked", str(caught.exception))
-        self.assertFalse((self.house / "unlocked" / "inventory").exists())
+        for name in seal.BUNDLES:
+            for session, running in (("1", [[]]), ("", [["codex"]]), ("", [[], ["codex"]])):  # the last starts while the YubiKey waits for its PIN
+                with self.subTest(name=name, running=running), mock.patch.dict(os.environ, {"CLAUDECODE": session}), \
+                        mock.patch.object(seal, "agents_running", side_effect=running), \
+                        self.assertRaisesRegex(seal.SealError, f"{name} data stays locked (under an agent session|while agent programs run)"):
+                    seal.unlock(self.house, name, self.keys["alpha"][0], OWNERS)
+                self.assertFalse((self.house / "unlocked" / name).exists())
 
-    def test_inventory_follows_the_owner_only_recipient_rules(self):
+    def test_every_list_needs_a_primary_key_of_each_owner_and_one_recovery_key(self):
         owners = [("alpha", "primary", "age1" + "d" * 30), ("beta", "primary", "age1" + "e" * 30)]
         recovery = ("offline", "recovery", "age1" + "p" * 30)
         self.assertEqual(seal.check_recipients("inventory", [*owners, recovery], OWNERS), [])
         for bad in ([*owners],  # no recovery key
+                    [*owners, recovery, recovery],
                     [owners[0], recovery],  # no primary for beta
                     [*owners, recovery, ("gamma", "spare", "age1" + "s" * 30)],
                     [*owners, recovery, ("offline", "recovery", "age1" + "t" * 30), ("offline", "recovery", "age1" + "u" * 30)]):
@@ -1685,7 +1580,7 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         self.with_inventory()
         plug_in(self.tmp, "spare")
-        self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [""])
+        self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", owner="alpha"), [""])
         self.assertIn("# alpha spare\nage1yubikey1", self.recipients_text("human"))
         self.assertIn("# alpha spare\nage1yubikey1", self.recipients_text("inventory"))
         self.assertFalse(seal.approved(self.house, "inventory"))  # a changed list needs a new approval before unlock
@@ -1696,17 +1591,6 @@ class Bundles(unittest.TestCase):
         self.run_cmd_recovery_key(fake)
         self.assertIn(pub, self.recipients_text("human"))
         self.assertIn(pub, self.recipients_text("inventory"))
-
-    def test_remove_key_covers_inventory(self):
-        self.policy_with_owners()
-        _, spare = self.spare_for("alpha")
-        self.with_inventory()
-        primary = self.keys["alpha"][1]
-        done = seal.remove_key(self.tmp, primary, OWNERS)
-        self.assertEqual([d[0] for d in done], ["x/human", "x/inventory"])
-        for name in seal.BUNDLES:
-            self.assertNotIn(primary, self.recipients_text(name))
-            self.assertIn(f"# alpha primary\n{spare}", self.recipients_text(name))
 
     def test_the_gate_fails_when_inventory_and_human_keys_differ(self):
         self.policy_with_owners()
@@ -1755,9 +1639,11 @@ class Bundles(unittest.TestCase):
     def test_remove_key_covers_every_bundle_and_refuses_an_unknown_key(self):
         self.rec_path().write_text(self.recipients_text())
         _, key = self.spare_for("alpha", ("human", "inventory"))
-        removed = seal.remove_key(self.tmp, key, OWNERS)
-        self.assertEqual(sorted(r[0] for r in removed), ["x/human", "x/inventory"])
-        self.assertNotIn(key, self.recipients_text("human") + self.recipients_text("inventory"))
+        lost = self.keys["alpha"][1]
+        self.assertEqual([r[0] for r in seal.remove_key(self.tmp, lost, OWNERS)], ["x/human", "x/inventory"])
+        for name in seal.BUNDLES:
+            self.assertNotIn(lost, self.recipients_text(name))
+            self.assertIn(f"# alpha primary\n{key}", self.recipients_text(name))
         with self.assertRaises(seal.SealError) as caught:
             seal.remove_key(self.tmp, "age1" + "z" * 30, OWNERS)
         self.assertIn("not a recipient", str(caught.exception))
@@ -1822,19 +1708,30 @@ class Bundles(unittest.TestCase):
         shown = self.run_cmd_remove_key(key[-8:], key)
         self.assertIn(f"alpha spare {key[:12]}...{key[-8:]}  fingerprint {seal.fingerprint(key)} from x/human?", self.asked)
         self.assertIn("REMOVED x/human: alpha spare", shown)
-        self.assertIn("make reseal", shown)
+        self.assertIn("make seal", shown)
         self.assertNotIn(key, self.recipients_text())
 
+    def test_ctrl_c_and_a_missing_word_end_a_command_in_a_line(self):
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house):
+            for answer, words, status, said in ((KeyboardInterrupt, ["unlock", "human"], 130, "stopped"), (EOFError, ["unlock", "human"], 130, "stopped"),
+                                                (guard.GitSilent("git did not answer"), ["unlock", "human"], 1, "error: git did not answer"),
+                                                (None, ["backup", ""], 1, "DEST=<a folder outside"),
+                                                (None, ["verify-backup", ""], 1, "DEST=<a folder outside"),
+                                                (None, ["add-yubikey", ""], 1, "say whose key it is, OWNER=<name>: policy.toml [keys] owners has alpha")):
+                with self.subTest(words=words), mock.patch("builtins.input", side_effect=answer), mock.patch.object(cli, "owners", return_value=OWNERS), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli.main(words), status)
+                    self.assertIn(said, err.getvalue())
+        with self.assertRaisesRegex(seal.SealError, rf"no {seal.UNIT_WORD} yet: mkdir -p {UNITS}/first, then .*First setup"):
+            (self.tmp / "new" / "tools" / "foundation").mkdir(parents=True)
+            shutil.copy(ROOT / "tools" / "foundation" / "project.toml", self.tmp / "new" / "tools" / "foundation")
+            cli.unit_dir(self.tmp / "new", "")
+
     def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
-        steps = (
-            (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup"}, [], "a primary or a spare"),
-            (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare"}, [], "unknown owner"),
-        )
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
-        for step, args, answers, said in steps:
-            with self.subTest(step=step.__name__, args=args), mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
-                with self.assertRaisesRegex(seal.SealError, said):
-                    self.run_cli_step(step, types.SimpleNamespace(unit="x", **args), answers)
+        with mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
+            with self.assertRaisesRegex(seal.SealError, "unknown owner"):
+                self.run_cli_step(cli.cmd_add_yubikey, types.SimpleNamespace(unit="x", owner="nobody"), [])
         for made in (subprocess.CompletedProcess([], 1, "", "Public key: age1" + "q" * 30), subprocess.CompletedProcess([], 0, "", "")):
             with self.subTest(made=made), mock.patch.object(seal, "run_tool", return_value=made):
                 with self.assertRaisesRegex(seal.SealError, "nothing added"):
@@ -1918,16 +1815,6 @@ class Bundles(unittest.TestCase):
         with mock.patch.object(seal, "age", side_effect=fake_age), self.assertRaises(seal.SealError) as caught:
             seal.prove_key("age1" + "q" * 30, "x")
         self.assertIn("returned something else", str(caught.exception))
-        seen = []
-
-        def honest_age(args, data, **kwargs):
-            if "-r" in args:
-                seen.append(data)
-                return b"locked"
-            return seen[0]
-
-        with mock.patch.object(seal, "age", side_effect=honest_age):
-            seal.prove_key("age1" + "q" * 30, "x")  # the same message back: accepted
 
 
 def plug_in(tmp, name):
@@ -1979,19 +1866,37 @@ class OneSetOfKeys(unittest.TestCase):
                 print(f"refused: {e}")
         return out.getvalue()
 
-    def enroll(self, unit, owner, kind="primary"):
-        plug_in(self.tmp, f"{owner}-{kind}")
-        return self.step(cli.cmd_add_yubikey, unit, "", owner=owner, kind=kind)
+    def enroll(self, unit, owner, kind="primary", yubikey=""):
+        plug_in(self.tmp, yubikey or f"{owner}-{kind}")
+        return self.step(cli.cmd_add_yubikey, unit, "", owner=owner)
+
+    def approve(self, unit, *answers):
+        return self.step(lambda _: cli.approve_unit(unit), unit, *answers)
 
     def take(self, unit, source, paper="same"):
         return self.step(cli.cmd_add_keys, unit, source=str(source), paper=paper)
+
+    def test_a_spare_is_not_made_on_the_yubikey_of_the_primary(self):
+        seal.add_recipients(self.first, ["human"], [("offline", "recovery", self.paper)])
+        self.enroll(self.first, "alpha")
+        before = (self.tmp / "alpha-primary").read_text()
+        said = self.step(cli.cmd_add_yubikey, self.first, "", owner="alpha", kind="spare")  # nobody changed the YubiKey
+        self.assertIn("refused: this YubiKey has a key of the list already (alpha primary)", said)
+        self.assertEqual((self.listed(self.first), (self.tmp / "alpha-primary").read_text()), ([("offline", "recovery"), ("alpha", "primary")], before))
+        self.assertIn("Added to human", self.enroll(self.first, "alpha", "spare"))
+
+    def test_of_what_the_plugin_says_only_a_warning_is_shown(self):
+        plug_in(self.tmp, "alpha-primary")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(seal.plugged_in(), [])
+        self.assertEqual(said.getvalue(), "Warning: Slot 82\n")
 
     def listed(self, unit):
         return [(owner, kind) for owner, kind, _ in cli.human_keys(unit)]
 
     def round_trip(self, unit, text):
         """Approve, open what is there, write, seal, lock, open again: with the YubiKey that is plugged in."""
-        folder, said = unit / "unlocked" / "human", [self.step(cli.cmd_approve, unit, "yes")]
+        folder, said = unit / "unlocked" / "human", [self.approve(unit, "yes")]
         if (unit / "sealed" / "human.age").exists():
             said.append(self.step(cli.cmd_unlock, unit, bundle="human"))
         folder.mkdir(parents=True, exist_ok=True)
@@ -2008,59 +1913,71 @@ class OneSetOfKeys(unittest.TestCase):
         return [self.enroll(self.first, "alpha"), self.enroll(self.first, "alpha", "spare"), self.enroll(self.first, "beta")]
 
     def test_a_first_setup_says_what_is_missing_until_the_list_is_whole(self):
-        self.assertIn("no keys to approve yet: make add-yubikey", self.step(cli.cmd_approve, self.first))
+        self.assertIn("no list of keys yet: make add-yubikey", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
         told = self.first_unit()
         for said in told[:2]:
-            self.assertIn("not complete, so do not approve or commit it yet. human: no primary key for beta (make add-yubikey OWNER=beta", said)
-            self.assertNotIn("Next: make approve", said)
-        self.assertIn("Next: make approve, put the files into first/unlocked/human/", told[2])
+            self.assertIn("not complete, so do not commit it yet. human: no primary key for beta (make add-yubikey OWNER=beta", said)
+            self.assertNotIn("Next: ", said)
+        self.assertIn("Next: make seal, which shows the keys for approval and makes the folder", told[2])
         self.assertIn("Compare the fingerprint", self.round_trip(self.first, "one")[0])
-        self.assertIn("make reseal, which shows them for approval", self.enroll(self.first, "beta", "spare"))
+        self.assertIn("make seal, which shows them for approval", self.enroll(self.first, "beta", "spare"))
 
-    def test_approve_makes_the_folder_for_the_first_files(self):
+    def test_seal_makes_the_folder_for_the_first_files_and_approves_the_list(self):
         """`make lock` removes it, and one made by hand is open to other accounts and in Time Machine."""
         self.first_unit()
         folder, mode = self.first / "unlocked", lambda path: path.stat().st_mode & 0o777
-        self.step(cli.cmd_approve, self.first, "no")
+
+        def sealed(*answers, bundle="human"):
+            return self.step(cli.cmd_seal, self.first, *answers, bundle=bundle, force=False)
+
+        with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")):
+            self.assertIn("refused: for a person", sealed())
+        self.assertIn("refused: not approved", sealed("no"))
         self.assertFalse(folder.exists())
         with mock.patch.object(seal, "exclude_from_backup") as excluded:
-            self.step(cli.cmd_approve, self.first, "yes")
+            self.assertIn(f"mkdir {UNITS}/first/unlocked/human, put the files into it, then make seal", sealed("yes"))
             self.assertEqual((mode(folder), excluded.call_args_list), (0o700, [mock.call(folder)]))
         self.round_trip(self.first, "one")
         self.assertFalse(folder.exists())
-        self.step(cli.cmd_approve, self.first, "yes")  # nothing comes next
+        self.assertIn("nothing to do", sealed())
         self.assertFalse(folder.exists())
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.assertIn(f"mkdir {UNITS}/first/unlocked/inventory, put the files into it", sealed("yes", bundle="inventory"))
         self.assertEqual(mode(folder), 0o700)
         folder.rmdir()
         (folder / "inventory").mkdir(parents=True)
         folder.chmod(0o755)
         (folder / "inventory" / "a.txt").write_text("cable: attic")
-        self.assertEqual(self.step(cli.cmd_seal, self.first, bundle="inventory", force=False), "sealed\n")
+        self.assertIn("first/inventory: sealed 1 files, to", sealed(bundle="inventory"))
         self.assertEqual(mode(folder), 0o700)
 
-    def test_approve_names_what_is_missing_before_it_asks(self):
-        add_key(self.first, ["human"], "offline", "recovery", self.paper)
-        self.assertIn("refused: human: no primary key for alpha (make add-yubikey OWNER=alpha", self.step(cli.cmd_approve, self.first))
+    def test_unlock_asks_about_a_list_that_is_new_to_this_computer(self):
+        self.first_unit()
+        self.round_trip(self.first, "one")
+        self.enroll(self.first, "beta", "spare")
+        plug_in(self.tmp, "alpha-primary")
+        self.assertIn("refused: not approved", self.step(cli.cmd_unlock, self.first, "no", bundle="human"))
+        self.assertFalse(self.first.joinpath("unlocked").exists())
+        said = self.step(cli.cmd_unlock, self.first, "yes", bundle="human")
+        self.assertRegex(said, r"ADDED   beta spare(.|\n)*Compare the fingerprint(.|\n)*unlocked 1 files")
 
     def test_a_printed_step_works_when_it_is_typed(self):
         """It names the unit where there are several, and the bundle unless it is human, which `make` takes by itself."""
         self.first_unit()
-        self.assertNotIn("UNIT=", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        self.assertNotIn("UNIT=", self.step(cli.cmd_seal, self.first, "yes", bundle="human", force=False))
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
         self.unit(self.one, "second")
-        steps = ((cli.cmd_add_yubikey, {"owner": "beta", "kind": "spare"}, "Next: make approve UNIT=first"),
-                 (cli.cmd_seal, {"bundle": "human", "force": False}, "make unlock UNIT=first, or"),
-                 (cli.cmd_seal, {"bundle": "inventory", "force": False}, "make unlock UNIT=first B=inventory, or"))
+        steps = ((cli.cmd_add_yubikey, {"owner": "beta"}, "Next: make seal UNIT=first, which"),
+                 (cli.cmd_seal, {"bundle": "human", "force": False}, "make seal UNIT=first, make lock UNIT=first"),
+                 (cli.cmd_seal, {"bundle": "inventory", "force": False}, "make seal UNIT=first B=inventory, make lock"))
         plug_in(self.tmp, "beta-spare")
         for step, args, said in steps:
             with self.subTest(said=said):
-                self.assertRegex(self.step(step, self.first, "", **args), said)
+                self.assertIn(said, self.step(step, self.first, "yes", **args))
         (self.first / "sealed" / "inventory.age").write_bytes(seal.MAGIC + b"/v1\n")
         with mock.patch.object(cli, "owners", return_value=["alpha", "beta"]):
             self.assertIn("re-seal: make seal UNIT=first B=inventory", "\n".join(cli.check_all(self.one)))
-        self.assertIn("make add-yubikey UNIT=second, or make add-keys UNIT=second", self.step(cli.cmd_approve, self.one / UNITS / "second"))
+        self.assertIn("make add-yubikey UNIT=second, or make add-keys UNIT=second", self.step(cli.cmd_seal, self.one / UNITS / "second", bundle="human", force=False))
 
     def test_the_keys_of_one_unit_serve_the_next_unit(self):
         self.first_unit()
@@ -2071,19 +1988,19 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("no YubiKey with an age key", self.take(second, "first"))
         self.assertEqual(self.listed(second), [])
         plug_in(self.tmp, "alpha-spare")
-        self.assertIn("Next: make approve", self.take(second, "first"))
+        self.assertIn("which shows the keys for approval", self.take(second, "first"))
         self.assertEqual(self.listed(second), self.listed(self.first))
         self.assertIn("no key of alpha, beta that is not in this list already", self.take(second, "first"))
         (second / "unlocked" / "human").mkdir(parents=True)
-        self.assertIn("not approved on this computer", self.step(cli.cmd_seal, second, bundle="human", force=False))
+        self.assertIn("refused: not approved", self.step(cli.cmd_seal, second, "no", bundle="human", force=False))
         self.round_trip(second, "two")
 
     def test_another_project_takes_its_own_owners_keys_and_the_paper_if_wanted(self):
         self.first_unit()
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         plug_in(self.tmp, "alpha-primary")
         whole = self.unit(self.two, "a")
-        self.assertIn("Next: make approve", self.take(whole, self.one))
+        self.assertIn("which shows the keys for approval", self.take(whole, self.one))
         approval = self.round_trip(whole, "two")[0]
         self.assertEqual(approval.count(f"(approved here before, for {self.first}/human)"), 3)
         self.assertRegex(approval, r"ADDED   offline recovery .*[0-9a-f]\n")  # a paper is nobody's by name
@@ -2091,43 +2008,43 @@ class OneSetOfKeys(unittest.TestCase):
         alone = self.unit(self.project("three", "alpha"), "a")
         self.assertIn("one recovery key is required (make recovery-key", self.take(alone, self.first, paper="own"))
         self.assertEqual(self.listed(alone), [("alpha", "primary"), ("alpha", "spare")])
-        self.assertIn("Next: make approve", self.take(alone, self.one))  # the paper after all
+        self.assertIn("which shows the keys for approval", self.take(alone, self.one))  # the paper after all
         self.assertEqual(self.listed(alone)[2:], [("offline", "recovery")])
         self.assertIn("name this project's owners there first", self.take(self.unit(self.project("four"), "a"), self.one))
 
     def test_a_key_under_another_owners_name_is_not_marked_as_compared(self):
         self.first_unit()
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         plug_in(self.tmp, "alpha-primary")
         second = self.unit(self.one, "second")
         self.take(second, "first")
         rec = second / "sealed" / "human.recipients"
         rec.write_text(rec.read_text().replace("# alpha spare", "# beta spare"))
-        shown = self.step(cli.cmd_approve, second, "no")
+        shown = self.approve(second, "no")
         self.assertEqual(shown.count("(approved here before"), 2)
         self.assertIn("Compare the fingerprint", shown)
 
     def test_only_a_list_of_the_same_owners_marks_a_key_as_compared(self):
         """Another project's alpha may be somebody else."""
         self.first_unit()
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         plug_in(self.tmp, "alpha-primary")
         alone = self.unit(self.project("three", "alpha"), "a")
         self.take(alone, self.one)
-        shown = self.step(cli.cmd_approve, alone, "yes")
+        shown = self.approve(alone, "yes")
         self.assertNotIn("(approved here before", shown)
         self.assertIn("Compare the fingerprint", shown)
         same = self.unit(self.project("four", "alpha"), "a")
         self.take(same, self.one)
-        self.assertEqual(self.step(cli.cmd_approve, same, "no").count(f"(approved here before, for {alone}/human)"), 2)
+        self.assertEqual(self.approve(same, "no").count(f"(approved here before, for {alone}/human)"), 2)
 
     def test_a_source_that_is_not_one_list_or_does_not_fit_is_refused(self):
         self.first_unit()
         second = self.unit(self.one, "second")
         new = self.unit(self.two, "a")
-        for source in ("", "nowhere", str(self.two)):
+        for source, said in (("", "say where the keys are: FROM="), ("nowhere", "FROM= is a"), (str(self.two), "FROM= is a")):
             with self.subTest(source=source):
-                self.assertIn("FROM= is a", self.take(new, source))
+                self.assertIn(said, self.take(new, source))
         (second / "sealed" / "human.recipients").write_text(f"# alpha primary\nage1tagpq1{'q' * 60}\n")
         self.assertIn(f"differ; name one: FROM={self.first}", self.take(new, self.one))
         self.assertIn("age refuses to seal to; nothing added", self.take(second, "first"))
@@ -2139,7 +2056,7 @@ class OneSetOfKeys(unittest.TestCase):
         plug_in(self.tmp, "beta-primary")
         self.take(other, self.one)
         for unit in (self.first, other):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         lost = cli.human_keys(self.first)[1][2]
         self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         self.assertIn(f"# removed alpha primary {seal.fingerprint(lost)}", (self.first / "sealed" / "human.recipients").read_text())
@@ -2151,7 +2068,7 @@ class OneSetOfKeys(unittest.TestCase):
             self.assertEqual(self.listed(unit), before)
         rec = self.first / "sealed" / "human.recipients"  # by hand, or in a pull request
         rec.write_text(rec.read_text() + f"# alpha spare\n{lost}\n")
-        shown = self.step(cli.cmd_approve, self.first, "no")
+        shown = self.approve(self.first, "no")
         self.assertIn(f"WARNING: removed before from {self.first}/human as lost or retired", shown)
         self.assertIn("Compare the fingerprint", shown)
 
@@ -2161,10 +2078,10 @@ class OneSetOfKeys(unittest.TestCase):
         other = self.unit(self.two, "a")
         self.take(other, self.one)
         for unit in (self.first, other):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         new = keygen(self.tmp / "paper2.txt")
         add_key(self.first, ["human"], "offline", "recovery", new)
-        self.assertIn("Next: make approve", self.take(other, self.one))  # both papers are in use
+        self.assertIn("which shows the keys for approval", self.take(other, self.one))  # both papers are in use
         self.step(cli.cmd_remove_key, self.first, "", self.paper[-8:], key=self.paper[-8:])
         self.step(cli.cmd_remove_key, other, "", self.paper[-8:], key=self.paper[-8:])
         self.assertEqual([key for _, kind, key in cli.human_keys(other) if kind == "recovery"], [new])
@@ -2175,7 +2092,7 @@ class OneSetOfKeys(unittest.TestCase):
         other = self.unit(self.two, "a")
         self.take(other, self.one)
         for unit in (self.first, other):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         new, rec = keygen(self.tmp / "paper2.txt"), self.first / "sealed" / "human.recipients"
         add_key(self.first, ["human"], "offline", "recovery", new)
         end, both = self.paper[-8:], rec.read_text()
@@ -2196,8 +2113,8 @@ class OneSetOfKeys(unittest.TestCase):
             self.step(cli.cmd_remove_key, self.first, end, key=end, all=True)  # ALL=1 says that it goes everywhere
         self.assertIn("# removed offline recovery", rec.read_text())
 
-    def reseal(self, *answers):
-        return self.step(lambda _: cli.cmd_reseal(types.SimpleNamespace(unit=None, all=False)), self.first, *answers)
+    def seal_all(self, *answers):
+        return self.step(lambda _: cli.cmd_seal(types.SimpleNamespace(unit=None, bundle=None, force=False, all=False)), self.first, *answers)
 
     def two_units_after_a_key_change(self):
         """Two sealed and locked units, the first with an inventory, after an owner's only YubiKey was replaced in both. The old one is in."""
@@ -2208,7 +2125,7 @@ class OneSetOfKeys(unittest.TestCase):
         second = self.unit(self.one, "second")
         self.take(second, "first")
         for unit, name in ((self.first, "human"), (self.first, "inventory"), (second, "human")):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
             (unit / "unlocked" / name).mkdir(parents=True)
             (unit / "unlocked" / name / "a.txt").write_text(f"{unit.name} {name}")
             seal.seal(unit, name, ["alpha", "beta"])
@@ -2228,18 +2145,18 @@ class OneSetOfKeys(unittest.TestCase):
             self.assertEqual((unit / "unlocked" / name / "a.txt").read_text(), f"{unit.name} {name}")
             self.step(cli.cmd_lock, unit, bundle=name, discard=False)
 
-    def test_reseal_seals_every_bundle_of_a_changed_list_again_without_plain_text_on_the_disk(self):
+    def test_seal_seals_every_bundle_of_a_changed_list_again_without_plain_text_on_the_disk(self):
         second = self.two_units_after_a_key_change()
         bundles = [(self.first, "human"), (self.first, "inventory"), (second, "human")]
         sealed = {seal.paths(*bundle)[0]: seal.paths(*bundle)[0].read_bytes() for bundle in bundles}
-        self.assertIn("refused: not approved", self.reseal("no"))
+        self.assertIn("refused: not approved", self.seal_all("no"))
         self.assertEqual({path: path.read_bytes() for path in sealed}, sealed)
         written = []
         with mock.patch.object(seal, "_stage", side_effect=lambda path, data, real=seal._stage: written.append(data) or real(path, data)), \
                 mock.patch.object(seal, "write_tree", side_effect=AssertionError("plain text on the disk")):
-            said = self.reseal("yes", "yes")  # each unit's list once: the keys are new to this computer
+            said = self.seal_all("yes", "yes")  # each unit's list once: the keys are new to this computer
         for unit, name in bundles:
-            self.assertIn(f"{unit.name}/{name}: sealed again, to offline recovery, beta primary, alpha primary", said)
+            self.assertIn(f"{unit.name}/{name}: sealed, to offline recovery, beta primary, alpha primary", said)
             self.assertFalse((unit / "unlocked" / name).exists())
             self.assertFalse(seal.paths(unit, name)[3].exists())
             self.assertFalse(any(f"{unit.name} {name}".encode() in data for data in written))
@@ -2249,66 +2166,71 @@ class OneSetOfKeys(unittest.TestCase):
         for unit, name in bundles:
             self.assert_opens(unit, name, "alpha-spare")
             self.assert_opens(unit, name, "alpha-primary", opens=False)
-        self.assertIn("nothing to do", self.reseal())
+        self.assertIn("nothing to do", self.seal_all())
 
-    def test_a_reseal_that_was_cut_short_is_finished_by_the_next_one(self):
+    def test_a_seal_after_a_key_change_that_was_cut_short_is_finished_by_the_next_one(self):
         second = self.two_units_after_a_key_change()
         real = seal.atomic_write
-        for target in (".human.sealing", "human.age", "human.sealed-to"):
-            def killed(path, *args, _target=target):
-                if Path(path).name == _target and Path(path).parents[1] == second:
-                    raise RuntimeError("killed")
+        for nth in (1, 2, 4):  # the sidecar with both ciphertexts, the ciphertext; the sidecar with the new one, after what the 2 left
+            left = [nth]
+
+            def killed(path, *args, _left=left):
+                if Path(path).parents[1] == second:
+                    _left[0] -= 1
+                    if not _left[0]:
+                        raise RuntimeError("killed")
                 return real(path, *args)
 
-            with self.subTest(target=target):
+            with self.subTest(write=nth):
                 with mock.patch.object(seal, "atomic_write", killed), self.assertRaises(RuntimeError):
-                    self.reseal("yes", "yes")
+                    self.seal_all("yes", "yes")
                 said = "\n".join(cli.check_all(self.one) + cli.warn_all(self.one))
-                self.assertIn("make reseal", said)
+                self.assertIn("make seal", said)
                 self.assertNotIn("FORCE", said)
         plug_in(self.tmp, "alpha-spare")  # what was written opens with the new key
-        self.assertIn("second/human: sealed again", self.reseal())
-        self.assertFalse(seal.sealing_marker(second, "human").exists())
+        self.assertIn("second/human: sealed, to", self.seal_all())
         self.assertEqual(cli.check_all(self.one) + cli.warn_all(self.one), [])
         self.assert_opens(second, "human", "alpha-spare")
 
-    def test_reseal_leaves_edits_alone_and_keeps_a_working_copy_without_any_in_step(self):
+    def test_one_seal_covers_what_is_unlocked_and_every_changed_list(self):
         second = self.two_units_after_a_key_change()
         for unit in (self.first, second):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         self.step(cli.cmd_unlock, second, bundle="human")
         note = second / "unlocked" / "human" / "a.txt"
         note.write_text("an edit")
         before = seal.paths(second, "human")[0].read_bytes()
-        self.assertIn("second/human: human has changes that are not sealed: make seal UNIT=second", self.reseal())
-        self.assertEqual((note.read_text(), seal.paths(second, "human")[0].read_bytes()), ("an edit", before))
-        note.write_text("second human")
-        self.assertIn("second/human: sealed again", self.reseal())
+        said = self.seal_all()
+        self.assertTrue("first/human: sealed, to" in said and "second/human: sealed 1 files, to" in said, said)
+        self.assertEqual(note.read_text(), "an edit")
+        self.assertNotEqual(seal.paths(second, "human")[0].read_bytes(), before)
+        self.assertIn("nothing to do", self.seal_all())
         self.assertEqual(self.step(cli.cmd_lock, second, bundle="human", discard=False), "locked\n")
-        self.assert_opens(second, "human", "alpha-spare")
+        plug_in(self.tmp, "alpha-spare")
+        self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, second, bundle="human"))
+        self.assertEqual(note.read_text(), "an edit")
 
-    def test_reseal_refuses_what_unlock_and_seal_refuse(self):
+    def test_a_seal_that_opens_the_data_refuses_what_unlock_refuses(self):
         self.two_units_after_a_key_change()
         with mock.patch.object(seal, "agents_running", return_value=["claude"]):
-            self.assertIn("agent programs run", self.reseal())  # before the first question, for which this test has no answer
+            self.assertIn("agent programs run", self.seal_all())  # before the first question, for which this test has no answer
         owners = ["alpha", "beta"]
         before = seal.paths(self.first, "human")[0].read_bytes()
         with self.assertRaisesRegex(seal.SealError, "was not approved on this computer"):
-            seal.reseal(self.first, "human", None, owners)
-        self.step(cli.cmd_approve, self.first, "yes")
+            seal.seal(self.first, "human", owners)
+        self.approve(self.first, "yes")
         refusals = (("agents_running", {"return_value": ["claude"]}, "agent programs run"),
                     ("refuse_unmerged", {"side_effect": seal.SealError("unmerged")}, "unmerged"),
                     ("refuse_unreviewed_engine", {"side_effect": seal.SealError("the engine")}, "the engine"),
                     ("refuse_oversized", {"side_effect": seal.SealError("too large")}, "too large"))
         for name, does, said in refusals:
             with self.subTest(refuses=name), mock.patch.object(seal, name, **does), self.assertRaisesRegex(seal.SealError, said):
-                seal.reseal(self.first, "human", None, owners)
+                seal.seal(self.first, "human", owners)
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaisesRegex(seal.SealError, "agent session"):
-            seal.reseal(self.first, "human", None, owners)
+            seal.seal(self.first, "human", owners)
         with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")):
-            self.assertIn("refused: for a person", self.reseal())
+            self.assertIn("refused: for a person", self.seal_all())
         self.assertEqual(seal.paths(self.first, "human")[0].read_bytes(), before)
-        self.assertFalse(seal.sealing_marker(self.first, "human").exists())
 
     def test_a_key_is_removed_from_every_unit_at_once_or_from_none(self):
         self.first_unit()
@@ -2317,7 +2239,7 @@ class OneSetOfKeys(unittest.TestCase):
         for unit, source in ((second, "first"), (other, self.first), (third, self.first)):
             self.take(unit, source)
         for unit in (self.first, other):  # third holds the key too, and was never approved here
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         lost, spare = (key for owner, _, key in cli.human_keys(self.first) if owner == "alpha")
         rec = second / "sealed" / "human.recipients"
         whole = rec.read_text()
@@ -2331,7 +2253,7 @@ class OneSetOfKeys(unittest.TestCase):
         for unit in (self.first, second):
             self.assertIn(f"REMOVED {unit.name}/human: alpha primary", said)
             self.assertNotIn(lost, [key for *_, key in cli.human_keys(unit)])
-            self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)  # the spare is there already
+            self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make seal\n", said)  # the spare is there already
 
     def test_an_owner_who_leaves_one_project_stays_one_in_the_others(self):
         """No mark calls the key lost, which every other list that has it would believe; `[keys] owners` keeps it out here."""
@@ -2348,17 +2270,17 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertNotIn("# removed", (self.first / "sealed" / "human.recipients").read_text())
         for unit in units[1:]:
             self.assertEqual(cli.check_all(unit.parents[1]), [])
-        self.assertIn("nothing to approve", self.step(lambda _: cli.cmd_approve(types.SimpleNamespace(unit=None, all=False)), units[1]))
+        self.assertEqual(self.step(lambda _: cli.approve_waiting(units[1]), units[1]), "")
         plug_in(self.tmp, "beta-primary")
         self.assertIn("has no key of alpha that is not in this list already", self.take(self.first, units[1]))
         self.assertIn("unknown owner beta", self.enroll(self.first, "beta"))
         self.assertEqual(self.listed(self.first), [("offline", "recovery"), ("alpha", "primary"), ("alpha", "spare")])
         (self.first / "sealed" / "human.recipients").write_text(before)  # by hand, or by a merge
-        self.assertIn("refused: human: unknown owner beta", self.step(cli.cmd_approve, self.first))
+        self.assertIn("refused: human: unknown owner beta", self.approve(self.first))
         self.assertIn("first/human: human: unknown owner beta", cli.check_all(self.one))
         plug_in(self.tmp, "beta-primary")
         steps, said = self.type_for_all("remove-key", left[2][-8:], answers=[[left[2][-8:]], ["yes"]])
-        self.assertEqual(steps, ["one: reseal"], said)
+        self.assertEqual(steps, ["one: seal"], said)
 
     def test_a_key_that_a_list_of_the_checkout_marks_as_removed_is_not_sealed_to(self):
         self.first_unit()
@@ -2371,7 +2293,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         rec.write_text(old)  # a merge that brings the key back into one of the lists
         (second / "unlocked" / "human").mkdir(parents=True)
-        self.step(cli.cmd_approve, second, "yes")
+        self.approve(second, "yes")
         said = f"alpha primary {lost[:12]}...{lost[-8:]}  fingerprint {seal.fingerprint(lost)} was removed from first/human as lost or retired"
         self.assertIn(said, self.step(cli.cmd_seal, second, bundle="human", force=False))
         self.assertIn(f"second/human: {said}: make remove-key KEY={lost[-8:]}", "\n".join(cli.check_all(self.one)))
@@ -2388,7 +2310,7 @@ class OneSetOfKeys(unittest.TestCase):
         a, b, clone = self.unit(spaced, "a"), self.unit(spaced, "b"), self.unit(self.project("clone", "alpha", "beta"), "first")
         for unit in (a, b, clone):
             self.take(unit, self.first)
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         for root in (self.one, clone.parents[1]):
             for command in (("init", "-q"), ("remote", "add", "origin", "https://example.invalid/one.git")):
                 subprocess.run(["git", "-C", str(root), *command], check=True, env=GIT_ENV)
@@ -2396,21 +2318,9 @@ class OneSetOfKeys(unittest.TestCase):
         self.enroll(self.first, "alpha", "spare")
         self.take(a, self.first)
         said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
-        self.assertIn(f"\n  cd '{spaced}' && make add-keys UNIT=b FROM={self.first} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
+        self.assertIn(f"\n  cd '{spaced}' && make add-keys UNIT=b FROM={self.first} && make remove-key KEY={lost[-8:]} && make seal\n", said)
         self.assertNotIn(f"cd {clone.parents[1]}", said)
         self.assertIn("git pull", said)
-
-    def test_approve_without_a_unit_covers_each_that_waits(self):
-        self.first_unit()
-        second, third = self.unit(self.one, "second"), self.unit(self.one, "third")
-        plug_in(self.tmp, "alpha-spare")
-        for unit in (second, third):
-            self.take(unit, "first")
-        self.step(cli.cmd_approve, second, "yes")
-        whole = types.SimpleNamespace(unit=None, all=False)
-        said = self.step(lambda _: cli.cmd_approve(whole), self.first, "yes", "yes")
-        self.assertEqual(re.findall(r"^\w+ (\w+):$", said, re.M), ["first", "third"])
-        self.assertIn("nothing to approve", self.step(lambda _: cli.cmd_approve(whole), self.first))
 
     def type_for_all(self, *command, answers):
         """Type a key command in the project one, with ALL=1. `answers`: those for each step, the ones in other checkouts included.
@@ -2452,8 +2362,8 @@ class OneSetOfKeys(unittest.TestCase):
         end = lost[-8:]
         plug_in(self.tmp, "alpha-spare")
         steps, said = self.type_for_all("remove-key", end, answers=[[end], ["yes"], [], [end], ["yes", "yes"], [end], ["yes"]])
-        self.assertEqual(steps, ["one: reseal", f"three: --unit c add-keys {self.first}", f"three: remove-key {lost}", "three: reseal",
-                                 f"two: remove-key {lost}", "two: reseal"], said)
+        self.assertEqual(steps, ["one: seal", f"three: --unit c add-keys {self.first}", f"three: remove-key {lost}", "three: seal",
+                                 f"two: remove-key {lost}", "two: seal"], said)
 
     def test_a_list_that_cannot_be_read_holds_up_no_other_project(self):
         """remove-key cannot be typed again here once the key is gone, so it reads the others first and says what is left as commands."""
@@ -2463,15 +2373,15 @@ class OneSetOfKeys(unittest.TestCase):
         rec.write_text("# paper: bank box\n" + rec.read_text())
         plug_in(self.tmp, "alpha-spare")
         steps, said = self.type_for_all("remove-key", end, answers=[[end], ["no"], [end], ["yes", "yes"]])
-        self.assertEqual(steps, ["one: reseal", f"three: remove-key {lost}", "three: reseal"])
+        self.assertEqual(steps, ["one: seal", f"three: remove-key {lost}", "three: seal"])
         left = said.split("not finished:\n")[1].splitlines()
-        self.assertEqual(left[0], f"  cd {self.one} && make reseal")
+        self.assertEqual(left[0], f"  cd {self.one} && make seal")
         self.assertIn(f"  {rec}: recipients line 1: ", left[1])
         self.assertIn(f"correct it, then there, if it has this key: make remove-key KEY={end}", left[1])
         self.assertNotIn(lost, [key for *_, key in cli.human_keys(self.first)])
 
         again = cli.human_keys(self.first)[1][2]
-        self.enroll(self.first, "alpha", "spare")
+        self.enroll(self.first, "alpha", "spare", "alpha-new")
         end = again[-8:]
         said = self.step(cli.cmd_remove_key, self.first, end, key=end)
         self.assertIn(f"\n  cd {self.tmp / 'three'} && make add-keys UNIT=b FROM={self.first} && make add-keys UNIT=c FROM", said)
@@ -2479,10 +2389,10 @@ class OneSetOfKeys(unittest.TestCase):
 
     def test_ctrl_c_in_one_project_says_what_is_left_in_all(self):
         one, two = self.tmp / "one", self.tmp / "my two"
-        steps = [(one, "approve"), (one, "reseal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
+        steps = [(one, "remove-key", "age1x"), (one, "seal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
         with mock.patch.object(cli, "run_in", side_effect=[True, KeyboardInterrupt]), self.assertRaises(seal.SealError) as refused:
             cli.run_all(steps)
-        self.assertEqual(str(refused.exception), f"not finished:\n  cd {one} && make reseal\n  cd '{two}' && make add-keys UNIT=a FROM='/x y' "
+        self.assertEqual(str(refused.exception), f"not finished:\n  cd {one} && make seal\n  cd '{two}' && make add-keys UNIT=a FROM='/x y' "
                                                  "PAPER=own && make remove-key KEY=kkkkkkkk")
 
     def test_a_new_spare_reaches_every_list_of_the_same_owners(self):
@@ -2490,7 +2400,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.enroll(self.first, "beta", "spare")
         stranger = self.unit(self.project("theirs", "alpha"), "x")
         self.take(stranger, self.first)
-        self.step(cli.cmd_approve, stranger, "yes")
+        self.approve(stranger, "yes")
         steps, said = self.type_for_all("add-keys", str(self.first), answers=[["yes"], [], [], []])
         self.assertEqual(steps, [f"{name}: --unit {unit} add-keys {self.first} --paper same" for name, unit in (("three", "b"), ("three", "c"), ("two", "a"))], said)
         self.assertEqual([len(self.listed(unit)) for unit in units], [5] * 4)
@@ -2502,12 +2412,12 @@ class OneSetOfKeys(unittest.TestCase):
                          ["three: --unit b", "three: --unit c"])
         self.assertEqual([len(self.listed(unit)) for unit in units], [6, 5, 6, 6])
         plug_in(self.tmp, "alpha-primary")
-        steps, said = self.type_for_all("approve", answers=[["yes"], ["yes", "yes"], ["no"]])
-        self.assertEqual(steps, ["three: approve", "two: approve"])
-        self.assertIn(f"not finished:\n  cd {self.two} && make approve\n", said)
+        steps, said = self.type_for_all("seal", answers=[["yes"], ["yes", "yes"], ["no"]])
+        self.assertEqual(steps, ["three: seal", "two: seal"])
+        self.assertIn(f"not finished:\n  cd {self.two} && make seal\n", said)
         plug_in(self.tmp, "beta-primary")
-        steps, said = self.type_for_all("reseal", answers=[[], [], ["yes"]])
-        self.assertEqual(steps, ["three: reseal", "two: reseal"], said)
+        steps, said = self.type_for_all("seal", answers=[[], [], ["yes"]])
+        self.assertEqual(steps, ["three: seal", "two: seal"], said)
         for unit in units:
             self.assertFalse(seal.reseal_pending(unit, "human"), unit)
 
@@ -2515,11 +2425,11 @@ class OneSetOfKeys(unittest.TestCase):
         other = self.tmp / "other"
         (other / "tools" / "foundation").mkdir(parents=True)
         (other / "tools" / "foundation" / "launch.py").write_text("import os, sys\nsys.exit(sys.argv[1:] + [os.getcwd()] != "
-                                                                  f"['tools.foundation', 'approve', {str(other)!r}])\n")
+                                                                  f"['tools.foundation', 'seal', {str(other)!r}])\n")
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertTrue(cli.run_in(other, "approve"))
-            self.assertFalse(cli.run_in(other, "reseal"))
-        self.assertIn(f"{other}: approve", out.getvalue())
+            self.assertTrue(cli.run_in(other, "seal"))
+            self.assertFalse(cli.run_in(other, "lock"))
+        self.assertIn(f"{other}: make seal", out.getvalue())
 
     def project_with(self, listed):
         unit = self.unit(self.project("elsewhere", "alpha", "beta"), "a")
@@ -2537,14 +2447,15 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("KEY= is a key of this project or its last 8 characters: \n  offline recovery", self.step(cli.cmd_remove_key, self.first, key=""))
         said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         self.assertIn("promoted alpha's spare", said)
-        self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
+        self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make seal\n", said)
         self.assertNotIn(f"cd {self.one}", said)
-        approval = self.step(cli.cmd_approve, self.first, "no")  # the new primary was compared when it was the spare
+        approval = self.approve(self.first, "no")  # the new primary was compared when it was the spare
         self.assertIn("(was alpha spare)", approval)
         self.assertNotIn("Compare the fingerprint", approval)
-        self.enroll(self.first, "alpha", "spare")  # in another slot of the YubiKey that is now the primary
+        self.enroll(self.first, "alpha", "spare", "alpha-new")
+        self.assertIn("make seal, which shows", self.take(other, self.one))
+        plug_in(self.tmp, "alpha-spare")
         self.round_trip(self.first, "one again")
-        self.assertIn("make reseal, which shows", self.take(other, self.one))
         self.assertNotIn("same key is still", self.step(cli.cmd_remove_key, other, lost[-8:], key=lost))
         self.assertEqual(sorted(self.listed(other)), sorted(self.listed(self.first)))
         self.round_trip(other, "two again")
@@ -2560,14 +2471,14 @@ class OneSetOfKeys(unittest.TestCase):
         old = cli.human_keys(self.first)[1][2]
         self.enroll(self.first, "alpha", "spare")
         self.step(cli.cmd_remove_key, self.first, old[-8:], key=old[-8:])
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         self.assertIn("was sealed before the last change of its list, so it opens with a key of the list before",
                       self.step(cli.cmd_unlock, self.first, bundle="human"))
         plug_in(self.tmp, "alpha-primary")
         with (self.tmp / "alpha-primary").open("a") as held:
             held.write("\nmade-for-something-else")  # age asks the plugin about each key of the YubiKey
         self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, self.first, bundle="human"))
-        self.assertEqual(self.step(cli.cmd_seal, self.first, bundle="human", force=False), "sealed\n")
+        self.assertIn("first/human: sealed 1 files, to", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
         self.step(cli.cmd_lock, self.first, bundle="human", discard=False)
         self.assertIn("refused: age failed", self.step(cli.cmd_unlock, self.first, bundle="human"))
         plug_in(self.tmp, "alpha-spare")
@@ -2590,12 +2501,6 @@ class UnitFolder(unittest.TestCase):
 
 class Pure(unittest.TestCase):
     """No age needed."""
-
-    def test_human_needs_every_owner_and_one_recovery(self):
-        e = [("alpha", "primary", "age1" + "a" * 30)]
-        problems = seal.check_recipients("human", e, OWNERS)
-        self.assertTrue(any("beta" in p for p in problems) and any("recovery" in p for p in problems))
-        self.assertIn("human: a recipient is listed twice", seal.check_recipients("human", e * 2, OWNERS))
 
     def test_recipients_parsing_rejects_junk(self):
         key, removed = "age1" + "a" * 30, seal.removed_mark("beta", "spare", "age1" + "b" * 30)
@@ -2656,6 +2561,14 @@ class Pure(unittest.TestCase):
                 f"process 4000: {cli_js} in /work/4000", "process 50000: /Users/x/.npm/_npx/1/node_modules/.bin/codex in /work/50000",
                 "process 60000: /Users/x/.local/bin/agy in /work/60000", "process 70000: gemini in /work/70000",
                 "process 80000: /Users/x/bin/claude in /work/80000"])
+
+    def test_agents_running_reads_a_command_line_that_is_wider_than_the_terminal(self):
+        script = "/" + "x" * 300 + "/node_modules/@anthropic-ai/claude-code/cli.js"
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", script])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):  # as a shell that exports it has it
+            self.assertIn(f"process {child.pid}: {script} in {os.getcwd()}", seal.agents_running())
 
     def test_the_folder_of_a_process_is_named(self):
         self.assertEqual(seal._folder(os.getpid()), os.getcwd())
@@ -2733,24 +2646,16 @@ class Pure(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         self.assertEqual(seal.units_dir(root), "units")
-        (root / "policy.toml").write_text('[repo]\nunits_dir = "plots"\n')
+        (root / "policy.toml").write_text('[repo]\nunits_dir = "plots"\n')  # as until v0.5.8
         self.assertEqual(seal.units_dir(root), "plots")
-        (root / "policy.toml").write_text('[repo]\nunits_dir = "../x"\n')
-        with self.assertRaises(seal.SealError):
-            seal.units_dir(root)
-        for bad in ("unlocked", "private", "originals", "tools", "tests", "docs", "sealed", ".git", ".github", "Plots", "1x"):
-            (root / "policy.toml").write_text(f'[repo]\nunits_dir = "{bad}"\n')
+        file = root / "tools" / "foundation" / "project.toml"
+        file.parent.mkdir(parents=True)
+        for bad in ("../x", "unlocked", "private", "originals", "tools", "tests", "docs", "sealed", ".git", ".github", "Plots", "1x"):
+            file.write_text(f'units_dir = "{bad}"\n')
             with self.assertRaises(seal.SealError, msg=bad):
                 seal.units_dir(root)
-        (root / "policy.toml").write_text('[repo]\nunits_dir = "my_plots-2"\n')
+        file.write_text('units_dir = "my_plots-2"\n')
         self.assertEqual(seal.units_dir(root), "my_plots-2")
-
-    def test_invalid_toml_is_a_seal_error(self):
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root)
-        (root / "policy.toml").write_text("[repo\n")
-        with self.assertRaises(seal.SealError):
-            seal.units_dir(root)
 
     def test_pack_is_deterministic(self):
         self.assertEqual(seal.pack({"b": b"2", "a": b"1"}), seal.pack({"a": b"1", "b": b"2"}))

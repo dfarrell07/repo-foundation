@@ -5,7 +5,7 @@ cd "$top" || exit 1
 . ./.githooks/pyfind
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/{{ project_name }}-hook.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-git checkout-index -a --prefix="$tmp/" || exit 1
+git checkout-index -a --ignore-skip-worktree-bits --prefix="$tmp/" || exit 1
 sh .githooks/manifest check || exit 1  # the check below runs the engine on disk: an edit of a shared file there must not switch it off
 sh "$tmp/.githooks/manifest" check || { echo "pre-commit: checked what is staged (git add -A after an update)" >&2; exit 1; }
 "$py" -I -P tools/foundation/launch.py tools.foundation check --content-root "$tmp" || exit 1  # whatever the project's own check does

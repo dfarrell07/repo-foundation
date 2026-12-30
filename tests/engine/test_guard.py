@@ -210,7 +210,7 @@ class Files(GuardCase):
             with self.subTest(path=path):
                 self.assertIsNotNone(self.path_why("Read", path))
 
-    def test_names_come_from_policy_toml(self):
+    def test_names_come_from_the_answers_and_in_an_old_project_from_policy_toml(self):
         (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\nenv_prefix = "ACME"\n')
         self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME"))
         (self.root / "policy.toml").write_text('[repo]\nname = "acme-app"\n')
@@ -220,6 +220,10 @@ class Files(GuardCase):
                     f"[repo]\nname = {'[' * 500}{']' * 500}\n"):  # an error here would switch the guard off
             (self.root / "policy.toml").write_text(odd)
             self.assertEqual(guard.project_names(self.root)[0], self.root.resolve().name.lower())
+        (self.root / "policy.toml").write_text('[repo]\nname = "mine"\n')
+        (self.root / "tools" / "foundation").mkdir(parents=True, exist_ok=True)
+        (self.root / "tools" / "foundation" / "project.toml").write_text('name = "acme-app"\nenv_prefix = "ACME"\n')
+        self.assertEqual(guard.project_names(self.root), ("acme-app", "ACME"))
 
     def test_house_config_variable_moves_the_store(self):
         elsewhere = self.outside / "cfg"
@@ -344,10 +348,12 @@ class Files(GuardCase):
         for name in guard.MACOS_SYSTEM:
             self.assertIsNone(guard.check_pattern(f"/private/{name}/x/*"))
         for command in ("ls /private/tmp/x/*.md", 'cat "/private/tmp/$X/a.md"', "cat /private/var/folders/ab/T/*.log",
-                        "tar xf a.tgz -C/private/tmp/x", "patch -d/private/tmp/x -i a.patch", "du --exclude-from=/private/tmp/x"):
+                        "tar xf a.tgz -C/private/tmp/x", "patch -d/private/tmp/x -i a.patch", "du --exclude-from=/private/tmp/x",
+                        "TMPDIR=/private/var/folders/ab/T make test", "env OUT=/private/tmp/x make test", "export TMPDIR=/private/tmp/x"):
             self.assert_allowed("Bash", {"command": command})
         for command in ("ls /private/tmp/x/*/private/a", "ls /private/tmp/../x/*.md", "ls /private/tmp/{x,../..}/*", "ls /private/varx/*", "ls /private/*",
-                        "tar xf a.tgz -C/private/x", "tar xf a.tgz -Cprivate/tmp/x", "tar cf /tmp/a.tar -Cprivate .", "tar xf a.tgz -C/private/tmp/x/private/a"):
+                        "tar xf a.tgz -C/private/x", "tar xf a.tgz -Cprivate/tmp/x", "tar cf /tmp/a.tar -Cprivate .", "tar xf a.tgz -C/private/tmp/x/private/a",
+                        "X=/private/a make test", "X=/private/tmp/x/private/a make test", "X=/private/tmp/../a make test", "X=private/tmp/a make test"):
             self.assert_blocked("Bash", {"command": command})
             self.assertIsNotNone(guard.check_pattern(f"/private/{name}x/*"), name)
 
@@ -685,10 +691,14 @@ class Shell(GuardCase):
         self.assert_blocked("Bash", {"command": "visibility=private; ls $visibility"})
 
     def test_a_project_that_does_not_say_whether_its_files_stay_private_counts_as_one_where_they_do(self):
-        file = self.root / "project.toml"
+        folder = Path(tempfile.mkdtemp(dir=self.root)) / "tools" / "foundation"
+        folder.mkdir(parents=True)
+        shutil.copy(guard.__file__, folder / "guard.py")
         for text, private in (("private_files = false", False), ("private_files = true", True), ("", True), ("= broken", True), (None, True)):
-            file.unlink(missing_ok=True) if text is None else file.write_text(text)
-            self.assertIs(guard.files_stay_private(file), private, text)
+            (folder / "project.toml").unlink(missing_ok=True) if text is None else (folder / "project.toml").write_text(text)
+            code = "import guard; print(guard.PRIVATE_FILES)"
+            said = subprocess.run([sys.executable, "-c", code], cwd=folder, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(said, f"{private}\n", text)
 
     def test_every_program_that_can_write_is_refused_beside_a_sealed_path(self):
         sealed = "houses/h/sealed/human.recipients"
@@ -798,10 +808,11 @@ class Shell(GuardCase):
         "cat private/a.pdf", "ls houses/h/unlocked", "cat ./houses/h/unlocked/human/a.txt", "cat ../private/a.pdf",
         "cd private && cat a.pdf", "cd 'originals'", "grep -r x originals/", "cp notes/a.md private/a.md",
         "cat ~/.config/house/approved.json", "cat $HOME/.config/house/approved.json", "ls ~/.config/house",
+        "python3 -c \"print(open('private/a').read())\"", "node -e 'fs.readFileSync(\"houses/h/unlocked/a\")'",
         "HOUSE_CONFIG=/x make check", "cat notes/server.key", "cat identity-human.txt", "cat ~/.config/house/identity-agent.txt",
         "cat Private/A.pdf", "tar c houses/h/unlocked | wc -c",
-        "make seal HOUSE=h B=human", "make unlock HOUSE=h B=human", "make approve HOUSE=h", "make -s lock HOUSE=h B=human",
-        "make add-yubikey OWNER=a KIND=primary", "make add-keys FROM=../other", "gmake recovery-key", "make HOUSE=h B=human seal",
+        "make seal HOUSE=h B=human", "make unlock HOUSE=h B=human", "make remove-key HOUSE=h", "make -s lock HOUSE=h B=human",
+        "make add-yubikey OWNER=a", "make add-keys FROM=../other", "gmake recovery-key", "make HOUSE=h B=human seal",
         "make approve-trust", "make -s approve-trust HOUSE=h", "make unlock HOUSE=h B=inventory",
         ".venv/bin/python -m tools.foundation --house h seal human", "python3 tools/foundation/__main__.py approve",
         "echo x > houses/h/sealed/human.age", "rm houses/h/sealed/human.age", "cp x houses/h/sealed/", "tee houses/h/sealed/a < x",
@@ -811,7 +822,7 @@ class Shell(GuardCase):
         "python3 -mtools.foundation unlock", "python3 -m  tools.foundation lock", "git checkout -- houses/h/sealed/",
         "git restore houses/h/sealed/human.age", "sed -i s/a/b/ .claude/settings.json", "echo x >> tools/foundation/guard.py",
         "cp x tools/foundation/guard.py", "git checkout -- .claude/settings.json", "Get-Content private/a.pdf",
-        "sh -c 'make unlock'", "make check; make seal", "git commit -m 'Docs: x' && make approve",
+        "sh -c 'make unlock'", "make check; make seal", "git commit -m 'Docs: x' && make unlock",
         # a quote in a system path can hide a `..`
         'cat /tmp/"../.."/Users/x/proj/private/a', "cat /tmp/'..'/'..'/Users/x/proj/private/a", 'cat /tmp/..""/../Users/x/private/a',
         'git status; cat -b "private/a"', 'git log; sort -m "private/a"', 'git log; rsync -am "private/" /tmp/out',
@@ -842,7 +853,7 @@ class Shell(GuardCase):
         "git checkout HEAD~1 -- .githooks", "echo x > tools/foundation/scan.py", "cp x tools/foundation/history.py",
         "cd .githooks && cp /tmp/x pre-push",
         "sed -n 'p;w .claude/x' a", "git commit -m x -- private/a",
-        "make remove-key KEY=age1abc", "gmake approve",
+        "make remove-key KEY=age1abc", "gmake unlock",
         "python3 -I -P tools/foundation/launch.py tools.foundation seal human", "python3 tools/foundation/launch.py tools.foundation remove-key x",
         "git -C . commit -n -m x", "git -C . commit --no-verify -m x", "git -c user.name=x commit -n -m x", "git -C . checkout HEAD~1 -- .claude",
         "git --git-dir=.git checkout old -- .claude/settings.json", "git -C . restore --source=HEAD~1 .githooks",
@@ -1339,7 +1350,7 @@ class Shell(GuardCase):
                 self.assert_allowed("Bash", {"command": command})
         text = (PROJECT / "docs" / "guard.md").read_text()
         self.assertIn("soft boundary", text)
-        for named in ("age -d", "--no-verify", "core.hooksPath", "[net] allow", "[identifiers] words", "gh gist", "`.codex/hooks.json`"):
+        for named in ("age -d", "--no-verify", "core.hooksPath", "[net] allow", "[scan] words", "gh gist", "`.codex/hooks.json`"):
             self.assertIn(named, text)
 
 

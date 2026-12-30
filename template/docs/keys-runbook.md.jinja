@@ -10,36 +10,38 @@ For people: agents never run these. Use a plain terminal in the repository, with
 | New or stolen computer | A new computer |
 | A YubiKey is new or lost, an owner comes or leaves | A new YubiKey, A key is lost or retired, A new owner joins, An owner leaves |
 | Every key is gone, or the repository is | Only the paper is left |
-| `git` or `make seal` refuses | Two owners edit, Merge conflict |
+| `make seal` or `git` refuses | What the message says; more in Two owners edit, Merge conflict |
 
 `{{ U }}=<unit id>` names the folder under `{{ units_dir }}/`; leave it out while there is only one. `B=` is `human`, the private data,
-unless you say `B=inventory`. It opens with each owner's two YubiKeys (primary, spare), or with one recovery key on paper. Commit what
-changed in `sealed/` after every step below.
+unless you say `B=inventory`. It opens with each owner's two YubiKeys (primary, spare), or with one recovery key on paper.
 
-`make reseal` seals again every bundle whose list of keys changed, with one touch for each and without a file on the disk; any key that
-was listed until then opens them. It asks for the approval of the new list first. A changed list takes effect only then: `make check`
-warns until it is done, and CI refuses a pull request that changes a list without that seal. So the seal goes into the same pull request:
-if you have no key that opens the data now, push the branch, and an owner who has one checks it out, runs `make reseal`, commits and
-pushes it there. Only the keys of an owner who joins or leaves go to `main` first (their sections say so).
+After every step below, commit what changed in `sealed/` on a branch and open a pull request. An agent can do both once you told it that you
+sealed the file, which no agent can do: it writes "Sealed by <owner> on <date>" into the text. Where a list of keys changed, the check
+`Key lists unchanged` is red. Nothing is broken then: an owner merges that one, and no agent.
 
-`make approve`, `reseal`, `remove-key` and `add-keys` take `ALL=1`: the same in every other project that has a list approved on this
-computer, one after the other, with the questions of each; what stays undone is printed as commands. First `git pull` in each, on `main` or a new branch; afterwards each needs its
-own commit. `make approve` without `{{ U }}=` asks for each list that waits, in this project.
+`make seal` seals what is unlocked, and every bundle whose list of keys changed: those with one touch for each and without a file on the
+disk, and any key that was listed until then opens them. A changed list takes effect only then: `make check` warns until it is done, and CI
+refuses a pull request that changes a list without that seal. So the seal goes into the same pull request: if you have no key that opens
+the data now, push the branch, and an owner who has one checks it out, runs `make seal`, commits and pushes it there. Only the keys of an
+owner who joins or leaves go to `main` first (their sections say so).
 
-**Compare keys** means: `make approve` and `make reseal` print a fingerprint for each new key; read it to the owner who holds that key,
-by phone or in person; that of a paper with what you wrote on it. A Git name proves nothing. A key marked "approved here before" was
-compared then, for a list of the same owners.
+`make seal`, `remove-key` and `add-keys` take `ALL=1`: the same in every other project whose data was opened or sealed on this
+computer, one after the other, with the questions of each; what stays undone is printed as commands. First `git pull` in each, on `main`
+or a new branch; afterwards each needs its own commit.
+
+**Compare keys.** A changed list, and every list on a new computer, is asked about once: the next `make unlock` or `make seal` shows
+each new key with a fingerprint. Read it to the owner who holds that key, by phone or in person; that of a paper with what you wrote on
+it. A Git name proves nothing. A key marked "approved here before" was compared then, for a list of the same owners.
 
 ## Everyday
 
 1. `git pull`, YubiKey in, `make unlock`: PIN, touch. The files are in `{{ units_dir }}/first/unlocked/human/` (for a {{ unit_word }} `first`).
-2. Edit, `make seal`, `make lock`, and commit at once: `sealed/` now holds the only copy. No agent can seal, so an agent that commits
-   the changed `.age` for you writes "Sealed by <owner> on <date>" into the pull request's text, once you told it that you did.
+2. Edit, `make seal`, `make lock`, and commit at once: `sealed/` now holds the only copy.
 
 `make unlock` and the key commands refuse while an agent program runs, and name its process, program and folder: leave that session with
 `/exit`, or stop the launchd job or systemd unit that would start it again. After `make lock` start the job again, or go on with
-`claude --continue` in that folder. Runs on a timer (`docs/runs.md`) need no pause: none starts while a bundle is unlocked in any project
-on this computer.
+`claude --continue` in that folder. A run through `run_claude` (`docs/runs.md`) needs no pause: it does not start while a bundle is unlocked
+in any project on this computer.
 
 Unlocked files are plain text on the disk: keep them out of cloud sync and lock when done (on a Mac, Time Machine skips them).
 
@@ -50,14 +52,13 @@ Unlocked files are plain text on the disk: keep them out of cloud sync and lock 
 2. Install Python 3.12, git, `age` 1.3.0 and `age-plugin-yubikey` 0.6.0, or newer. Mac: `brew install age age-plugin-yubikey`. Linux: the
    same with Homebrew, or Fedora's `age` and the plugin from its GitHub releases; `pcscd` must run. The `age` of Debian 13 and Ubuntu 26.04
    is too old to seal. Clone, `make install`.
-3. `make approve` in each checkout (compare keys).
-4. Copy your private-word list, `~/.config/foundation/scan-words`, from the old computer: git does not carry it, and `make check` warns
+3. Copy your private-word list, `~/.config/foundation/scan-words`, from the old computer: git does not carry it, and `make check` warns
    while it is missing.
 
 ## A new YubiKey
 
-`make add-yubikey {{ U }}=<unit id> OWNER=<owner> KIND=<primary or spare>`, with only this YubiKey plugged in. It is added after it opened
-a test message.
+`make add-yubikey {{ U }}=<unit id> OWNER=<owner>`, with only this YubiKey plugged in. It is added after it opened a test message: as the
+primary, or as a spare when the owner has a primary there. Both open the same.
 
 - A new one asks for its PIN (`123456` as sold) and its PUK (`12345678`), then for a PIN of your own, 6 to 8 characters, which becomes
   the PUK too. This is not the PIN that websites ask for.
@@ -71,12 +72,12 @@ The spare opens everything meanwhile.
 
 1. `make remove-key KEY=<last 8 characters>` (without `KEY=` it lists the keys) takes it out of every {{ unit_word }}. A lost primary's
    spare becomes the primary. It refuses when a list would have nothing left to take over: step 2 first, which also saves a
-   reseal when the new YubiKey is at hand. With `ALL=1` it goes on with step 3, and does the same in each other project that has the key.
+   second seal when the new YubiKey is at hand. With `ALL=1` it goes on with step 3, and does the same in each other project that has the key.
 2. The new spare: "A new YubiKey", then `make add-keys FROM=<that {{ unit_word }}> ALL=1` for every other list of the same owners. It can also
-   come later, in a pull request with a reseal of its own.
-3. `make reseal`, with the old spare in, and commit, all in the pull request of step 1. The other owner pulls, `make approve` (compare keys).
+   come later, in a pull request with a seal of its own.
+3. `make seal`, with the old spare in, and commit, all in the pull request of step 1. The other owner pulls.
 4. In each other project that step 1 named, unless `ALL=1` did it: what it printed there. It knows only checkouts where this computer
-   approved a list: think of projects that you use elsewhere.
+   opened or sealed data: think of projects that you use elsewhere.
 5. The lost key still opens old commits and backups: change every password and code it could read, `make backup`, destroy older backups.
 
 ## A new owner joins
@@ -87,8 +88,8 @@ The name and the keys go to `main` in one change: a listed owner without a prima
 2. For each {{ unit_word }}, the new owner's keys: "A new YubiKey", primary and spare; from the second {{ unit_word }} on
    `make add-keys FROM=<the first>`, also when they have keys in another project. `make check` names every {{ unit_word }} still without.
 3. Commit `policy.toml` and the `.recipients` files, get them merged to `main`, pull.
-4. Someone who could already open the data runs `make reseal` (compare keys) and commits: a second pull request. Only then can the new keys open it.
-5. The other computers: pull, `make approve` (compare keys).
+4. Someone who could already open the data runs `make seal` (compare keys) and commits: a second pull request. Only then can the new
+   keys open it. The other computers pull.
 
 ## Retire a {{ unit_word }}
 
@@ -103,12 +104,12 @@ CI and the push hook refuse a change that deletes or moves a bundle which `main`
 ## An owner leaves
 
 1. Merge every sealed edit to `main` first. Take the name out of `[keys] owners` in `policy.toml`, `make remove-key KEY=<last 8 characters>`
-   for each of their keys (without `KEY=` it lists the keys), commit, merge to `main`, pull (`make reseal` refuses before that).
+   for each of their keys (without `KEY=` it lists the keys), commit, merge to `main`, pull (`make seal` refuses before that).
 2. They may have the paper and its passphrase. If they leave every project that shares it: "Replace the paper". If not, this project gets
    a paper of its own and the others keep theirs: step 3 of First setup, `make add-keys {{ U }}=<unit id> FROM=<that {{ unit_word }}>` for each other
    {{ unit_word }} here, then `make remove-key KEY=<the old recovery key>`, and type `stays` when it asks. The new paper must not reach a project where
    they are still an owner: take keys from here into one only with `PAPER=own`. For a new {{ unit_word }} here, `FROM=` is one of this project.
-3. `make reseal`, commit. In each other project that they leave, the same: their key stays good where they are still an owner.
+3. `make seal`, commit. In each other project that they leave, the same: their key stays good where they are still an owner.
 4. They keep old clones, and the old paper opens those: change what they could read.
 
 ## Replace the paper
@@ -123,15 +124,16 @@ CI and the push hook refuse a change that deletes or moves a bundle which `main`
 Offline, outside the repository: type or scan the block into `paper-block.txt`; `age -d paper-block.txt > recovery.key` asks for the passphrase.
 
 - Repository still there: enroll the new keys ("A new YubiKey"), `make remove-key` for each lost one, then
-  `{{ env_prefix }}_IDENTITY=<path of recovery.key> make reseal`, commit. The same in front of `make unlock` opens the data before that.
-- Only a backup, no repository: in an empty folder, `age -d -i <recovery.key> <backup>/{{ units_dir }}/<unit id>/sealed/human.age | tar -x`.
+  `{{ env_prefix }}_IDENTITY=<path of recovery.key> make seal`, commit. The same in front of `make unlock` opens the data before that.
+- Only a backup, no repository: in an empty folder,
+  `age -d -i <recovery.key> <folder>/{{ project_name }}/{{ units_dir }}/<unit id>/sealed/human.age | tar -x`.
 
 Delete `recovery.key` and the opened files afterwards. If the computer was not offline, replace the paper.
 
 ## Backup and yearly drill
 
-`make backup DEST=<folder>` writes only encrypted files. Keep two copies, one away from the computers. Once a year, and after a change of keys, on an
-offline computer with a copy of the newest backup:
+`make backup DEST=<folder>` writes only encrypted files, into `<folder>/{{ project_name }}/`, so one folder serves every project. Keep two
+copies, one away from the computers. Once a year, and after a change of keys, on an offline computer with a copy of the newest backup:
 
 1. `make verify-backup PY=python3 DEST=<folder>` in a copy of the checkout (carry both on a stick that you wipe; `PY=` because `make install`
    needs the network). It fails when a bundle of the checkout is missing from the backup.
@@ -145,10 +147,11 @@ Two owners do this together at one computer: a list of keys without sealed data 
 1. Names in `policy.toml` (`[keys] owners`), merged to `main` and pulled. "A new computer", step 2. Then `mkdir -p {{ units_dir }}/first`.
 2. Owners who have keys in another project: next section. Else "A new YubiKey" for each, primary and spare. It says what the list
    still lacks.
-3. Paper, on an offline computer with a copy of the checkout: `make recovery-key PY=python3`. Choose a passphrase, print the block, write the
-   key's fingerprint on it, copy `sealed/*.recipients` back. Paper in two places outside the home, passphrase apart from it, neither in a password manager.
-4. `make approve` (compare keys) makes `{{ units_dir }}/first/unlocked/`, which only you can read and Time Machine skips. Then the files into
-   `human/` in it, `make seal`, `make lock`, commit.
+3. Paper, on an offline computer that has Python 3.12, `age` and a copy of the checkout: `make recovery-key PY=python3`. Choose a passphrase,
+   print the block, write the key's fingerprint on it, copy `sealed/*.recipients` back. Paper in two places outside the home, passphrase
+   apart from it, neither in a password manager.
+4. `make seal` (compare keys) makes `{{ units_dir }}/first/unlocked/`, which only you can read and Time Machine skips. Then
+   `mkdir {{ units_dir }}/first/unlocked/human`, the files into it, `make seal` again, `make lock`, commit.
 5. Every other computer: "A new computer". Each owner opens the data once with each of their keys.
 
 New lists are post-quantum: this repository may be public, and what is published now stays. `age` refuses to mix those keys
@@ -169,14 +172,14 @@ that the holders of that paper must not read; then `make recovery-key`.
 ## Inventory
 
 An optional second bundle with the same keys, for what is stored where: finding a cable does not open the rest.
-In the {{ unit_word }}'s `sealed/`, `cp human.recipients inventory.recipients`; then `make approve`, which makes `unlocked/` again, and only
+In the {{ unit_word }}'s `sealed/`, `cp human.recipients inventory.recipients`; then `make seal B=inventory`, which makes `unlocked/` again, and only
 then files into `unlocked/inventory/`; seal and lock with `B=inventory`. Key commands change both bundles; `make check` fails when their
-keys differ: the same `cp`, `make reseal`.
+keys differ: the same `cp`, `make seal`.
 
 ## Two owners edit
 
 `make seal` says the file changed since you unlocked: copy your edits elsewhere, `make lock DISCARD=1`, unlock, put them back, seal.
-After an interrupted seal, `FORCE=1` is right only when every change in `unlocked/` is yours.
+`FORCE=1` seals over what the other owner changed. An interrupted `make seal` only has to run again.
 
 ## Merge conflict on a `.age` file
 
@@ -186,6 +189,6 @@ The same way out when only the push is refused (then skip the abort).
 1. `git merge --abort`, or after a `git pull --rebase` `git rebase --abort`. `make unlock`, copy your edits out of the repository,
    `make lock DISCARD=1`.
 2. `git branch aside` (never push it), `git reset --hard origin/main`, `git cherry-pick` your commits that touch no bundle.
-3. Repeat a key change of your own. `make approve`, unlock, put your edits back by hand, seal, lock, commit, push; with
+3. Repeat a key change of your own. Unlock, put your edits back by hand, seal, lock, commit, push; with
    `--force-with-lease` where the branch is on GitHub already (a `git pull`, which git proposes there, brings the old text back).
 4. Delete the copy, `git branch -D aside`.

@@ -7,6 +7,5 @@ __pycache__/
 .claude/settings.local.json
 .claude/worktrees/
 .DS_Store
-**/sealed/.*.sealing
 **/sealed/*.tmp
 # foundation: end

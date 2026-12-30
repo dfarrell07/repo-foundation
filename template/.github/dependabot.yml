@@ -3,7 +3,7 @@ updates:
   - package-ecosystem: pip
     directory: /
     # Shared files: their bumps come with a repo-foundation release, and an edit here fails the drift check.
-    exclude-paths: [requirements-audit.txt, requirements-drift.txt, requirements-lint.txt]
+    exclude-paths: [requirements-drift.txt, requirements-lint.txt]
     schedule:
       interval: weekly
     commit-message:

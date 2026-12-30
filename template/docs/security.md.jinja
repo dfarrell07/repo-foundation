@@ -25,19 +25,19 @@ Unlocked, the data lies only in `{{ units_dir }}/*/unlocked/`, which git ignores
 | Check | What it catches | Where it runs |
 | --- | --- | --- |
 | `make drift` | a shared file edited in this repository, a hook that git skips because it is not executable | gate, pre-commit hook, CI |
-| `make check` (`tools.foundation check`, then `tools.<package> check`) | a tracked file that no allow list has (`tools/foundation/policy.py` and policy.toml), a shared deny rule or the guard's hook missing from `.claude/settings.json`, or a permission there for every command (`Bash(*)`), a private key or a token (age, AWS, GitHub, Slack) in any tracked file{% if sealed %}, a sealed bundle that is stale, sealed to the wrong keys or not in a `sealed/` folder (a warning while a key change waits for its seal){% endif %} | gate, pre-commit hook (on the staged files), CI |
+| `make check` (`tools.foundation check`, then `tools.<package> check`) | a tracked file that no allow list has (`tools/foundation/policy.py` and policy.toml), a shared deny rule or the guard's hook missing from `.claude/settings.json`, or a permission there for every command (`Bash(*)`), a private key or a token (age, AWS, GitHub, Slack, `sk-` API keys) in any tracked file{% if sealed %}, a sealed bundle that is stale, sealed to the wrong keys or not in a `sealed/` folder (a warning while a key change waits for its seal){% endif %} | gate, pre-commit hook (on the staged files), CI |
 | `make lint` | `ruff check` on `tools/` and `tests/`, `shellcheck` on `.githooks/*` and `*.sh` | gate, CI (shellcheck is skipped locally when not installed) |
 | `make test` | the project's own tests in `tests/`; those of the engine and the guard run in repo-foundation, before a release | gate, CI |
-| commit-msg hook | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
+| commit-msg hook | a secret-shaped value, a path into `unlocked/`, `private/` or `originals/`, an identity or key file, or a private word (`docs/guard.md`) in a commit message | local commits only; the finding names the line, never the value |
 | pre-push hook, CI and `make scan-range` | the same in every commit that a push or pull request adds, a path that policy.toml does not allow even if a later commit removed it, a private key or a token on any added line{% if sealed %}, a bundle's text that a removed key opens, a changed list of keys without its new seal (CI only), a bundle that is gone though no owner retired its {{ unit_word }}{% endif %} | before a push, and CI |
 | `make drift-rerender` | a shared file, or the shared block of one, that differs from a fresh render of the template at the pinned commit, even when `foundation.manifest` was rewritten by hand | CI |
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the checks above that CI runs: one job, the engine's checks before anything of the project is installed or run | CI; the one required check |
 {% if sealed %}| `Key lists unchanged` | a pull request that changes who can open sealed data (a `*.recipients` file): red means that an owner merges it | CI, beside the required check |
-{% endif %}| monthly workflow | `pip-audit` on the packages that this project pins (`requirements-dev.txt`); repo-foundation audits the shared pins and tests the engine on macOS | CI, monthly and on demand |
-
-Dependabot proposes weekly bumps of the packages in `requirements-dev.txt`. The workflows and the tools' pins (`requirements-audit.txt`,
-`-drift.txt`, `-lint.txt`) are shared files, so Dependabot does not bump them: their bumps come with a release of repo-foundation.
+{% endif %}
+Dependabot proposes weekly bumps of the packages in `requirements-dev.txt`. The workflows and the tools' pins (`requirements-drift.txt`,
+`-lint.txt`) are shared files, so Dependabot does not bump them: their bumps come with a release of repo-foundation, which audits them.
+GitHub alerts the owner to a known hole in any of them, also while no newer version mends it.
 
 ## Limits
 
@@ -52,7 +52,7 @@ panel adds it as a comment. An update from repo-foundation says `no`: what its r
   file whose pull request does not name the owner who sealed it;
 {% endif %}- anything under `.claude/` that gives an agent a tool or a permission (settings, an agent, a command, a skill, a hook) or takes a deny rule away;
 - in `policy.toml` a new host, kind of file or owner's account, or a word taken out{% if sealed %}, or a change to `[keys] owners` or `retired`{% endif %};
-- in `.copier-answers.yml` `sealed` or `private_files` from true to false, or other `owners` or `github` (from false to true does not);
+- in `.copier-answers.yml` `sealed` or `private_files` from true to false (from false to true does not);
 - another template source or Python for the make targets; a wider permission or a secret for a workflow; a hook that only the project has; wider
   limits of an unattended run (`docs/runs.md`); this rule.
 

@@ -1,6 +1,6 @@
-"""The commit hook end to end: a scratch copy of this project as a real git repository (a bare origin and a clone) with
+"""The hooks end to end: a clone of this project (scripts/run_tests.py has made and committed it) and a bare origin, with
 the installed hooks, so a refusal is what git does and not what a unit test of policy.py says. All fixtures are
-invented and nothing here needs a key or `age`. The size limit and the units folder come from the project's policy.toml."""
+invented and nothing here needs a key or `age`. The size limit and the units folder are the project's own."""
 
 import hashlib
 import os
@@ -10,26 +10,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 
-from tools.foundation import policy
+from tools.foundation import policy, seal
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP = shutil.ignore_patterns(".git", ".venv", "__pycache__", "unlocked", "private", "originals")
 POLICY = policy.load(ROOT / "policy.toml")
-UNITS = POLICY["repo"]["units_dir"]
+UNITS = seal.units_dir(ROOT)
 MAX_BYTES = int(POLICY["files"]["max_mib"] * 1024 * 1024)
-ALLOWED = POLICY["files"]["allow"]
 TIMEOUT = 120
 UNIT = "e2e-unit"
-
-
-def tracked_files():
-    """The files this project tracks (a developer's scratch files never join the seed); None when it is not committed,
-    as in a rendered project the template's own tests have not committed."""
-    done = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=False, timeout=TIMEOUT)
-    names = [n for n in done.stdout.decode().split("\0") if n] if done.returncode == 0 else []
-    return names or None
 
 
 class Repo:
@@ -38,7 +29,7 @@ class Repo:
     def __init__(self, path, home):
         self.path = Path(path)
         self.env = {
-            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_") and not k.endswith("_REPO") and k not in ("CLAUDECODE", "PYTHONPATH")},
+            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("CLAUDECODE", "PYTHONPATH")},
             "HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
@@ -70,29 +61,12 @@ class Repo:
 
 class HookCase(unittest.TestCase):
     def setUp(self):
-        if "*.md" not in ALLOWED:
-            self.skipTest("policy.toml does not allow *.md, which these tests use as their allowed file")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         (self.tmp / "home").mkdir()
-        seed = self.tmp / "seed"
-        names = tracked_files()
-        if names:
-            for name in names:
-                if (ROOT / name).is_file():
-                    (seed / name).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(ROOT / name, seed / name, follow_symlinks=False)
-        else:
-            shutil.copytree(ROOT, seed, ignore=SKIP)
-        self.seed = Repo(seed, self.tmp / "home")
         self.origin = self.tmp / "origin.git"
-        self.seed.ok("init", "-q", "--bare", "-b", "main", str(self.origin))  # with the hermetic env, not the caller's
-        self.seed.ok("init", "-q", "-b", "main")
-        self.seed.ok("add", "-A")
-        self.seed.ok("commit", "-q", "--no-verify", "-m", "base")
-        self.seed.ok("remote", "add", "origin", str(self.origin))
-        self.seed.ok("push", "-q", "origin", "main")
+        Repo(ROOT, self.tmp / "home").ok("clone", "-q", "--bare", str(ROOT), str(self.origin))
         self.a = self.clone("a")
 
     def clone(self, name, venv=True):
@@ -125,31 +99,6 @@ class CommitHook(HookCase):
         push.chmod(0o644)
         self.assertIn(".githooks/pre-push is not executable", self.a.run(check).stderr)
 
-    def test_every_denied_path_is_denied_by_policy(self):
-        for rel in ("a/private/x.md", "a/originals/x.md", "k/identity.md", "k/identity-backup.md", "A/UNLOCKED/x.md",
-                    "a/Private/x.md", "a/private/x\ny.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md"):
-            with self.subTest(rel=rel):
-                self.a.write(rel)
-                self.a.ok("add", "-f", rel)
-                self.refused(self.a, f"{rel}: denied by policy")
-                self.a.ok("rm", "-q", "--cached", "-f", "--", rel)
-                (self.a.path / rel).unlink()
-
-    def test_key_files_stay_denied_even_when_allow_is_loosened(self):
-        policy = self.a.path / "policy.toml"
-        policy.write_text(policy.read_text().replace("allow = [", 'allow = ["*.pem", "*.key", "identity*", ', 1))
-        self.a.ok("add", "policy.toml")
-        for rel in ("k/server.pem", "k/server.key", "k/identity"):
-            self.a.write(rel)
-            self.a.ok("add", "-f", rel)
-        self.refused(self.a, "k/server.pem: denied by policy", "k/server.key: denied by policy", "k/identity: denied by policy")
-
-    def test_a_path_not_on_the_allow_list_is_refused(self):
-        self.a.write("data/readings.dat", "a,b\n")
-        self.a.ok("add", "-f", "data/readings.dat")
-        self.refused(self.a, "data/readings.dat: not allowed", 'a person adds "*.dat" to allow under [files] in policy.toml')
-        self.assertIn('adds "Notes.d/LICENSE" to', policy.violations(["Notes.d/LICENSE"], POLICY["files"])[0])  # a name without an ending
-
     def test_a_worktree_with_its_own_venv_is_checked_by_that_one_and_else_by_that_of_the_main_checkout(self):
         self.a.ok("worktree", "add", "-q", "-b", "side", str(self.tmp / "side"))
         side = Repo(self.tmp / "side", self.tmp / "home")
@@ -166,6 +115,7 @@ class CommitHook(HookCase):
         self.a.write(rel, b"x" * (MAX_BYTES + 1))
         self.a.ok("add", rel)
         self.a.write(rel, b"x")  # the working copy is small again; what is staged is not
+        self.a.ok("update-index", "--skip-worktree", rel)  # how a local edit is hidden, and what a sparse checkout leaves out
         self.refused(self.a, f"{rel}: larger than")
 
     def test_a_secret_is_refused_also_when_the_temporary_folder_lies_in_another_repository(self):
@@ -173,18 +123,51 @@ class CommitHook(HookCase):
         outer.path.mkdir()
         outer.ok("init", "-q")
         self.a.env["TMPDIR"] = str(outer.path)  # the hook's export of the index goes there
-        for kind, secret in SECRETS.items():
-            with self.subTest(kind=kind):
-                self.a.write("notes/a.md", f"{secret}\n")
-                self.a.ok("add", "notes/a.md")
-                done = self.refused(self.a, f"notes/a.md: holds {kind}")
-                self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
+        for n, secret in enumerate(SECRETS.values()):
+            self.a.write(f"notes/{n}.md", f"{secret}\n")
+        self.a.ok("add", "notes")
+        done = self.refused(self.a, *(f"notes/{n}.md: holds {kind}" for n, kind in enumerate(SECRETS)))
+        for secret in SECRETS.values():
+            self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
 
-    def test_a_hand_edited_shared_file_is_refused(self):
-        guard = self.a.path / "tools" / "foundation" / "guard.py"
-        guard.write_text(guard.read_text() + "\n# local tweak\n")
-        self.a.ok("add", "tools/foundation/guard.py")
-        self.refused(self.a, "guard.py")
+    def test_the_policy_and_the_engines_check_hold_whatever_the_projects_own_check_does(self):
+        self.a.write("tools/demo/__main__.py", "")
+        denied = ("a/private/x.md", "a/originals/x.md", "k/identity.md", "D/UNLOCKED/x.md", "b/Private/x\ny.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md")
+        others = ("data.bin", f"{SEALED}/human.age")
+        for rel in (*denied, *others):
+            self.a.write(rel)
+        settings = (self.a.path / ".claude" / "settings.json").read_text()
+        self.a.write(".claude/settings.json", "{}\n")
+        self.a.ok("add", "-f", ".claude", "tools", *denied, *others)
+        self.a.write(".claude/settings.json", settings)  # what is staged counts
+        (self.a.path / SEALED / "human.age").unlink()
+        self.refused(self.a, "not an age file", '"Edit(/policy.toml)" is missing', "data.bin: not allowed by policy.toml",
+                     *(f"{rel}: denied by policy" for rel in denied))
+        self.a.write("policy.toml", re.sub(r"(?m)^allow = \[.*", 'allow = ["*.*"]', (self.a.path / "policy.toml").read_text(), count=1))
+        self.assertIn("lets every file in", self.a.check().stderr)
+
+    def test_a_file_name_that_is_not_utf8_is_judged_like_any_other(self):
+        blob = self.a.ok("rev-parse", "HEAD:policy.toml")
+        for name, said in ((b"notes/\xff.md", "check: 0 problem"), (b"notes/\xff.exe", "not allowed by policy")):
+            entry = f"100644,{blob},{os.fsdecode(name)}"
+            self.a.ok("update-index", "--add", "--cacheinfo", entry)  # only in the index: not every disk takes such a name
+            done = self.a.check()
+            self.assertIn(said, done.stdout + done.stderr)
+
+    def test_an_edit_of_a_shared_file_is_refused_in_the_index_and_on_the_disk(self):
+        page = "docs/guard.md"
+        text = (self.a.path / page).read_text()
+        self.a.write(page, f"{text}edited\n")
+        self.a.ok("add", page)
+        self.a.write(page, text)
+        self.refused(self.a, "shared files differ", "checked what is staged")
+        self.a.ok("reset", "-q", "--hard")
+        engine = self.a.path / "tools" / "foundation" / "policy.py"
+        engine.write_text(engine.read_text() + "\n\ndef violations(*a, **k):\n    return []\n")  # not staged, but it is what checks
+        self.a.write("private/a.md")
+        self.a.ok("add", "-f", "private/a.md")
+        self.refused(self.a, "shared files differ")
+
 
 
 class PrivateWords(HookCase):
@@ -216,19 +199,51 @@ class PrivateWords(HookCase):
         self.a.write("tools/foundation/project.toml", "sealed = true\nprivate_files = true\n")
         self.assertNotIn("a private word", self.a.check().stderr)
 
+    def test_a_shared_file_is_no_place_for_a_private_word(self):
+        """Everybody may read it in repo-foundation, and nobody here can take the word out."""
+        self.words("Elm Street\npyfind\n")
+        self.assertEqual(self.a.check().returncode, 0)
+        self.a.write("docs/mine.md", "on Elm Street\n")
+        self.a.ok("add", "docs/mine.md")
+        self.refused(self.a, "docs/mine.md:1: a private word")
 
-class BackstopWhenTheHookIsSkipped(HookCase):
-    """`--no-verify` is the person's choice, but the next gate (CI, `make check`) must still fail on the pushed tree."""
+    def test_a_push_adds_no_commit_with_a_private_word_in_a_file_but_may_have_what_is_published(self):
+        def commit(text, *args, rel="notes/a.md"):
+            self.a.write(rel, text)
+            self.a.ok("add", rel)
+            self.a.ok("commit", "-q", "-m", "Docs: a note", *args)
 
-    def test_a_clean_clone_passes_check(self):
-        done = self.clone("ci", venv=False).check()
-        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = "zebrafoo\n" + "a line\n" * 9
+        commit(lines)
+        self.a.ok("push", "-q", "origin", "HEAD:main")  # from before the list had the word
+        self.a.ok("checkout", "-q", "-b", "topic", "HEAD~1")
+        commit("x\n", rel="notes/other.md")
+        self.words("zebrafoo\n")
+        self.a.ok("merge", "-q", "--no-edit", "main")  # what is out already comes along, also in a file that both sides changed
+        self.a.ok("push", "-q", "origin", "HEAD:topic")
+        self.a.ok("checkout", "-q", "-b", "side", "main")
+        commit(f"{lines}more\n", "--no-verify")
+        self.a.ok("push", "-q", "origin", "HEAD:side")  # the word was there before
+        self.a.ok("checkout", "-q", "main")
+        commit(lines.replace("zebrafoo", "one"))
+        self.a.ok("push", "-q", "origin", "HEAD:main")
+        self.a.ok("checkout", "-q", "-b", "new")
+        commit("one\nthe zebrafoo\n", "--no-verify", rel="notes/b.md")
+        commit("x\n", "--no-verify", rel="notes/zebrafoo.md")
+        commit("x\n", "--no-verify", rel="notes/b.md")  # a later commit takes nothing out of the history
+        done = self.a.git("push", "-q", "origin", "HEAD:new")
+        self.assertRegex(done.stderr, r"[0-9a-f]{10} notes/b\.md:2: a private word\n +[0-9a-f]{10} notes/\*\*\*\.md: the file name holds a private word\n")
+        self.assertNotIn("zebrafoo", done.stderr)
+        self.a.write("tools/foundation/project.toml", (self.a.path / "tools" / "foundation" / "project.toml").read_text().replace(
+            "private_files = false", "private_files = true"))
+        self.assertNotIn("a private word", self.a.git("push", "-q", "origin", "HEAD:new").stderr)
 
 
 KEY = "AGE-SECRET-KEY-1" + "QQQQQQQQQQQQQQQQQQQQQQQQ"  # shaped like an age secret key; invented and not a real key
 SECRETS = {  # invented, and built from parts: this file must not hold one
     "an age secret key": KEY, "a private key block": "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "an AWS access key id": "AKIA" + "Q7" * 8,
     "a GitHub token": "ghp_" + "a1B2c3D4" * 5, "a Slack token": "xoxb-" + "1234567890-abc",
+    "an API key (sk-...)": "sk-" + "ant-api03-" + "a1B2c3D4" * 5,
 }
 SEALED = f"{UNITS}/{UNIT}/sealed"
 
@@ -264,6 +279,9 @@ class PrePush(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertRegex(done.stderr, r"[0-9a-f]{10} message: ")
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
+        self.a.ok("push", "-q", "--no-verify", "origin", "HEAD:refs/heads/work")
+        for base in ("0" * 40, ""):  # CI, for a first push: that the remote has the commit already is no reason to skip it
+            self.assertIn("message: ", self.scan(self.a, base).stderr)
 
     def test_a_secret_in_an_allowed_file_is_refused(self):
         self.past_the_hooks("notes/a.md", "".join(f"old\r{secret}\n" for secret in SECRETS.values()))  # a lone CR ends no line of a diff
@@ -282,9 +300,19 @@ class PrePush(HookCase):
         self.assertEqual(self.push(None, "--no-verify").returncode, 0)  # the leak
         self.a.write("notes/a.md", "# a\n")
         self.a.ok("add", "notes/a.md")
-        self.assertEqual(self.a.commit().returncode, 0)
+        self.a.env["GIT_EDITOR"] = """w() { { echo "Docs: take it out"; cat "$1"; } > "$1.new" && mv "$1.new" "$1"; }; w"""
+        self.a.ok("commit", "-q", "-v")  # the editor shows the removed line too
         done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_commit_is_read_as_it_is_pushed_not_as_git_replace_shows_it(self):
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.a.ok("commit", "-q", "-m", "Docs: a note")
+        clean = self.a.ok("rev-parse", "HEAD")
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.a.ok("replace", "HEAD", clean)
+        self.assertIn("adds an age secret key", self.push().stderr)
 
     def test_a_secret_key_in_a_file_with_nul_bytes_is_refused(self):
         self.past_the_hooks("notes/a.md", b"\0\0" + KEY.encode() + b"\0\n")  # git would print only "Binary files differ"
@@ -297,7 +325,7 @@ class PrePush(HookCase):
         """Commit a bundle past the commit hook: the list of keys and, when `text` is given, a ciphertext sealed to `sealed_to`."""
         repo.write(f"{SEALED}/human.recipients", keys)
         if text is not None:
-            age = f"age-encryption.org/v1\n{text}\n".encode()
+            age = b"age-encryption.org/v1\n\xff\xfe\x80\0" + f"{text}\n".encode()  # as a real one, it is no UTF-8
             repo.write(f"{SEALED}/human.age", age)
             repo.write(f"{SEALED}/human.sealed-to", " ".join(hashlib.sha256(b).hexdigest() for b in ((sealed_to or keys).encode(), age)) + "\n")
         repo.ok("add", "-f", SEALED)
@@ -464,7 +492,7 @@ class PrePush(HookCase):
                     continue
                 self.assertEqual((done.returncode == 0, refused in done.stderr), (passes, not passes), done.stderr)
                 if not passes:
-                    self.assertIn("make reseal", done.stderr)
+                    self.assertIn("make seal", done.stderr)
                     self.assertNotIn("Fix it in the history", done.stderr)
                     self.assertEqual(self.a.git("push", "-q", "-f", "--dry-run", "origin", "work").returncode, 0)  # the hook lets it wait
         branch(["alpha", "gamma"], (old + joins,))
@@ -486,7 +514,7 @@ class PrePush(HookCase):
                 self.assertIn("human: recipients line", self.a.check().stderr)
                 self.bundle(self.a, listed)
                 self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
-                self.assertNotIn("make reseal", self.a.check().stderr)
+                self.assertNotIn("make seal", self.a.check().stderr)
                 self.bundle(self.a, listed.replace("primary", "spare"))
                 self.assertIn("alters its list of keys", self.scan(self.a, "origin/main").stderr)
 
@@ -499,7 +527,7 @@ class PrePush(HookCase):
         self.a.ok("push", "-q", "--no-verify", "origin", "main")
         self.bundle(self.a, listed + mark)
         self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
-        self.assertNotIn("make reseal", self.a.check().stderr)
+        self.assertNotIn("make seal", self.a.check().stderr)
         self.bundle(self.a, listed)
         said = "a `# removed` line in its list changed after the seal"
         self.assertIn(said, self.scan(self.a, "origin/main").stderr)
@@ -584,49 +612,6 @@ class PrePush(HookCase):
         done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_a_ref_that_is_no_branch_is_read_from_its_first_word(self):
-        (self.a.path / ".git" / "info" / "scan-words").write_text("marigold\n")
-        for ref in ("refs/heads/marigold", "refs/marigold/x"):
-            done = self.a.git("push", "-q", "origin", f"HEAD:{ref}")
-            self.assertNotEqual(done.returncode, 0, ref)
-            self.assertIn("the branch or tag name holds", done.stderr)
-
-    def test_a_clone_without_the_dev_environment_fails_closed(self):
-        bare = self.clone("novenv", venv=False)
-        done = bare.git("push", "-q", "origin", "HEAD:refs/heads/topic")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("make install", done.stderr)
-
-
-class PrePushHistoryShapes(HookCase):
-    """Pushes whose range is not a plain fast-forward: a force push over a tip this clone never fetched (the scan must
-    cover more, never less) and merge commits (a second parent, or the merge itself)."""
-
-    BAD = f"{UNITS}/{UNIT}/unlocked/human/a.md"
-    past_the_hooks = PrePush.past_the_hooks
-    push = PrePush.push
-
-    def merged(self, evil=False, evil_path="notes/evil.md", evil_text=None):
-        """main holds a clean commit, topic a bad one (or a clean one, with an evil merge); the merge is on main."""
-        self.a.ok("checkout", "-q", "-b", "topic")
-        if evil:
-            self.a.write("notes/t.md", "# t\n")
-            self.a.ok("add", "notes/t.md")
-        else:
-            self.a.write(self.BAD)
-            self.a.ok("add", "-f", self.BAD)
-        self.assertEqual(self.a.commit("topic", "--no-verify").returncode, 0)
-        self.a.ok("checkout", "-q", "main")
-        self.a.write("notes/m.md", "# m\n")
-        self.a.ok("add", "notes/m.md")
-        self.assertEqual(self.a.commit("main").returncode, 0)
-        if evil:
-            self.a.ok("merge", "-q", "--no-ff", "--no-commit", "topic")
-            self.a.write(evil_path, f"{KEY}\n" if evil_text is None else evil_text)
-            self.a.ok("add", "-f", evil_path)
-            self.assertEqual(self.a.commit("merge", "--no-verify").returncode, 0)
-        else:
-            self.a.ok("merge", "-q", "--no-ff", "-m", "merge", "topic")
 
     def test_a_key_added_by_a_commit_without_a_parent_is_refused(self):
         self.a.ok("config", "log.showRoot", "false")
@@ -634,107 +619,162 @@ class PrePushHistoryShapes(HookCase):
         self.past_the_hooks("notes/a.md", f"{KEY}\n")
         self.assertIn("adds an age secret key", self.a.git("push", "-q", "origin", "other").stderr)
 
-    def test_a_key_added_by_the_merge_commit_itself_is_refused(self):
-        self.merged(evil=True)
-        self.a.ok("config", "log.diffMerges", "off")  # how a person's git shows a merge must not hide it from the scan
-        self.a.ok("config", "color.ui", "always")
+    def test_what_a_merge_commit_itself_adds_is_scanned_however_the_persons_git_shows_it(self):
+        self.a.ok("checkout", "-q", "-b", "topic")
+        self.past_the_hooks("notes/t.md")
+        self.a.ok("checkout", "-q", "main")
+        self.past_the_hooks("notes/m.md")
+        self.a.ok("merge", "-q", "--no-ff", "--no-commit", "topic")
+        denied = f"{UNITS}/{UNIT}/unlocked/human/a.md"
+        self.a.write(denied)
+        self.a.ok("add", "-f", denied)
+        self.a.write(".gitattributes", "notes/evil.md diff=hide\n")
+        self.past_the_hooks("notes/evil.md", f"{KEY}\n", "merge")
+        for name, value in (("log.diffMerges", "off"), ("color.ui", "always"), ("diff.hide.textconv", "echo nothing-to-see")):
+            self.a.ok("config", name, value)
         done = self.push()
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("age secret key", done.stderr)
+        self.assertIn("adds an age secret key", done.stderr)
+        self.assertIn(f"{denied}: denied by policy", done.stderr)
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
-    def test_a_denied_path_added_by_the_merge_commit_itself_is_refused(self):
-        self.merged(evil=True, evil_path=self.BAD, evil_text="x\n")
-        done = self.push()
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
+    def test_a_line_that_git_kept_in_a_message_is_read_though_the_commit_hook_let_it_pass(self):
+        self.a.ok("commit", "-q", "--allow-empty", "-m", "Docs: x\n\n# private/x")  # the hook cannot tell whether git drops the line
+        self.assertIn("message: line 3: a path into a folder of unsealed data", self.push().stderr)
+
+    def test_the_name_of_a_branch_or_tag_and_the_message_of_each_annotated_tag_are_read(self):
+        self.a.ok("push", "-q", "origin", "HEAD:refs/heads/find-box-ab12")  # an id only where there is an inventory
+        self.a.write(f"{SEALED}/inventory.recipients", "")
+        self.a.write(".git/info/scan-words", "zebrafoo\ntag\n")
+        token = SECRETS["a GitHub token"]
+        for name, message, target in (("v1", "a clean message", "HEAD"), ("v2", f"rotate\n\n# {token}", "HEAD"), ("v3", "outer", "v2"),
+                                      ("zebrafoo", "a clean message", "HEAD"), ("file", "a clean message", "HEAD:policy.toml")):
+            self.a.ok("tag", "-a", "-m", message, "--cleanup=verbatim", name, target)
+        self.a.ok("tag", "folder", "HEAD^{tree}")
+        for ref, said in (("HEAD:refs/heads/find-box-ab13", "an inventory id"), (":refs/heads/find-box-ab12", ""),
+                          ("HEAD:refs/heads/fix-zebrafoo", "name holds a private word"), ("HEAD:refs/tags/zebrafoo", "name holds a private word"),
+                          ("HEAD:refs/zebrafoo/x", "name holds a private word"), ("v1:refs/tags/v9", ""),
+                          ("v2:refs/tags/v8", "message: line 3: a GitHub token"), ("v3:refs/tags/v8", "message: line 3: a GitHub token"),
+                          ("zebrafoo:refs/tags/v8", "name: a private word"), ("file:refs/tags/v8", "put it on a commit"),
+                          ("folder:refs/tags/v8", "put it on a commit")):  # a tag may name what no commit brings
+            with self.subTest(ref=ref):
+                done = self.a.git("push", "-q", "origin", ref)
+                self.assertEqual(done.returncode == 0, not said, done.stderr)
+                self.assertIn(said, done.stderr)
+                self.assertNotRegex(done.stderr.replace(str(ref), ""), f"zebrafoo|{token}|ab13")
+
+    def test_what_the_remote_is_not_known_to_have_is_scanned(self):
+        other = self.clone("other")
+        other.ok("commit", "-q", "--allow-empty", "-m", "Docs: not fetched here")
+        other.ok("push", "-q", "origin", "main")
+        clean = self.a.ok("rev-parse", "HEAD")
+        self.a.ok("commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: {KEY}")
+        # a push over it, a new branch, and a source with a space, which git hands on as it was typed
+        for args in (("-f", "origin", "HEAD:main"), ("origin", "HEAD:refs/heads/new"), ("origin", "HEAD@{0 seconds ago}:refs/heads/new")):
+            with self.subTest(args=args):
+                done = self.a.git("push", "-q", *args)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("message: line 1: an age secret key", done.stderr)
+        self.assertNotEqual(self.a.run(["sh", "-c", "echo refs/heads/new | .githooks/pre-push origin url"]).returncode, 0)  # no line of git's
+        self.a.ok("push", "-q", "-f", "origin", f"{clean}:main")
 
 
 class CommitMessageHook(HookCase):
+    def test_a_message_is_refused_without_a_word_of_it_and_an_ordinary_one_passes(self):
+        self.a.write("policy.toml", (self.a.path / "policy.toml").read_text().replace("words = []", 'words = ["router_admin"]', 1))
+        self.a.write(".git/info/scan-words", "# local words\ncodename-y\n")
+        self.a.ok("worktree", "add", "-q", "-b", "side", str(self.tmp / "side"))
+        side, token = Repo(self.tmp / "side", self.tmp / "home"), SECRETS["a GitHub token"]
+        for repo, message, said in ((self.a, f"Docs: x\n\n# {token}", "line 3: a GitHub token"),  # with -F git keeps such lines
+                                    (self.a, f"Docs: x\n# {'-' * 24} >8 {'-' * 24}\n{token}", "line 3: a GitHub token"),
+                                    (self.a, "Docs: the Router-Admin page", "line 1: a private word"), (self.a, "Docs: Codename-Y", "line 1: a private word"),
+                                    (side, "Docs: Codename-Y", "line 1: a private word")):
+            with self.subTest(message=message, repo=repo.path.name):
+                (self.tmp / "message").write_text(message)
+                done = repo.git("commit", "-q", "--allow-empty", "-F", str(self.tmp / "message"))
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(f"commit-msg: refused, the message would publish data that is not sealed:\n  {said}", done.stderr)
+                self.assertNotRegex(done.stderr, f"(?i){token}|router|codename")
+        side.ok("commit", "-q", "--allow-empty", "-m", "Docs: a note")
+        self.a.ok("checkout", "-q", "-b", "private/topic")
+        self.a.ok("commit", "-q", "--allow-empty", "-m", "Docs: on a branch")
+        self.a.ok("checkout", "-q", "main")
+        self.a.ok("merge", "-q", "--no-ff", "--no-edit", "private/topic")
+
+
+class HookSetup(HookCase):
+    """What the hooks run, and with which Python."""
+
     def test_a_clone_without_the_dev_environment_fails_closed(self):
         bare = self.clone("novenv", venv=False)
-        bare.write("notes/a.md", "# a\n")
-        bare.ok("add", "notes/a.md")
-        (bare.path / ".githooks" / "pre-commit").chmod(0o644)  # git ignores it now; --no-verify would skip commit-msg too
-        done = bare.commit("Docs: add a note")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("make install", done.stderr)
+        commit, push = ("commit", "-q", "--allow-empty", "-m", "Docs: a note"), ("push", "-q", "origin", "HEAD:refs/heads/topic")
+        for hook, args in (("pre-commit", commit), ("commit-msg", commit), ("pre-push", push)):
+            done = bare.git(*args)
+            self.assertNotEqual(done.returncode, 0, hook)
+            self.assertIn(f"{hook}: no .venv with Python 3.12 or later (here or in the main checkout); run make install", done.stderr)
+            (bare.path / ".githooks" / hook).chmod(0o644)  # git passes it over now, so the next one is tried
+
+    def test_a_pth_planted_in_the_venv_does_not_run_from_a_hook_that_needs_no_package(self):
+        venv.create(self.a.path / ".venv", clear=True, symlinks=True)
+        site = next((self.a.path / ".venv" / "lib").glob("python*")) / "site-packages"
+        (site / "x.pth").write_text(f"import pathlib; pathlib.Path({str(self.tmp / 'ran')!r}).touch()\n")
+        self.a.write("msg.txt", "Docs: a note\n")
+        for command in ([".githooks/commit-msg", "msg.txt"], ["git", "push", "-q", "origin", "HEAD:refs/heads/topic"]):
+            done = self.a.run(command)  # not pre-commit: it runs the project's code, which may need its packages
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertFalse((self.tmp / "ran").exists(), command)
+
+    def test_install_git_switches_every_hook_on_and_each_runs_the_global_one_of_its_name(self):
+        folder, log, no = (self.tmp / name for name in ("global", "log", "no"))
+        folder.mkdir()
+        names = ("commit-msg", "pre-commit", "pre-push", "prepare-commit-msg")
+        for name in names:
+            (folder / name).write_text(f"#!/bin/sh\necho {name} $({'cat' if name == 'pre-push' else ':'}) >> '{log}'\n! grep -qx {name} '{no}'\n")
+            (folder / name).chmod(0o755)
+        (self.tmp / "gitconfig").write_text("[include]\n\tpath = included\n")
+        (self.tmp / "included").write_text(f"[core]\n\thooksPath = {folder}\n")
+        self.a.env["GIT_CONFIG_GLOBAL"] = str(self.tmp / "gitconfig")
+        for hook in (self.a.path / ".githooks").iterdir():
+            hook.chmod(0o644)
+        self.assertEqual(self.a.run(["make", "install-git"]).returncode, 0)
+
+        def works():
+            return [self.a.git(*args).returncode == 0 for args in (("commit", "-q", "--allow-empty", "-m", "Docs: a note"),
+                                                                    ("push", "-q", "origin", "HEAD:refs/heads/work"))]
+        no.write_text("")
+        self.assertEqual(works(), [True, True])
+        ran = log.read_text().splitlines()
+        self.assertEqual(sorted(line.split()[0] for line in ran), sorted(names))
+        self.assertRegex(ran[-1], r"^pre-push HEAD [0-9a-f]{40} refs/heads/work 0{40}$")  # it gets the lines of git too
+        for name in names:
+            no.write_text(f"{name}\n")
+            self.assertEqual(works(), [name == "pre-push", name != "pre-push"], name)
+            (folder / name).chmod(0o644)
+        self.assertEqual(works(), [True, True])  # one that is not executable is none
+        (self.tmp / "included").write_text(f"[core]\n\thooksPath = {self.a.path / '.githooks'}\n")
+        self.assertEqual(works(), [True, True])  # no hook runs itself again
 
 
-class SealedFolderAndKeys(HookCase):
-    """What the gate (`check`, run by CI) says about a pushed tree: plaintext or a key where only ciphertext may be."""
+class Policy(unittest.TestCase):
+    """What the lists of policy.py and those of a policy.toml let in."""
 
-    def test_a_file_name_that_is_not_utf8_is_judged_like_any_other(self):
-        blob = self.a.ok("rev-parse", "HEAD:policy.toml")
-        for name, said in ((b"notes/\xff.md", "check: 0 problem"), (b"notes/\xff.exe", "not allowed by policy")):
-            entry = f"100644,{blob},{os.fsdecode(name)}"
-            self.a.ok("update-index", "--add", "--cacheinfo", entry)  # only in the index: not every disk takes such a name
-            done = self.a.check()
-            self.assertIn(said, done.stdout + done.stderr)
+    def problems(self, files, *paths):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "policy.toml").write_text(f"[files]\n{files}\n")
+            return policy.violations(paths, policy.load(Path(tmp) / "policy.toml")["files"])
 
-    def checked(self, rel, content="x\n"):
-        self.a.write(rel, content)
-        self.a.ok("add", "-f", rel)
-        self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
-        self.a.ok("push", "-q", "--no-verify", "origin", "main")
-        return self.clone("ci", venv=False).check()
+    def test_a_project_adds_patterns_to_the_shared_lists_and_takes_none_away(self):
+        paths = ("a.md", ".gitattributes", "requirements-dev.in", "Makefile", "a.csv", "data/x/y.csv", "k/server.key", "k/server.pem", "k/identity", "notes/draft.md")
+        for files, refused in (("", paths[4:9]), ("allow = []\ndeny = []", paths[4:9]),
+                               ('allow = ["data/**", "*.key", "*.pem", "identity*"]\ndeny = ["notes/**"]', (paths[4], *paths[6:]))):
+            self.assertEqual([line.split(":")[0] for line in self.problems(files, *paths)], list(refused), files)
 
-    def test_plaintext_under_sealed_fails_the_gate(self):
-        done = self.checked(f"{SEALED}/notes.md", "# plain\n")  # an allowed name, so only the sealed/ rule can stop it
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn("plaintext?", done.stderr)
+    def test_a_refusal_says_what_a_person_adds(self):
+        for path, said in (("data/readings.dat", '"*.dat"'), ("Notes.d/LICENSE", '"Notes.d/LICENSE"')):  # a name without an ending
+            self.assertIn(f"a person adds {said} to allow under [files] in policy.toml", self.problems("", path)[0])
 
-    def test_a_symlink_in_sealed_fails_the_gate(self):
-        link = self.a.path / SEALED / "human.age"
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to("../../../../README.md")
-        self.a.ok("add", "-f", f"{SEALED}/human.age")
-        self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
-        self.a.ok("push", "-q", "--no-verify", "origin", "main")
-        done = self.clone("ci", venv=False).check()
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn("link or special file", done.stderr)
-
-
-class CheckerIsNotHijacked(HookCase):
-    """The hooks run the checker with `python -I -P`: a file planted in the repository or a PYTHONPATH must not be imported."""
-
-    def planted(self, folder, name):
-        marker = self.tmp / "hijacked"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\nraise SystemExit(0)\n")
-        return marker
-
-    def staged_note(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-
-    def test_a_module_planted_in_the_repository_is_not_imported_by_the_commit_hook(self):
-        marker = self.planted(self.a.path, "shlex.py")
-        self.planted(self.a.path, "tomllib.py")
-        self.staged_note()
-        done = self.a.commit()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(marker.exists(), "the hook imported a file from the repository")
-
-    def test_a_pythonpath_is_ignored_by_the_commit_hook(self):
-        marker = self.planted(self.tmp / "evil", "tomllib.py")
-        self.a.env["PYTHONPATH"] = str(self.tmp / "evil")
-        self.staged_note()
-        done = self.a.commit()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(marker.exists(), "the hook imported a module from PYTHONPATH")
-
-    def test_a_pythonpath_is_ignored_by_the_commit_message_and_push_hooks(self):
-        marker = self.planted(self.tmp / "evil", "tomllib.py")
-        self.a.env["PYTHONPATH"] = str(self.tmp / "evil")
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        (self.a.path / ".githooks" / "pre-commit").chmod(0o644)  # git ignores it now; --no-verify would skip commit-msg too
-        self.assertEqual(self.a.commit("Docs: a").returncode, 0)
-        done = self.a.git("push", "-q", "origin", "HEAD:refs/heads/topic")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(marker.exists())
+    def test_a_file_that_make_reads_before_the_makefile_is_refused_even_where_all_is_allowed(self):
+        for path in ("GNUmakefile", "sub/makefile", "sub/gnumakefile", ".venv/bin/x.py"):
+            self.assertIn(f"{path}: denied", self.problems('allow = ["**"]', path)[0])
 
 
 if __name__ == "__main__":

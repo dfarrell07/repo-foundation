@@ -61,29 +61,15 @@ def why_not_private(url):
     return f"everybody can read {found[1]}" if status == 200 else f"GitHub answered {status} when asked whether {found[1]} is private"
 
 
+WILD = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+
+
 def _match(pattern, path):
-    """A pattern without "/" matches the basename. With "/": "**/" is zero or more directories, "**" anything including
-    "/", "*" anything but "/", "?" one character but "/"."""
+    """Whether a glob, as the comment above ALLOW explains it, matches the path."""
     if "/" not in pattern:
         return fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], pattern)
-    out, i = "", 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out += "(?:.*/)?"
-            i += 3
-        elif pattern.startswith("**", i):
-            out += ".*"
-            i += 2
-        elif pattern[i] == "*":
-            out += "[^/]*"
-            i += 1
-        elif pattern[i] == "?":
-            out += "[^/]"
-            i += 1
-        else:
-            out += re.escape(pattern[i])
-            i += 1
-    return re.fullmatch(out, path, re.S) is not None  # re.S: a file name may hold a newline
+    regex = re.sub(r"\*\*/|\*\*|[*?]|[^*?]+", lambda part: WILD.get(part[0]) or re.escape(part[0]), pattern)
+    return re.fullmatch(regex, path, re.S) is not None  # re.S: a file name may hold a newline
 
 
 def tracked(root):
@@ -114,7 +100,6 @@ def max_bytes(files_policy):
 def violations(paths, files_policy, root=None):
     """Problems for these repo-relative paths: not allowed, denied, or over the size cap. Case-insensitive globs."""
     allow = [a.lower() for a in files_policy["allow"]]
-    deny = [d.lower() for d in files_policy["deny"]]
     cap = max_bytes(files_policy)
     out = []
     for p in paths:
@@ -123,8 +108,8 @@ def violations(paths, files_policy, root=None):
             out.append(f"{p}: denied by policy (make reads it before Makefile)")
         elif low.startswith(".venv/"):
             out.append(f"{p}: denied by policy (each checkout makes its own .venv, and what is in it runs with every command)")
-        elif any(_match(d, low) for d in deny):
-            out.append(f"{p}: denied by policy")
+        elif hit := next((d for d in files_policy["deny"] if _match(d.lower(), low)), None):
+            out.append(f"{p}: denied by policy ({hit}): such a file stays out of git")
         elif not any(_match(a, low) for a in allow):
             kind = "*" + Path(p).suffix if Path(p).suffix else p
             out.append(f"{p}: not allowed by policy.toml: if files like it belong here, "

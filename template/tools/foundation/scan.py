@@ -7,17 +7,17 @@ Two parts that share this module:
   `published`, by the push and CI scan. It refuses a secret-shaped value on any line, and a sealed word on the kept lines (a path
   into a folder of unsealed data (by shape), the approval store, a path to an identity or key file, a word from policy.toml `[scan]
   words` or an untracked list of this computer, guard.words_files). Findings name the kind and the line, never the matched text.
-- `word_files(root, paths, words)`: the words of these untracked lists in the tracked files, for `make check` and the commit hook.
+- `word_files(root, paths, words)`: the words of these untracked lists in the tracked files, for `make check` and the commit hook; the push
+  hook looks for them in the files of each commit (history.py).
 Standard library only."""
 
 import os
 import re
-import subprocess
 import unicodedata
 from pathlib import Path
 
 from .guard import (  # noqa: F401  (WORD_*: a project may use them)
-    BETWEEN, DENIED_DIRS, WORD_LEFT, WORD_RIGHT, key_name, load_policy, word_hit, word_pattern,
+    BETWEEN, DENIED_DIRS, WORD_LEFT, WORD_RIGHT, answers, key_name, word_hit, word_pattern,
 )
 
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{8,}")  # an age secret key, classic or post-quantum, as age-keygen prints it
@@ -31,6 +31,9 @@ FILE_SHAPES = (
     ("a GitHub token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
      re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
     ("a Slack token", tuple(f"xox{kind}-" for kind in "abeprs"), re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}")),
+    # 20 or more key characters with a digit and a letter among them: `sk-learn-pipeline-helpers` in prose has no digit
+    ("an API key (sk-...)", ("sk-",),
+     re.compile(r"\bsk-(?:(?:ant|proj)-)?(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")),
 )
 
 TEXT_SUFFIXES = (".md", ".yml", ".yaml", ".toml", ".txt", ".json")
@@ -55,22 +58,12 @@ def secret_kinds(text):
     return [kind for kind, fixed, pattern in FILE_SHAPES if any(part in text for part in fixed) and pattern.search(text)]
 
 
-def secret_files(root):
-    """(path, kind) for the files under `root` (the tracked ones; every file of an exported copy that has no .git) that hold a
-    private key or a token. A hard failure wherever it is: a published secret is lost for good."""
-    tracked = tracked_paths(root)
-    if tracked is None:
-        tracked = {p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and not p.is_symlink()}
-    out = []
-    for p in sorted(tracked):
-        path = Path(root) / p
-        try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 20 * 1024 * 1024:
-                continue
-            out += [(p, kind) for kind in secret_kinds(path.read_bytes().decode("latin-1"))]
-        except OSError:
-            continue
-    return out
+def secret_files(root, paths):
+    """(path, kind) for those of the repo-relative `paths`, read under `root`, that hold a private key or a token. A hard failure wherever
+    it is: a published secret is lost for good. A file that cannot be read raises."""
+    files = ((path, Path(root) / path) for path in sorted(paths))
+    return [(path, kind) for path, file in files if file.is_file() and not file.is_symlink()
+            for kind in secret_kinds(file.read_bytes().decode("latin-1"))]
 
 
 # Between the words of a phrase in a file: at most one line break, and the next line may go on as a comment or a quote, not as a list item
@@ -82,39 +75,51 @@ def one_form(text):
     return unicodedata.normalize("NFC", text)
 
 
+def word_patterns(words):
+    """What file_words looks for: [(the parts of a word, its pattern)]."""
+    parted = ([part for part in re.split(BETWEEN, one_form(word)) if part] for word in sorted(words, key=len, reverse=True))
+    return [([part.casefold() for part in parts], re.compile(WORD_LEFT + GAP.join(map(re.escape, parts)) + WORD_RIGHT, re.I))
+            for parts in parted if parts]  # longest first, so that masking a name leaves no half of a phrase
+
+
+def mask(patterns, path):
+    """The path without the words in it, which are never repeated, and whether it holds one."""
+    name = shown = one_form(path)
+    for _, pattern in patterns:
+        shown = pattern.sub("***", shown)
+    return shown, shown != name
+
+
+def word_lines(patterns, path, raw):
+    """The numbers of the lines of a file (`raw`: its bytes) on which one of the words starts."""
+    if path.lower().endswith(".age"):
+        return []  # ciphertext: a short word is there by chance
+    if b"\0" in raw:  # a photo or a PDF: only the text in it, for the same reason
+        raw = b"\n".join(re.findall(rb"[ -~]{8,}", raw))
+    text = one_form(raw.decode(errors="replace"))
+    folded, lines = text.casefold(), set()
+    for parts, pattern in patterns:
+        if all(part in folded for part in parts):  # a tenth of the time of the pattern
+            line, seen = 1, 0
+            for hit in pattern.finditer(text):
+                line, seen = line + text.count("\n", seen, hit.start()), hit.start()
+                lines.add(line)
+    return sorted(lines)
+
+
 def word_files(root, paths, words):
-    """Problems for the repo-relative `paths`, read under `root`: a name or a text that holds one of the words, which is never repeated."""
-    patterns = []
-    for word in sorted(words, key=len, reverse=True):  # longest first, so that masking a name leaves no half of a phrase
-        if parts := [part for part in re.split(BETWEEN, one_form(word)) if part]:
-            patterns.append(([part.casefold() for part in parts],
-                             re.compile(WORD_LEFT + GAP.join(map(re.escape, parts)) + WORD_RIGHT, re.I)))
-    out = []
+    """Problems for the repo-relative `paths`, read under `root`: a name or a text that holds one of the words."""
+    patterns, out = word_patterns(words), []
     for path in sorted(paths) if patterns else ():
-        name = shown = one_form(path)
-        for _, pattern in patterns:
-            shown = pattern.sub("***", shown)
-        if shown != name:
+        (shown, named), file = mask(patterns, path), Path(root) / path
+        if named:
             out.append(f"{shown}: the file name holds a private word")
-        file = Path(root) / path
-        if path.lower().endswith(".age"):
-            continue  # ciphertext: a short word is there by chance
         try:
             raw = os.fsencode(os.readlink(file)) if file.is_symlink() else file.read_bytes() if file.is_file() else b""
         except OSError as err:
             out.append(f"{shown}: cannot be read ({err.strerror})")
             continue
-        if b"\0" in raw:  # a photo or a PDF: only the text in it, for the same reason
-            raw = b"\n".join(re.findall(rb"[ -~]{8,}", raw))
-        text = one_form(raw.decode(errors="replace"))
-        folded, lines = text.casefold(), set()
-        for parts, pattern in patterns:
-            if all(part in folded for part in parts):  # a tenth of the time of the pattern
-                line, seen = 1, 0
-                for hit in pattern.finditer(text):
-                    line, seen = line + text.count("\n", seen, hit.start()), hit.start()
-                    lines.add(line)
-        out += [f"{shown}:{line}: a private word" for line in sorted(lines)]
+        out += [f"{shown}:{line}: a private word" for line in word_lines(patterns, path, raw)]
     return out
 
 
@@ -124,8 +129,6 @@ def word_files(root, paths, words):
 MESSAGE_SHAPES = (
     *((kind, pattern) for kind, _, pattern in FILE_SHAPES),
     ("an age plugin identity", re.compile(r"AGE-PLUGIN-[A-Z0-9]+-1[A-Z0-9]{8,}")),
-    # 20 or more key characters with a digit and a letter among them: `sk-learn-pipeline-helpers` in prose has no digit
-    ("an API key (sk-...)", re.compile(r"\bsk-(?:(?:ant|proj)-)?(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")),
     ("a JSON web token", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     ("a credential in a URL", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]{3,}@")),
 )
@@ -140,26 +143,16 @@ TRAILING = ".,;:!?)]}>\"'`"
 def message_lines(raw, published=False):
     """(number, text, kept) for every line: `kept` is false for comment lines and for everything after a scissors line, which git
     drops only with an editor or --cleanup=strip. Words and paths are checked on kept lines only; secret shapes on all lines.
-    A message that is already in a commit is `published`: what git dropped is gone, so every line that is there is kept."""
+    A message that is already in a commit is `published`: what git dropped is gone, so every line that is there is kept.
+    The diff that `git commit -v` puts after its scissors line is no message: git drops it, and the commit hook has read those files."""
     scissored = False
     out = []
     for number, line in enumerate(raw.splitlines(), 1):
         scissored = scissored or line.startswith("# ------------------------ >8")
+        if scissored and not published and line.startswith("diff --git "):
+            break
         out.append((number, line, published or (not scissored and not line.startswith("#"))))
     return out
-
-
-def tracked_paths(root):
-    """Repo-relative paths git tracks, staged ones included (None when root is not the top of a git work tree: the hook's export may
-    lie inside another repository, whose git would answer with an empty list)."""
-    if not (Path(root) / ".git").exists():
-        return None
-    try:
-        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30,
-                              errors="surrogateescape")  # a name need not be UTF-8
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return {p for p in done.stdout.split("\0") if p} if done.returncode == 0 else None
 
 
 LEADING = "`\"'(<[{"
@@ -179,8 +172,8 @@ def path_words(line):
 
 
 def repo_names(root):
-    """(units folder, project name) from policy.toml [repo]. A file that cannot be read, or a bad value, is the gate's to report."""
-    repo = load_policy(root).get("repo", {})
+    """(units folder, project name). A file that cannot be read, or a bad value, is the gate's to report."""
+    repo = answers(root)
     units = repo.get("units_dir")
     return units if units and isinstance(units, str) else "units", str(repo.get("name") or Path(root).resolve().name.lower())
 
@@ -191,40 +184,32 @@ IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent|inventory))?(?:\.\w+)?")
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
 
 
-def holds_key(root, rel):
-    """Whether a file in this checkout holds an age secret key; None when there is no such file to read."""
-    path = Path(root or "") / rel
-    try:
-        if root is None or not path.is_file() or path.is_symlink():
-            return None
+def names_key_file(root, rel):
+    """Whether this path is one of an identity or key file. A .key or .pem is a key whatever it holds; an `identity*` file that is there and
+    holds none, or is only named like a document, is not."""
+    name, path = rel.rsplit("/", 1)[-1].casefold(), Path(root) / rel
+    if not key_name(name) or name.endswith(CODE_SUFFIXES):
+        return False
+    if not name.startswith("identity"):
+        return True
+    if path.is_file() and not path.is_symlink():
         return AGE_SECRET.search(path.read_text(errors="replace")) is not None
-    except OSError:
-        return None
+    return IDENTITY_FILE.fullmatch(name) is not None
 
 
-def path_findings(line, root, tracked, units):
+def path_findings(line, root, units):
     """A path is judged by its shape: `<units_dir>/<name>/(unlocked|private|originals)/...`, a path that starts with one of those
-    folders, or any path (with a folder part) to an identity or key file; also a folder that exists on disk, and a tracked file."""
+    folders, or any path (with a folder part) to an identity or key file; also a folder that exists on disk."""
     found = []
     for word in path_words(line):
-        rel = word[2:] if word.startswith("./") else word
+        rel = word.removeprefix("./")
         parts = rel.split("/")
-        shaped = len(parts) > 1 and parts[0].casefold() in DENIED_DIRS
-        shaped = shaped or (len(parts) > 2 and parts[2].casefold() in DENIED_DIRS and (units is None or parts[0] == units))
-        on_disk = False
-        for i, part in enumerate(parts[:-1]):  # a folder name is followed by "/"
-            if part.casefold() in DENIED_DIRS:
-                on_disk = root is None or (Path(root) / "/".join(parts[: i + 1])).is_dir()
-                break
-        if shaped or on_disk:
+        denied = [i for i, part in enumerate(parts) if part.casefold() in DENIED_DIRS]
+        if len(parts) > 1 and (0 in denied or (2 in denied and parts[0] == units)
+                               or any((Path(root) / "/".join(parts[:i + 1])).is_dir() for i in denied if i + 1 < len(parts))):
             found.append("a path into a folder of unsealed data")
-        name = parts[-1].casefold()
-        named = len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)
-        if key_name(name) and named and not name.endswith(CODE_SUFFIXES):
-            # a .key or .pem is a key whatever it holds; an identity* file that holds none, or is only named like a document, is not
-            holds = holds_key(root, rel) if name.startswith("identity") else True
-            if holds or (holds is None and IDENTITY_FILE.fullmatch(name)):
-                found.append("an identity or key file")
+        if "/" in word and names_key_file(root, rel):
+            found.append("an identity or key file")
     return found
 
 
@@ -235,14 +220,13 @@ INVENTORY_ID = re.compile(r"(?<![A-Za-z0-9])(?:box|it)-(?=[a-z]{0,3}[0-9])[a-z0-
 
 
 def keeps_inventory(root):
-    """True when the id rule applies: a unit of this repository has an inventory bundle (or no repository is given). A project
-    that does not use the bundle is unaffected."""
-    return root is None or any((Path(root) / repo_names(root)[0]).glob("*/sealed/inventory.*"))
+    """True when the id rule applies: a unit of this repository has an inventory bundle."""
+    return any((Path(root) / repo_names(root)[0]).glob("*/sealed/inventory.*"))
 
 
-def scan_name(name, words=(), root=None):
+def scan_name(name, words, root):
     """The kinds of sealed word in a branch or tag name. A name with a folder in it (`private/topic`) is ordinary, not a path."""
-    kinds = ["a project word"] if word_hit(name, words) else []
+    kinds = ["a private word"] if word_hit(name, words) else []
     return kinds + (["an inventory id"] if keeps_inventory(root) and INVENTORY_ID.search(name) else [])
 
 
@@ -251,28 +235,25 @@ def scan_name(name, words=(), root=None):
 NOT_WRAPPED = re.compile(r"\n(?=[-_.\s]*?(?:\n|-\s))")
 
 
-def scan_message(raw, words=(), root=None, published=False):
-    """Findings for a commit message, as "line N: <kind>" (the matched text is never repeated). `root` is the repository: without it
-    a path is judged by its shape alone and key files are not checked. `published`: see message_lines."""
+def scan_message(raw, words, root, published=False):
+    """Findings for a commit message, as "line N: <kind>" (the matched text is never repeated). `published`: see message_lines."""
     lines = message_lines(raw, published)
     text = NOT_WRAPPED.sub("\n\0", "\n".join(line if kept else "" for _, line, kept in lines))  # words are searched here
     hits = [hit.start() for w in words if w and w.strip() for hit in re.finditer(word_pattern(w), text, re.I)]
     word_lines = {text.count("\n", 0, start) + 1 for start in hits}
-    tracked, units, store = None, None, None
-    if root is not None:
-        tracked, (units, project) = tracked_paths(root), repo_names(root)
-        store = re.compile(rf"(?<![\w.-])\.config/{re.escape(project)}(?:/|\b)")
+    units, project = repo_names(root)
+    store = re.compile(rf"(?<![\w.-])\.config/{re.escape(project)}(?:/|\b)")
     inventory = keeps_inventory(root)
     found = []
     for number, line, kept in lines:
         kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
         if kept:
-            kinds += path_findings(line, root, tracked, units)
-            if store is not None and store.search(line):
+            kinds += path_findings(line, root, units)
+            if store.search(line):
                 kinds.append("a path into the approval store")
             if inventory and INVENTORY_ID.search(line):
                 kinds.append("an inventory id")
         if number in word_lines:
-            kinds.append("a project word")
+            kinds.append("a private word")
         found += [f"line {number}: {kind}" for kind in dict.fromkeys(kinds)]
     return found
