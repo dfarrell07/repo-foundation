@@ -891,20 +891,34 @@ def git_clears(args, here, known, whole):
 
 
 def find_names(args):
-    """The name patterns that limit what a removing `find` takes, or none for all it walks: a test after the last action does not narrow
-    it, and neither does a `-o` part in parentheses that names nothing."""
-    actions = [i for i, word in enumerate(args) if word == "-delete" or word.startswith(("-exec", "-ok"))]
-    tests = args[:actions[-1]] if actions else args  # without one, the names go to `xargs`
+    """The name patterns that limit what a removing `find` takes, or none for all it walks. A test after the last action does not
+    narrow it, nor does a negated group, nor a part (between `-o`) that removes and names nothing."""
+    actions = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 
     def named(part):
         return [f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *part], part, part[1:], strict=False)
                 if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
 
-    cuts = [-1, *(i for i, word in enumerate(tests) if word in ("-o", "-or", ",")), len(tests)]
-    parts = [tests[start + 1:end] for start, end in itertools.pairwise(cuts)]
-    if "(" not in tests:
-        return named(parts[-1])  # only the last part deletes
-    return named(tests) if all(map(named, parts)) else []
+    def split(words):
+        cuts = [-1, *(i for i, word in enumerate(words) if word in ("-o", "-or", ",")), len(words)]
+        return [words[start + 1:end] for start, end in itertools.pairwise(cuts)]
+
+    last = max((i for i, word in enumerate(args) if word in actions), default=len(args))  # without one, the names go to `xargs`
+    tests, depth, outside = args[:last], 0, []
+    for word in tests:
+        depth -= word == ")"
+        if not depth:
+            outside.append(word)
+        depth += word == "("
+    if len(split(outside)) == 1 and named(outside):
+        return named(outside)  # one name outside every group limits the whole
+    if any(before in ("!", "-not") and word == "(" for before, word in itertools.pairwise(tests)):
+        return []
+    parts = split(tests)
+    if "(" not in tests:  # only a part with an action removes; with no action or print anywhere, all go to `xargs`
+        marks = actions | {"-print", "-print0"}
+        parts = [list(itertools.takewhile(lambda word: word not in marks, part)) for part in split(args) if marks & set(part)] or parts
+    return [name for part in parts for name in named(part)] if all(map(named, parts)) else []
 
 
 def clears(command, cwd, known):
