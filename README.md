@@ -58,8 +58,9 @@ Every release costs a review in every project: collect the changes and make at m
 
 1. A pull request renames "Next release" in CHANGELOG.md to `## vX.Y.Z (date)`. The projects' pull requests quote the section, so it says
    what a project has to look at.
-2. On the merged `main`: `make test`, CI's macOS job green (not a required check, since GitHub may have no Mac for hours), and
-   `git tag -a vX.Y.Z -m "<what it brings>"`, not pushed yet.
+2. On the merged `main`: `make test`, and CI's macOS job green. It is not a required check, since GitHub may have no Mac for hours: while it
+   stays queued, `make install test` on the owner's Mac, at the same commit, takes its place. Then `git tag -a vX.Y.Z -m "<what it brings>"`,
+   not pushed yet.
 3. `make rehearse V=vX.Y.Z` updates a throwaway clone of each project to that tag and runs its gate. It can push nothing. If something
    fails, delete the local tag, fix it and start again. Without `V=` it tries the last commit; `REPO=owner/name` tries one project.
 4. `git push origin vX.Y.Z`. The rest is the timer's.
