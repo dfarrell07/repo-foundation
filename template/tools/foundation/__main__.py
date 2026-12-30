@@ -262,8 +262,10 @@ def cmd_add_keys(args):
     seal.refuse_removed(d, new)
     if any(kind != "recovery" for _, kind, _ in new):  # the paper was read back when it was made
         print("Plug in one of these YubiKeys: it must open a test message (PIN once, then a touch).")
-        line, key = seal.plugged_in(new)[0]
-        seal.prove_key(key, line)
+        held = [(key, line) for line, keys in seal.yubikeys().items() for key in keys if key in {key for _, _, key in new}]
+        if not held:
+            raise seal.SealError(f"no key of this list is on the YubiKey; nothing added ({seal.named(new)})")
+        seal.prove_key(*held[0])
     add_and_say_next(d, new)
 
 

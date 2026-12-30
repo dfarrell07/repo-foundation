@@ -1490,7 +1490,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(seal.unlock(self.house, "human", None, OWNERS), ["codes.yml"])
         seal.lock(self.house, "human")
         plug_in(self.tmp, "another")
-        with self.assertRaisesRegex(seal.SealError, "no YubiKey with a key of this list is plugged in .*alpha primary, beta primary, alpha spare"):
+        with self.assertRaisesRegex(seal.SealError, "no YubiKey with an age key is plugged in"):
             seal.unlock(self.house, "human", None, OWNERS)
 
     def test_the_plugin_is_asked_only_for_a_key_that_fits_the_list(self):
@@ -2065,7 +2065,7 @@ class OneSetOfKeys(unittest.TestCase):
         with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")):
             self.assertIn("refused: no touch", self.take(second, "first"))
         plug_in(self.tmp, "nobodys")
-        self.assertIn("no YubiKey with a key of this list", self.take(second, "first"))
+        self.assertIn("no YubiKey with an age key", self.take(second, "first"))
         self.assertEqual(self.listed(second), [])
         plug_in(self.tmp, "alpha-spare")
         self.assertIn("Next: make approve", self.take(second, "first"))
@@ -2222,7 +2222,29 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertEqual(sorted(self.listed(other)), sorted(self.listed(self.first)))
         self.round_trip(other, "two again")
         plug_in(self.tmp, "alpha-primary")
-        self.assertIn("no YubiKey with a key of this list is plugged in", self.step(cli.cmd_unlock, other, bundle="human"))
+        self.assertIn("opens with offline recovery, alpha primary, beta primary, alpha spare", self.step(cli.cmd_unlock, other, bundle="human"))
+
+    def test_the_old_yubikey_opens_the_data_until_the_new_seal(self):
+        """An owner with one YubiKey enrolls its successor and removes it, with the old one still in hand."""
+        add_key(self.first, ["human"], "offline", "recovery", self.paper)
+        self.enroll(self.first, "alpha")
+        self.enroll(self.first, "beta")
+        self.round_trip(self.first, "one")
+        old = cli.human_keys(self.first)[1][2]
+        self.enroll(self.first, "alpha", "spare")
+        self.step(cli.cmd_remove_key, self.first, old[-8:], key=old[-8:])
+        self.step(cli.cmd_approve, self.first, "yes")
+        self.assertIn("was sealed before the last change of its list, so it opens with a key of the list before",
+                      self.step(cli.cmd_unlock, self.first, bundle="human"))
+        plug_in(self.tmp, "alpha-primary")
+        with (self.tmp / "alpha-primary").open("a") as held:
+            held.write("\nmade-for-something-else")  # age asks the plugin about each key of the YubiKey
+        self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, self.first, bundle="human"))
+        self.assertEqual(self.step(cli.cmd_seal, self.first, bundle="human", force=False), "sealed\n")
+        self.step(cli.cmd_lock, self.first, bundle="human", discard=False)
+        self.assertIn("refused: age failed", self.step(cli.cmd_unlock, self.first, bundle="human"))
+        plug_in(self.tmp, "alpha-spare")
+        self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, self.first, bundle="human"))
 
 
 class UnitFolder(unittest.TestCase):

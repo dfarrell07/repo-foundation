@@ -590,6 +590,10 @@ def shown(owner, kind, key):
     return f"{owner} {kind} {key[:12]}...{key[-8:]}  fingerprint {fingerprint(key)}"
 
 
+def named(entries):
+    return ", ".join(f"{owner} {kind}" for owner, kind, _ in entries)
+
+
 def _entry(unit, name):
     return _approved_data().get(f"{Path(unit).resolve()}/{name}")
 
@@ -966,6 +970,21 @@ def seal(unit, name, owners, force=False):
     return True
 
 
+def decrypted(unit, name, cipher, identity):
+    """The files of a bundle, opened in memory with the YubiKey that is plugged in (`identity` None) or with an identity file. Every key on
+    the YubiKey is offered, not only those of the list: between a key change and the new seal only a key of the old list opens it. The
+    plugin compares them with the ciphertext first, and asks for the PIN and the touch of one that matches."""
+    with identity_file(*yubikeys()) if identity is None else contextlib.nullcontext(identity) as keys:
+        try:
+            blob = age(["-d", "-i", str(keys)], cipher, interactive=True)
+        except SealError as e:
+            why = "was sealed before the last change of its list, so it opens with a key of the list before"
+            if not reseal_pending(unit, name):
+                why = f"opens with {named(parse_recipients(read_recipients(unit, name).decode()))}"
+            raise SealError(f"{e}. {name}.age {why}") from e
+    return unpack(blob)
+
+
 @locked
 def unlock(unit, name, identity, owners):
     """Decrypt the bundle into unlocked/<name>/ with the YubiKey that is plugged in (`identity` None), or with an identity file (the
@@ -988,13 +1007,7 @@ def unlock(unit, name, identity, owners):
     if identity is not None and not Path(identity).is_file():
         raise SealError(f"no identity file at {identity} (unset {IDENTITY_ENV} to use the YubiKey that is plugged in)")
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
-    if identity is None:
-        names = [line for line, _ in plugged_in(parse_recipients(rec.read_text()))]
-        with identity_file(*names) as made:
-            blob = age(["-d", "-i", made], cipher, interactive=True)
-    else:
-        blob = age(["-d", "-i", str(identity)], cipher, interactive=True)
-    files = unpack(blob)
+    files = decrypted(unit, name, cipher, identity)
     private_dir(plain.parent)
     os.chmod(plain.parent, 0o700)
     exclude_from_backup(plain.parent)  # before any plaintext is written
@@ -1140,16 +1153,13 @@ def yubikey_identities(printed):
     return [(m[2], RECIPIENT.findall(m[1])) for m in re.finditer(r"((?:^#.*\n)+)(AGE-PLUGIN-YUBIKEY-1[A-Z0-9]+)$", printed, re.M)]
 
 
-def plugged_in(entries):
-    """The identities of the YubiKeys that are plugged in, for the keys that are in this list: the owner keeps no identity file, which would
-    have to be written again for each new key and computer."""
+def yubikeys():
+    """{identity line: its public keys} of the YubiKeys that are plugged in: the owner keeps no identity file, which would have to be
+    written again for each new key and computer."""
     done = run_tool([PLUGIN, "--identity"], stdout=subprocess.PIPE, text=True)
-    listed = {key for _, _, key in entries}
-    found = [(line, key) for line, keys in yubikey_identities(done.stdout) for key in keys if key in listed]
+    found = dict(yubikey_identities(done.stdout))
     if done.returncode or not found:
-        names = ", ".join(f"{owner} {kind}" for owner, kind, _ in entries if kind != "recovery")
-        raise SealError(f"no YubiKey with a key of this list is plugged in ({names}). If one is, its key may need a newer {PLUGIN} "
-                        f"({get_tools()})")
+        raise SealError(f"no YubiKey with an age key is plugged in. If one is, its key may need a newer {PLUGIN} ({get_tools()})")
     return found
 
 
