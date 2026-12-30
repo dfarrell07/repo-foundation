@@ -9,8 +9,7 @@ _exclude:
   - __pycache__
   - .git
   - .DS_Store
-  - requirements-audit.in  # only this repository compiles the shared pins
-  - requirements-drift.in
+  - requirements-drift.in  # only this repository compiles the shared pins
   - requirements-lint.in
   - "{% if not sealed %}docs/keys-runbook.md{% endif %}"
 

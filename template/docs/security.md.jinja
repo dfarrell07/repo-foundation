@@ -34,10 +34,9 @@ Unlocked, the data lies only in `{{ units_dir }}/*/unlocked/`, which git ignores
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the checks above that CI runs: one job, the engine's checks before anything of the project is installed or run | CI; the one required check |
 {% if sealed %}| `Key lists unchanged` | a pull request that changes who can open sealed data (a `*.recipients` file): red means that an owner merges it | CI, beside the required check |
-{% endif %}| monthly workflow | `pip-audit` on the packages that this project pins (`requirements-dev.txt`); repo-foundation audits the shared pins and tests the engine on macOS | CI, monthly and on demand |
-
-Dependabot proposes weekly bumps of the packages in `requirements-dev.txt`. The workflows and the tools' pins (`requirements-audit.txt`,
-`-drift.txt`, `-lint.txt`) are shared files, so Dependabot does not bump them: their bumps come with a release of repo-foundation.
+{% endif %}
+Dependabot proposes weekly bumps of the packages in `requirements-dev.txt`. The workflows and the tools' pins (`requirements-drift.txt`,
+`-lint.txt`) are shared files, so Dependabot does not bump them: their bumps come with a release of repo-foundation, which audits them.
 
 ## Limits
 

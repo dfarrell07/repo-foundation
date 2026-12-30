@@ -31,11 +31,11 @@ jobs:
       - name: Install pip-audit from the hash-pinned requirements
         run: |
           python -m venv .audit-venv
-          .audit-venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r template/requirements-audit.txt
+          .audit-venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-audit.txt
       - name: Audit the pinned requirements
         run: |  # one file at a time: pip-audit refuses two files that pin different versions of one package
           status=0
-          for file in requirements-dev.txt template/requirements-*.txt; do
+          for file in requirements-*.txt template/requirements-*.txt; do
             echo "$file"
             .audit-venv/bin/pip-audit --require-hashes --disable-pip -r "$file" || status=1
           done

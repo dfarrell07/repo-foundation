@@ -29,6 +29,8 @@ To do, only where it applies:
   `names_inventory_id` is `scan_name` now, and `secret_key_files` is `secret_files(root, paths)`, which returns (path, kind).
 - The project's own `check` may drop its calls of `policy.violations` and `foundation.check_all`, and its checks of what lies in `sealed/`
   or of sealed files elsewhere: the engine's check runs before it.
+- The monthly workflow and `requirements-audit.txt` are gone: Dependabot proposes a newer version of each pin of the project every week, and
+  repo-foundation audits the shared pins.
 - CI no longer installs `age`: a test of the project that needs it installs or skips.
 - A test or page that holds a private key block, an AWS, GitHub or Slack token or an `sk-` API key builds it from parts.
 - Unattended runs load only the project's settings: a run that relied on an "always allow" answer in `.claude/settings.local.json` gets the
