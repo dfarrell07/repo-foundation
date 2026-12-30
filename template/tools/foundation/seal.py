@@ -323,6 +323,9 @@ def write_tree(directory, files):
     """Write the working copy into a new folder, readable by its owner only."""
     try:
         directory.mkdir(mode=0o700)
+    except OSError as e:  # not ours, so not removed below: a folder that appeared while age ran may hold the only copy of someone's files
+        raise SealError(f"could not create the working copy ({directory} appeared meanwhile?): {e}") from e
+    try:
         for rel, content in files.items():
             target = directory / rel
             private_dir(target.parent)
