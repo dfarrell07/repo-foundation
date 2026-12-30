@@ -1349,7 +1349,7 @@ class Shell(GuardCase):
                 self.assert_allowed("Bash", {"command": command})
         text = (PROJECT / "docs" / "guard.md").read_text()
         self.assertIn("soft boundary", text)
-        for named in ("age -d", "--no-verify", "core.hooksPath", "[net] allow", "[identifiers] words", "gh gist", "`.codex/hooks.json`"):
+        for named in ("age -d", "--no-verify", "core.hooksPath", "[net] allow", "[scan] words", "gh gist", "`.codex/hooks.json`"):
             self.assertIn(named, text)
 
 

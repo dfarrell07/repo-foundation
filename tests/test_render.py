@@ -820,10 +820,10 @@ class MessageScan(unittest.TestCase):
         self.says(None, ("Docs: box-abcd", "Docs: the sandbox-ab12", "Docs: box-ab123", "Docs: box-ab1", "Docs: commit-msg", "Docs: x\n# box-ab12"))
 
     def test_words_are_whole_parts_with_plurals_and_camel_case_and_a_phrase_may_wrap(self):
-        self.says("a project word", ("Docs: the alarm", "Docs: two alarms", "Docs: alarmPanel wiring", "Docs: myAlarm", "Docs: alarm_panel",
+        self.says("a private word", ("Docs: the alarm", "Docs: two alarms", "Docs: alarmPanel wiring", "Docs: myAlarm", "Docs: alarm_panel",
                                      "Docs: ALARMS", "Docs: the-alarm.md"), ["alarm"])
         self.says(None, ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: cityscapes"), ["alarm", "city"])
-        self.says("a project word", ("Docs: x\n\nWe met on Elm\nStreet at noon", "Docs: x\n\nSeen by Dr.\nSmith"), ["elm street", "dr smith"], line=3)
+        self.says("a private word", ("Docs: x\n\nWe met on Elm\nStreet at noon", "Docs: x\n\nSeen by Dr.\nSmith"), ["elm street", "dr smith"], line=3)
         self.says(None, ("Docs: x\n\n- elm\n- street sign", "Docs: x\n\nThe elm\n\nStreet signs", "Docs: x\n\nElm\n---\nStreet signs"), ["elm street"])
 
 

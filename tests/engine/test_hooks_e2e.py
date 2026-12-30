@@ -612,10 +612,10 @@ class PrePush(HookCase):
             self.a.ok("tag", "-a", "-m", message, "--cleanup=verbatim", name, target)
         self.a.ok("tag", "folder", "HEAD^{tree}")
         for ref, said in (("HEAD:refs/heads/find-box-ab13", "an inventory id"), (":refs/heads/find-box-ab12", ""),
-                          ("HEAD:refs/heads/fix-zebrafoo", "name holds a project word"), ("HEAD:refs/tags/zebrafoo", "name holds a project word"),
-                          ("HEAD:refs/zebrafoo/x", "name holds a project word"), ("v1:refs/tags/v9", ""),
+                          ("HEAD:refs/heads/fix-zebrafoo", "name holds a private word"), ("HEAD:refs/tags/zebrafoo", "name holds a private word"),
+                          ("HEAD:refs/zebrafoo/x", "name holds a private word"), ("v1:refs/tags/v9", ""),
                           ("v2:refs/tags/v8", "message: line 3: a GitHub token"), ("v3:refs/tags/v8", "message: line 3: a GitHub token"),
-                          ("zebrafoo:refs/tags/v8", "name: a project word"), ("file:refs/tags/v8", "put it on a commit"),
+                          ("zebrafoo:refs/tags/v8", "name: a private word"), ("file:refs/tags/v8", "put it on a commit"),
                           ("folder:refs/tags/v8", "put it on a commit")):  # a tag may name what no commit brings
             with self.subTest(ref=ref):
                 done = self.a.git("push", "-q", "origin", ref)
@@ -647,8 +647,8 @@ class CommitMessageHook(HookCase):
         side, token = Repo(self.tmp / "side", self.tmp / "home"), SECRETS["a GitHub token"]
         for repo, message, said in ((self.a, f"Docs: x\n\n# {token}", "line 3: a GitHub token"),  # with -F git keeps such lines
                                     (self.a, f"Docs: x\n# {'-' * 24} >8 {'-' * 24}\n{token}", "line 3: a GitHub token"),
-                                    (self.a, "Docs: the Router-Admin page", "line 1: a project word"), (self.a, "Docs: Codename-Y", "line 1: a project word"),
-                                    (side, "Docs: Codename-Y", "line 1: a project word")):
+                                    (self.a, "Docs: the Router-Admin page", "line 1: a private word"), (self.a, "Docs: Codename-Y", "line 1: a private word"),
+                                    (side, "Docs: Codename-Y", "line 1: a private word")):
             with self.subTest(message=message, repo=repo.path.name):
                 (self.tmp / "message").write_text(message)
                 done = repo.git("commit", "-q", "--allow-empty", "-F", str(self.tmp / "message"))

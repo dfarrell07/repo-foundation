@@ -213,7 +213,7 @@ def keeps_inventory(root):
 
 def scan_name(name, words, root):
     """The kinds of sealed word in a branch or tag name. A name with a folder in it (`private/topic`) is ordinary, not a path."""
-    kinds = ["a project word"] if word_hit(name, words) else []
+    kinds = ["a private word"] if word_hit(name, words) else []
     return kinds + (["an inventory id"] if keeps_inventory(root) and INVENTORY_ID.search(name) else [])
 
 
@@ -241,6 +241,6 @@ def scan_message(raw, words, root, published=False):
             if inventory and INVENTORY_ID.search(line):
                 kinds.append("an inventory id")
         if number in word_lines:
-            kinds.append("a project word")
+            kinds.append("a private word")
         found += [f"line {number}: {kind}" for kind in dict.fromkeys(kinds)]
     return found

@@ -12,15 +12,9 @@ allow = [{% for kind in (file_kinds | default('')).split() %}"{{ kind }}"{% if n
 deny = []
 
 [scan]
-# Sealed words: a commit message, branch name or web request holding one as a whole part (`_`, `-` and a camelCase step separate parts, a
-# plural s counts) is refused by the commit-msg and pre-push hooks and the agent guard. Empty here: the words are about this project's data,
-# so they belong in this file, written by its owner (for example alarm codes or door-lock terms).
-words = []
-
-[identifiers]
-# Names that identify a person or place and must not be sent out (a search query, a commit message, a branch name, a PR text). Fill in
-# by hand; the guard refuses a web request or a publishing command that holds one. The list itself is public: real names go into
-# ~/.config/foundation/scan-words on each computer (docs/guard.md, Private words).
+# Words that no commit message, branch or tag name, web request or `gh` text may hold, each as a whole part (`_`, `-` and a camelCase step
+# separate parts, a plural s counts): say alarm codes or door-lock terms. Whoever reads the repository reads this list: real names and streets
+# go into ~/.config/foundation/scan-words on each computer (docs/guard.md, Private words).
 words = []
 
 [net]

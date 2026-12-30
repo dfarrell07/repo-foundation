@@ -1133,7 +1133,7 @@ def word_hit(text, words):
 
 
 def protected_words(policy):
-    """policy.toml [identifiers] words (an owner-filled list of names that must not leave) and [scan] words (sealed words)."""
+    """policy.toml [scan] words, and [identifiers] words, which some projects have from the time when names had a list of their own."""
     return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
 
 
@@ -1156,7 +1156,7 @@ def words_kept_here(root):
     return [line.strip() for line in lines if not line.startswith("#")]
 
 
-HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or scan-words on this computer)"
+HOLDS_WORD = "a private word (policy.toml [scan] words, or scan-words on this computer)"
 
 
 def host_allowed(host, policy):
