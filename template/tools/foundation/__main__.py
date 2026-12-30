@@ -186,8 +186,9 @@ def cmd_scan_message(args):
 
 
 def need_person():
-    if not sys.stdin.isatty() or os.environ.get("CLAUDECODE") or seal.agents_running():
+    if not sys.stdin.isatty() or os.environ.get("CLAUDECODE"):
         raise seal.SealError("this step is for a person at a terminal, with no agent program running")
+    seal.refuse_beside_agents("this step waits")
 
 
 def owner_bundles(unit):

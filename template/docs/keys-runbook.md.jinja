@@ -32,6 +32,10 @@ compared then, for a list of the same owners.
 2. Edit, `make seal`, `make lock`, and commit at once: `sealed/` now holds the only copy. No agent can seal, so an agent that commits
    the changed `.age` for you writes "Sealed by <owner> on <date>" into the pull request's text, once you told it that you did.
 
+`make unlock` and the key commands refuse while an agent program runs, and name its process, program and folder: leave that session with
+`/exit`, or stop the launchd job or systemd unit that would start it again. After `make lock` start the job again, or go on with
+`claude --continue` in that folder.
+
 Unlocked files are plain text on the disk: keep them out of cloud sync and lock when done (on a Mac, Time Machine skips them).
 
 ## A new computer

@@ -484,9 +484,10 @@ class Bundles(unittest.TestCase):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
-        with mock.patch.object(seal, "agents_running", return_value=["claude"]):
-            with self.assertRaises(seal.SealError):
+        for running in ([["claude"]], [[], ["claude"]]):  # one that starts while the YubiKey waits for its PIN
+            with mock.patch.object(seal, "agents_running", side_effect=running), self.assertRaisesRegex(seal.SealError, "agent programs run"):
                 seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
+            self.assertFalse(self.human().exists())
 
     def test_backup_verifies_and_stays_outside_repo(self):
         self.make()
@@ -1063,10 +1064,16 @@ class Bundles(unittest.TestCase):
                      ["/usr/bin/Node", "/x/CLAUDE/cli.js"]):
             self.assertTrue(seal._agent_in(argv), argv)
         for argv in (["python3.12", "-m", "claude"], ["uvx", "codex"], ["pipx", "run", "agy"], ["uv", "run", "gemini"],
-                     ["node", "--require=claude", "server.js"], ["python3", "--file=/x/codex/run.py"]):
+                     ["node", "--require=claude", "server.js"], ["python3", "--file=/x/codex/run.py"], ["npx", "@openai/codex@latest"],
+                     ["node", "/x/node_modules/@zed-industries/claude-code-acp/dist/index.js"], ["node", "/x/@google/gemini-cli/dist/index.js"],
+                     ["node", "/x/node_modules/@anthropic-ai/claude-agent-sdk/cli.js"], ["node", "/x/node_modules/claude-flow/bin/run.js"],
+                     ["/x/.local/share/claude/versions/2.1.3"], ["/x/vendor/codex-aarch64-apple-darwin"], ["/usr/lib/claude-desktop/electron"],
+                     ["/Applications/Claude.app/Contents/MacOS/Claude"], ["/x/anthropic.claude-code-2.0/resources/native-binary/claude"]):
             self.assertTrue(seal._agent_in(argv), argv)
-        self.assertFalse(seal._agent_in(["node", "server.js"]))
-        self.assertFalse(seal._agent_in(["vim", "claude.txt"]))
+        for argv in (["node", "server.js"], ["vim", "claude.txt"], ["python3", "/x/claude-skills/lint.py"],
+                     ["/x/claude-skills/.venv/bin/python", "-m", "http.server"],
+                     ["/x/claude-skills/bin/lint"], ["node", "/x/codex-notes/server.js"], ["python3", "/x/claude-agents-list/show.py"]):
+            self.assertFalse(seal._agent_in(argv), argv)
 
     def test_exclude_from_backup_runs_tmutil_on_macos_and_ignores_failure(self):
         with mock.patch.object(seal.sys, "platform", "darwin"), mock.patch.object(seal.shutil, "which", return_value="/usr/bin/tmutil"), \
@@ -2519,16 +2526,26 @@ class Pure(unittest.TestCase):
         return mock.patch.object(seal.subprocess, "run", return_value=subprocess.CompletedProcess([], returncode, text, ""))
 
     def test_agents_running_finds_agents_started_through_node(self):
+        cli_js = "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"
         listing = "\n".join([
-            "/sbin/launchd", "/usr/bin/vim notes.md", "/bin/zsh -l",
-            "node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume",
-            "/usr/local/bin/node /Users/x/.npm/_npx/1/node_modules/.bin/codex exec",
-            "/Users/x/.local/bin/agy chat", "npm exec gemini", "/Users/x/bin/claude"])
-        with self.ps(listing):
-            self.assertEqual(seal.agents_running(), ["agy", "claude", "codex", "gemini"])
+            "    1 /sbin/launchd", "   20 /usr/bin/vim notes.md", "  300 /bin/zsh -l", f" 4000 node {cli_js} --resume",
+            "50000 /usr/local/bin/node /Users/x/.npm/_npx/1/node_modules/.bin/codex exec",
+            "60000 /Users/x/.local/bin/agy chat", "70000 npm exec gemini", "80000 /Users/x/bin/claude -p 'what it was asked'"])
+        with self.ps(listing), mock.patch.object(seal, "_folder", side_effect=lambda pid: f"/work/{pid}"):
+            self.assertEqual(seal.agents_running(), [
+                f"process 4000: {cli_js} in /work/4000", "process 50000: /Users/x/.npm/_npx/1/node_modules/.bin/codex in /work/50000",
+                "process 60000: /Users/x/.local/bin/agy in /work/60000", "process 70000: gemini in /work/70000",
+                "process 80000: /Users/x/bin/claude in /work/80000"])
+
+    def test_the_folder_of_a_process_is_named(self):
+        self.assertEqual(seal._folder(os.getpid()), os.getcwd())
+        with mock.patch.object(seal.os, "readlink", side_effect=OSError), self.ps("p1\nfcwd\nn/work/one\n"):  # macOS has no /proc
+            self.assertEqual(seal._folder(1), "/work/one")
+        with mock.patch.object(seal.os, "readlink", side_effect=OSError), mock.patch.object(seal.subprocess, "run", side_effect=OSError):
+            self.assertEqual(seal._folder(1), "an unknown folder")
 
     def test_agents_running_ignores_look_alikes(self):
-        with self.ps("/usr/bin/vim claude-notes.md\n/usr/bin/grep codex file\n/bin/zsh\n"):
+        with self.ps("1 /usr/bin/vim claude-notes.md\n2 /usr/bin/grep codex file\n3 /bin/zsh\n"):
             self.assertEqual(seal.agents_running(), [])
 
     def test_agents_running_fails_closed(self):
@@ -2548,7 +2565,8 @@ class Pure(unittest.TestCase):
             with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaises(seal.SealError) as caught:
                 cli.need_person()
             self.assertIn("person at a terminal", str(caught.exception))
-            with mock.patch.object(seal, "agents_running", return_value=["codex"]), self.assertRaises(seal.SealError):
+            with mock.patch.object(seal, "agents_running", return_value=["process 7: codex in /work"]), \
+                    self.assertRaisesRegex(seal.SealError, "agent programs run.*\n  process 7: codex in /work"):
                 cli.need_person()
         with mock.patch.object(cli.sys.stdin, "isatty", return_value=False), self.assertRaises(seal.SealError):
             cli.need_person()

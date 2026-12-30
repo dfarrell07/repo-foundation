@@ -41,7 +41,11 @@ POST_QUANTUM = ("age1tagpq1", "age1pq1")  # of a YubiKey and of a software key; 
 STANZA = re.compile(rb"^-> (\S+)", re.M)
 MAX_FILE_MIB = 5
 MAX_FILES = 2000
-AGENT_PROCESSES = ("claude", "codex", "agy", "gemini")
+AGENTS = "claude|codex|agy|gemini"
+# A program of that name (codex, codex-aarch64-apple-darwin, codex@latest), or what lies in the folder of one: an installed package, or a
+# name that is one's own. Not every `claude-*`: people call their folders so.
+AGENT = re.compile(rf"(^|/)(({AGENTS})([-@][^/]*)?$|({AGENTS})(-(code|agent|cli|acp|desktop)\b[^/]*)?/|"
+                   rf"node_modules/(@[^/]+/)?({AGENTS})-)", re.I)
 LAUNCHERS = ("node", "nodejs", "npm", "npx", "bun", "bunx", "deno", "python", "pnpm", "yarn", "env", "uv", "uvx", "pipx")
 LAUNCHER_PATTERN = re.compile(r"python[0-9.]*")  # python, python3, python3.12
 IGNORED_FILES = (".DS_Store",)  # plus editor swap and backup files, see ignored()
@@ -591,41 +595,51 @@ def age(args, data=None, interactive=False):
 
 
 def _agent_in(argv):
-    """The agent program an argv names: argv[0] by path component, and every non-flag argument too when argv[0] is a launcher
-    (`node .../claude-code/cli.js`, `npm exec codex`). A path component equal to an agent name or starting with `<agent>-`
-    (claude-code, claude-...) counts, so any such folder in the path blocks unlock: it fails closed. Case is ignored."""
-    found = set()
-    first = os.path.basename(argv[0]) if argv else ""
-    if first.lower() in LAUNCHERS or LAUNCHER_PATTERN.fullmatch(first.lower()):
-        # every non-flag argument, and the value of `--flag=value`: `node --max-old-space-size=4096 .../claude-code/cli.js`
-        toks = argv[:1] + [a.split("=", 1)[1] if a.startswith("-") else a for a in argv[1:] if not a.startswith("-") or "=" in a]
-    else:
-        toks = argv[:1]
-    for tok in toks:
-        for part in tok.lower().split("/"):  # case-insensitive: `Claude`, `CLAUDE` are agents too
-            for agent in AGENT_PROCESSES:
-                if part == agent or part.startswith(agent + "-"):
-                    found.add(agent)
-    return found
+    """The path or name in an argv that is an agent program, "" when none is: argv[0], and every argument too when that is a launcher
+    (`node .../claude-code/cli.js`, `npm exec codex`), as the value of `--flag=value` too. When in doubt it is one."""
+    launched = argv and (Path(argv[0]).name.lower() in LAUNCHERS or LAUNCHER_PATTERN.fullmatch(Path(argv[0]).name.lower()))
+    given = [a.partition("=")[2] if a.startswith("-") else a for a in argv[1:]] if launched else []
+    return next((part for part in [*argv[:1], *given] if AGENT.search(part)), "")
+
+
+def _folder(pid):
+    """Where a process works, which tells the person whose session it is."""
+    with contextlib.suppress(OSError):
+        return os.readlink(f"/proc/{pid}/cwd")
+    with contextlib.suppress(OSError, subprocess.SubprocessError):  # macOS
+        done = subprocess.run(["lsof", "-a", "-d", "cwd", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=10)
+        if found := re.search(r"^n(/.*)", done.stdout, re.M):
+            return found[1]
+    return "an unknown folder"
 
 
 def agents_running():
-    """Names of agent programs running now (accident prevention for unlock, not isolation). Fails closed: when the process
-    list cannot be read, it raises."""
+    """The agent programs that run now: process, program and folder, not what they were asked. This prevents accidents, it is no
+    isolation. Fails closed: when the process list cannot be read, it raises."""
     try:
-        done = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         raise SealError(f"cannot list processes (ps failed: {e}); refusing, since agent programs cannot be ruled out") from e
     if done.returncode:
         raise SealError("cannot list processes (ps failed); refusing, since agent programs cannot be ruled out")
-    found = set()
+    found = []
     for line in done.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
         try:
-            argv = shlex.split(line)
+            argv = shlex.split(command)
         except ValueError:
-            argv = line.split()
-        found |= _agent_in(argv)
-    return sorted(found)
+            argv = command.split()
+        program = _agent_in(argv)
+        if program:
+            found.append(f"process {pid}: {program} in {_folder(pid)}")
+    return found
+
+
+def refuse_beside_agents(what):
+    running = agents_running()
+    if running:
+        said = f"{what} while agent programs run; stop them first (docs/keys-runbook.md, section 'Everyday'):"
+        raise SealError("\n  ".join([said, *running]))
 
 
 # --- approval (per computer) ----------------------------------------------------------------------------------------
@@ -1094,9 +1108,7 @@ def refuse_to_open(unit, name):
         raise SealError(f"{age_path.name} does not exist")
     if os.environ.get("CLAUDECODE"):
         raise SealError(f"{name} data stays locked under an agent session (CLAUDECODE is set); unlock from a plain terminal")
-    running = agents_running()
-    if running:
-        raise SealError(f"{name} data stays locked while agent programs run ({', '.join(running)}); stop them first")
+    refuse_beside_agents(f"{name} data stays locked")
 
 
 def decrypted(unit, name, cipher, identity):
@@ -1128,6 +1140,7 @@ def unlock(unit, name, identity, owners):
         raise SealError(f"{plain} is already unlocked (make lock first)")
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
     files = decrypted(unit, name, cipher, identity)
+    refuse_beside_agents(f"{name} data stays locked")  # a timer may have started one while the YubiKey waited
     private_dir(plain.parent)
     os.chmod(plain.parent, 0o700)
     exclude_from_backup(plain.parent)  # before any plaintext is written
