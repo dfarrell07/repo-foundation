@@ -26,7 +26,8 @@ by phone or in person. A Git name proves nothing. A key marked "approved here be
 ## Everyday
 
 1. YubiKey in, `make unlock`: PIN, touch. The files are in `{{ units_dir }}/first/unlocked/human/` (for a {{ unit_word }} `first`).
-2. Edit, `make seal`, `make lock`, and commit at once: `sealed/` now holds the only copy.
+2. Edit, `make seal`, `make lock`, and commit at once: `sealed/` now holds the only copy. No agent can seal, so an agent that commits
+   the changed `.age` for you writes "Sealed by <owner> on <date>" into the pull request's text, once you told it that you did.
 
 Unlocked files are plain text on the disk: keep them out of cloud sync and lock when done (on a Mac, Time Machine skips them).
 

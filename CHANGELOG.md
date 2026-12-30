@@ -134,6 +134,8 @@ Keys:
 - Fingerprints are 20 characters in groups of four (12 before): 48 bits were few enough to make a second key for.
 - `B=` is `human` unless you say `B=inventory`, and the printed next steps hold the `UNIT=` and `B=` that they need.
 - The key commands say what a list still lacks instead of "Next: make approve", and `make approve` checks that before it asks.
+- An agent that commits a changed `.age` for an owner writes "Sealed by <owner> on <date>" into the pull request's text. Without it the change
+  counts as loosening.
 - An owner who leaves may have the paper: the runbook now replaces it too, in every project that shares it.
 - `docs/keys-runbook.md` is half as long, starts from what happened, and takes in the restore drill: `docs/restore-drill.md` is gone. A line for
   it in `.foundation-paths` goes too.

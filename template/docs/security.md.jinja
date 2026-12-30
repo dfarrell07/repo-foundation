@@ -72,7 +72,7 @@ the tools' pins (`requirements-audit.txt`, `-drift.txt`, `-lint.txt`) are shared
 - Loosening is, for example: a guard change that opens a way to {% if sealed %}sealed data, keys, {% endif %}the engine or a new host (to let through a command that was
   refused by mistake, harmless in every form that the new rule accepts, is a fix); a protection check or a scan that is dropped or finds less; anything under `.claude/` that gives an agent a
   tool or a permission (settings, an agent, a command, a skill, a hook) or takes a deny rule away; in `policy.toml` a host in `[net] allow`, a looser `[files]` or `[spec]` list{% if sealed %} or a change to `[keys] owners` or `retired`; a `*.recipients` file;
-  a sealed file that no owner says they sealed{% endif %}; the answers `sealed` and `private_files` in `.copier-answers.yml`; another Python for the make targets; a wider permission or a secret for a workflow; a hook that
+  a sealed file whose pull request does not name the owner who sealed it{% endif %}; the answers `sealed` and `private_files` in `.copier-answers.yml`; another Python for the make targets; a wider permission or a secret for a workflow; a hook that
   only the project has; another template source; wider limits of an unattended run (`docs/runs.md`); this rule.
 - A pull request that moves `_commit` in `.copier-answers.yml` to a newer release of repo-foundation: what the release changes, in the project's own files
   too, was settled there, and the panel judges the rest. CI refuses any other move of it (`make drift-rerender`).
