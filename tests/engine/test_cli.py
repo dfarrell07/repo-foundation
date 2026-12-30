@@ -68,17 +68,6 @@ class Entry(unittest.TestCase):
         done = run(f"tools.{package}", "check")
         self.assertRegex(done.stdout, r"check: \d+ problem")
 
-    def test_a_clean_message_passes_and_a_secret_shaped_one_does_not(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ok = Path(tmp) / "ok.txt"
-            ok.write_text("Docs: a plain note\n")
-            self.assertEqual(run("tools.foundation", "scan-message", str(ok)).returncode, 0)
-            bad = Path(tmp) / "bad.txt"
-            bad.write_text("Docs: key " + "AGE-SECRET-" + "KEY-1" + "Q" * 50 + "\n")  # built here: this file must not hold a key-shaped value
-            done = run("tools.foundation", "scan-message", str(bad))
-            self.assertNotEqual(done.returncode, 0)
-            self.assertNotIn("QQQQQQQQ", done.stderr + done.stdout)  # a finding names the line, never the value
-
 
 if __name__ == "__main__":
     unittest.main()

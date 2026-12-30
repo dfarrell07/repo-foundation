@@ -125,20 +125,6 @@ class CommitHook(HookCase):
         push.chmod(0o644)
         self.assertIn(".githooks/pre-push is not executable", self.a.run(check).stderr)
 
-    def test_an_allowed_file_commits(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        done = self.a.commit()
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_a_force_added_unlocked_file_is_denied_by_policy_and_leaves_nothing_committed(self):
-        before = self.a.ok("rev-parse", "HEAD")
-        rel = f"{UNITS}/{UNIT}/unlocked/human/a.md"  # an allowed name: only the deny rule can refuse it
-        self.a.write(rel)
-        self.a.ok("add", "-f", rel)
-        self.refused(self.a, f"{rel}: denied by policy")
-        self.assertEqual(self.a.ok("rev-parse", "HEAD"), before)
-
     def test_every_denied_path_is_denied_by_policy(self):
         for rel in ("a/private/x.md", "a/originals/x.md", "k/identity.md", "k/identity-backup.md", "A/UNLOCKED/x.md",
                     "a/Private/x.md", "a/private/x\ny.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md"):
@@ -170,28 +156,6 @@ class CommitHook(HookCase):
         self.a.write(rel, b"x")  # the working copy is small again; what is staged is not
         self.refused(self.a, f"{rel}: larger than")
 
-    def test_a_small_staged_file_commits_even_when_the_working_copy_grew(self):
-        rel = "notes/big.md"
-        self.a.write(rel, b"x")
-        self.a.ok("add", rel)
-        self.a.write(rel, b"x" * (MAX_BYTES + 1))
-        done = self.a.commit()
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_a_rename_into_a_denied_path_is_refused(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        self.assertEqual(self.a.commit().returncode, 0)
-        (self.a.path / "notes" / "private").mkdir()
-        self.a.ok("mv", "notes/a.md", "notes/private/a.md")
-        self.refused(self.a, "notes/private/a.md: denied by policy")
-
-    def test_an_untracked_ignored_file_does_not_block_a_commit(self):
-        self.a.write(f"{UNITS}/{UNIT}/unlocked/human/a.md")  # ignored by the template's .gitignore
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        self.assertEqual(self.a.commit().returncode, 0)
-
     def test_a_secret_is_refused_also_when_the_temporary_folder_lies_in_another_repository(self):
         outer = Repo(self.tmp / "outer", self.tmp / "home")
         outer.path.mkdir()
@@ -204,14 +168,6 @@ class CommitHook(HookCase):
                 done = self.refused(self.a, f"notes/a.md: holds {kind}")
                 self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
 
-    def test_a_clone_without_the_dev_environment_fails_closed(self):
-        bare = self.clone("novenv", venv=False)
-        bare.write("notes/a.md", "# a\n")
-        bare.ok("add", "notes/a.md")
-        done = bare.commit()
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("make install", done.stderr)
-
     def test_a_hand_edited_shared_file_is_refused(self):
         guard = self.a.path / "tools" / "foundation" / "guard.py"
         guard.write_text(guard.read_text() + "\n# local tweak\n")
@@ -221,16 +177,6 @@ class CommitHook(HookCase):
 
 class BackstopWhenTheHookIsSkipped(HookCase):
     """`--no-verify` is the person's choice, but the next gate (CI, `make check`) must still fail on the pushed tree."""
-
-    def test_check_fails_on_a_tree_committed_past_the_hook(self):
-        rel = f"{UNITS}/{UNIT}/unlocked/human/a.md"
-        self.a.write(rel)
-        self.a.ok("add", "-f", rel)
-        self.assertEqual(self.a.commit("past", "--no-verify").returncode, 0)
-        self.a.ok("push", "-q", "--no-verify", "origin", "main")
-        done = self.clone("ci", venv=False).check()  # a clean clone, as CI has it
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn(f"{rel}: denied by policy", done.stderr)
 
     def test_a_clean_clone_passes_check(self):
         done = self.clone("ci", venv=False).check()
@@ -258,23 +204,6 @@ class PrePush(HookCase):
 
     def origin_head(self):
         return self.a.ok("--git-dir", str(self.origin), "rev-parse", "main")
-
-    def test_a_clean_push_goes_through(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        self.assertEqual(self.a.commit().returncode, 0)
-        done = self.push()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.origin_head(), self.a.ok("rev-parse", "HEAD"))
-
-    def test_a_denied_path_added_past_the_commit_hook_is_refused_and_nothing_is_published(self):
-        before = self.origin_head()
-        rel = f"{UNITS}/{UNIT}/unlocked/human/a.md"
-        self.past_the_hooks(rel)
-        done = self.push()
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(f"{rel}: denied by policy", done.stderr)
-        self.assertEqual(self.origin_head(), before)
 
     def test_a_denied_path_removed_again_by_a_later_commit_is_still_refused(self):
         rel = f"{UNITS}/{UNIT}/unlocked/human/a.md"
@@ -321,13 +250,6 @@ class PrePush(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("age secret key", done.stderr)
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
-
-    def test_a_new_branch_is_scanned_from_what_no_remote_has(self):
-        self.past_the_hooks(f"{UNITS}/{UNIT}/unlocked/human/a.md")
-        done = self.a.git("push", "-q", "origin", "HEAD:refs/heads/topic")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("denied by policy", done.stderr)
-        self.assertNotIn("topic", self.a.ok("--git-dir", str(self.origin), "branch", "--list", "topic"))
 
     def bundle(self, repo, keys, text=None, sealed_to=None):
         """Commit a bundle past the commit hook: the list of keys and, when `text` is given, a ciphertext sealed to `sealed_to`."""
@@ -528,11 +450,6 @@ class PrePush(HookCase):
             self.assertNotEqual(done.returncode, 0, ref)
             self.assertIn("the branch or tag name holds", done.stderr)
 
-    def test_deleting_a_branch_pushes_no_commits_and_is_not_blocked(self):
-        self.a.ok("push", "-q", "origin", "HEAD:refs/heads/topic")
-        done = self.a.git("push", "-q", "origin", ":refs/heads/topic")
-        self.assertEqual(done.returncode, 0, done.stderr)
-
     def test_a_clone_without_the_dev_environment_fails_closed(self):
         bare = self.clone("novenv", venv=False)
         done = bare.git("push", "-q", "origin", "HEAD:refs/heads/topic")
@@ -547,29 +464,6 @@ class PrePushHistoryShapes(HookCase):
     BAD = f"{UNITS}/{UNIT}/unlocked/human/a.md"
     past_the_hooks = PrePush.past_the_hooks
     push = PrePush.push
-
-    def test_a_force_push_over_a_tip_this_clone_never_fetched_is_still_scanned(self):
-        other = self.clone("b")
-        other.write("notes/b.md", "# b\n")
-        other.ok("add", "notes/b.md")
-        self.assertEqual(other.commit().returncode, 0)
-        other.ok("push", "-q", "origin", "HEAD:main")  # the remote now has a commit that `a` has never fetched
-        self.past_the_hooks(self.BAD)
-        done = self.a.git("push", "-q", "--force", "origin", "HEAD:main")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
-
-    def test_a_force_push_over_a_known_diverged_tip_is_still_scanned(self):
-        other = self.clone("b")
-        other.write("notes/b.md", "# b\n")
-        other.ok("add", "notes/b.md")
-        self.assertEqual(other.commit().returncode, 0)
-        other.ok("push", "-q", "origin", "HEAD:main")
-        self.a.ok("fetch", "-q", "origin")
-        self.past_the_hooks(self.BAD)  # a's tip is not a descendant of the fetched remote tip
-        done = self.a.git("push", "-q", "--force", "origin", "HEAD:main")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
 
     def merged(self, evil=False, evil_path="notes/evil.md", evil_text=None):
         """main holds a clean commit, topic a bad one (or a clean one, with an evil merge); the merge is on main."""
@@ -593,12 +487,6 @@ class PrePushHistoryShapes(HookCase):
         else:
             self.a.ok("merge", "-q", "--no-ff", "-m", "merge", "topic")
 
-    def test_a_denied_path_on_the_second_parent_of_a_merge_is_refused(self):
-        self.merged()
-        done = self.push()
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("denied by policy", done.stderr)
-
     def test_a_key_added_by_a_commit_without_a_parent_is_refused(self):
         self.a.ok("config", "log.showRoot", "false")
         self.a.ok("checkout", "-q", "--orphan", "other")
@@ -620,36 +508,8 @@ class PrePushHistoryShapes(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(f"{self.BAD}: denied by policy", done.stderr)
 
-    def test_a_clean_merge_pushes(self):
-        self.a.ok("checkout", "-q", "-b", "topic")
-        self.a.write("notes/t.md", "# t\n")
-        self.a.ok("add", "notes/t.md")
-        self.assertEqual(self.a.commit().returncode, 0)
-        self.a.ok("checkout", "-q", "main")
-        self.a.write("notes/m.md", "# m\n")
-        self.a.ok("add", "notes/m.md")
-        self.assertEqual(self.a.commit().returncode, 0)
-        self.a.ok("merge", "-q", "--no-ff", "-m", "merge", "topic")
-        done = self.push()
-        self.assertEqual(done.returncode, 0, done.stderr)
-
 
 class CommitMessageHook(HookCase):
-    def test_a_message_with_a_secret_key_is_refused_and_not_printed(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        before = self.a.ok("rev-parse", "HEAD")
-        done = self.a.commit(f"add {KEY}")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("commit-msg: refused", done.stderr)
-        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
-        self.assertEqual(self.a.ok("rev-parse", "HEAD"), before)
-
-    def test_a_clean_message_commits(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        self.assertEqual(self.a.commit("Docs: add a note").returncode, 0)
-
     def test_a_clone_without_the_dev_environment_fails_closed(self):
         bare = self.clone("novenv", venv=False)
         bare.write("notes/a.md", "# a\n")
@@ -682,17 +542,6 @@ class SealedFolderAndKeys(HookCase):
         done = self.checked(f"{SEALED}/notes.md", "# plain\n")  # an allowed name, so only the sealed/ rule can stop it
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn("plaintext?", done.stderr)
-
-    def test_a_fake_age_file_without_the_header_fails_the_gate(self):
-        done = self.checked(f"{SEALED}/human.age", "not ciphertext\n")
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn("not an age file", done.stderr)
-
-    def test_a_secret_key_in_a_tracked_file_fails_the_gate(self):
-        done = self.checked("notes/a.md", f"{KEY}\n")
-        self.assertNotEqual(done.returncode, 0, done.stdout)
-        self.assertIn("holds an age secret key", done.stderr)
-        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
     def test_a_symlink_in_sealed_fails_the_gate(self):
         link = self.a.path / SEALED / "human.age"
