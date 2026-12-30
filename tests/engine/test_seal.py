@@ -204,7 +204,7 @@ class Bundles(unittest.TestCase):
             seal.lock(self.house, "human")
         self.assertTrue(self.human().exists())
         self.assertTrue(seal.lock(self.house, "human", discard=True))
-        self.assertFalse(self.human().exists())
+        self.assertFalse(self.human().parent.exists())
 
     def test_seal_refuses_the_rest_of_a_working_copy_whose_lock_was_cut_short(self):
         self.make()

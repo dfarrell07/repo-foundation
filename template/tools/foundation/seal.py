@@ -1181,6 +1181,8 @@ def lock(unit, name, discard=False):
     stamp.unlink(missing_ok=True)  # first: a lock cut short leaves half a working copy, which seal must not take for the whole
     shutil.rmtree(plain)
     sealing_marker(unit, name).unlink(missing_ok=True)
+    with contextlib.suppress(OSError):  # empty now, unless the other bundle is open: git would leave it when the unit is retired
+        plain.parent.rmdir()
     return True
 
 

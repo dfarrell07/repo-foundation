@@ -181,5 +181,6 @@ The same way out when only the push is refused (then skip the abort).
 1. `git merge --abort`, or after a `git pull --rebase` `git rebase --abort`. `make unlock`, copy your edits out of the repository,
    `make lock DISCARD=1`.
 2. `git branch aside` (never push it), `git reset --hard origin/main`, `git cherry-pick` your commits that touch no bundle.
-3. Repeat a key change of your own. `make approve`, unlock, put your edits back by hand, seal, lock, commit, push.
+3. Repeat a key change of your own. `make approve`, unlock, put your edits back by hand, seal, lock, commit, push; with
+   `--force-with-lease` where the branch is on GitHub already (a `git pull`, which git proposes there, brings the old text back).
 4. Delete the copy, `git branch -D aside`.
