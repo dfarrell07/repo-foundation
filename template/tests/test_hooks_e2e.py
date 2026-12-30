@@ -4,6 +4,7 @@ repo-foundation. All fixtures are invented and nothing here needs a key or `age`
 extensions come from this project's policy.toml, so a project that tunes its policy keeps a passing test (or a skip with
 the reason)."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -119,7 +120,12 @@ class HookCase(unittest.TestCase):
 class CommitHook(HookCase):
     def test_the_hook_is_executable_or_git_ignores_it_silently(self):
         self.assertTrue(os.access(ROOT / ".githooks" / "pre-commit", os.X_OK), "run: chmod +x .githooks/pre-commit and git add it")
-        self.assertTrue(os.access(self.a.path / ".githooks" / "pre-commit", os.X_OK))
+        push = self.a.path / ".githooks" / "pre-push"
+        self.assertTrue(os.access(push, os.X_OK))
+        check = ["sh", ".githooks/manifest", "check"]
+        self.assertEqual(self.a.run(check).returncode, 0)
+        push.chmod(0o644)
+        self.assertIn(".githooks/pre-push is not executable", self.a.run(check).stderr)
 
     def test_an_allowed_file_commits(self):
         self.a.write("notes/a.md", "# a\n")
@@ -137,7 +143,7 @@ class CommitHook(HookCase):
 
     def test_every_denied_path_is_denied_by_policy(self):
         for rel in ("a/private/x.md", "a/originals/x.md", "k/identity.md", "k/identity-backup.md", "A/UNLOCKED/x.md",
-                    "a/Private/x.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md"):
+                    "a/Private/x.md", "a/private/x\ny.md", f"{UNITS}/{UNIT}/UnLocked/human/x.md"):
             with self.subTest(rel=rel):
                 self.a.write(rel)
                 self.a.ok("add", "-f", rel)
@@ -188,6 +194,18 @@ class CommitHook(HookCase):
         self.a.ok("add", "notes/a.md")
         self.assertEqual(self.a.commit().returncode, 0)
 
+    def test_a_secret_is_refused_also_when_the_temporary_folder_lies_in_another_repository(self):
+        outer = Repo(self.tmp / "outer", self.tmp / "home")
+        outer.path.mkdir()
+        outer.ok("init", "-q")
+        self.a.env["TMPDIR"] = str(outer.path)  # the hook's export of the index goes there
+        for kind, secret in SECRETS.items():
+            with self.subTest(kind=kind):
+                self.a.write("notes/a.md", f"{secret}\n")
+                self.a.ok("add", "notes/a.md")
+                done = self.refused(self.a, f"notes/a.md: holds {kind}")
+                self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
+
     def test_a_clone_without_the_dev_environment_fails_closed(self):
         bare = self.clone("novenv", venv=False)
         bare.write("notes/a.md", "# a\n")
@@ -222,6 +240,10 @@ class BackstopWhenTheHookIsSkipped(HookCase):
 
 
 KEY = "AGE-SECRET-KEY-1" + "QQQQQQQQQQQQQQQQQQQQQQQQ"  # shaped like an age secret key; invented and not a real key
+SECRETS = {  # invented, and built from parts: this file must not hold one
+    "an age secret key": KEY, "a private key block": "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "an AWS access key id": "AKIA" + "Q7" * 8,
+    "a GitHub token": "ghp_" + "a1B2c3D4" * 5, "a Slack token": "xoxb-" + "1234567890-abc",
+}
 SEALED = f"{UNITS}/{UNIT}/sealed"
 
 
@@ -274,12 +296,26 @@ class PrePush(HookCase):
         self.assertRegex(done.stderr, r"[0-9a-f]{10} message: ")
         self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
 
-    def test_a_secret_key_in_an_allowed_file_is_refused(self):
-        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+    def test_a_secret_in_an_allowed_file_is_refused(self):
+        self.past_the_hooks("notes/a.md", "".join(f"old\r{secret}\n" for secret in SECRETS.values()))  # a lone CR ends no line of a diff
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("age secret key", done.stderr)
-        self.assertFalse(KEY in done.stdout + done.stderr, "the key was printed")
+        for kind, secret in SECRETS.items():
+            self.assertIn(f"adds {kind}", done.stderr)
+            self.assertFalse(secret in done.stdout + done.stderr, "the secret was printed")
+
+    def test_a_secret_key_in_the_name_of_an_empty_file_is_refused(self):
+        self.past_the_hooks(f"notes/{KEY}.md", "")
+        self.assertIn("adds an age secret key", self.push().stderr)
+
+    def test_the_commit_that_removes_a_published_key_can_be_pushed(self):
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.assertEqual(self.push(None, "--no-verify").returncode, 0)  # the leak
+        self.a.write("notes/a.md", "# a\n")
+        self.a.ok("add", "notes/a.md")
+        self.assertEqual(self.a.commit().returncode, 0)
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_secret_key_in_a_file_with_nul_bytes_is_refused(self):
         self.past_the_hooks("notes/a.md", b"\0\0" + KEY.encode() + b"\0\n")  # git would print only "Binary files differ"
@@ -294,6 +330,154 @@ class PrePush(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("denied by policy", done.stderr)
         self.assertNotIn("topic", self.a.ok("--git-dir", str(self.origin), "branch", "--list", "topic"))
+
+    def bundle(self, repo, keys, text=None, sealed_to=None):
+        """Commit a bundle past the commit hook: the list of keys and, when `text` is given, a ciphertext sealed to `sealed_to`."""
+        repo.write(f"{SEALED}/human.recipients", keys)
+        if text is not None:
+            age = f"age-encryption.org/v1\n{text}\n".encode()
+            repo.write(f"{SEALED}/human.age", age)
+            repo.write(f"{SEALED}/human.sealed-to", " ".join(hashlib.sha256(b).hexdigest() for b in ((sealed_to or keys).encode(), age)) + "\n")
+        repo.ok("add", "-f", SEALED)
+        self.assertEqual(repo.commit("bundle", "--no-verify").returncode, 0)
+
+    def scan(self, repo, base, head="HEAD"):
+        """The scan that CI runs."""
+        return repo.run([sys.executable, "-m", "tools.foundation", "scan-range", base, head])
+
+    def test_new_text_sealed_to_the_old_keys_and_merged_over_a_key_change_is_refused(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        b = self.clone("b")
+        self.bundle(self.a, "new keys\n")  # allowed: the text is the one main had, and the new seal needs this on main first
+        self.a.ok("push", "-q", "origin", "main")
+        change = self.origin_head()
+        self.bundle(b, "old keys\n", "new text")
+        (b.path / "README.md").write_text("an edit of other files too\n")
+        b.ok("add", "README.md")
+        b.ok("commit", "-q", "--amend", "--no-edit", "--no-verify")
+        edit = b.ok("rev-parse", "HEAD")
+        b.ok("fetch", "-q", "origin")
+        self.assertIn(f"{edit[:10]} {UNIT}/human: human.age", self.scan(b, change).stderr)  # a pull request before the merge
+        b.ok("pull", "-q", "--no-rebase", "--no-edit")  # git runs no commit hook on a merge without a conflict
+        done = self.push(b)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"{UNIT}/human: human.age", done.stderr)
+        merge = b.ok("rev-parse", "HEAD")[:10]
+        self.bundle(b, "new keys\n", "new text")  # a new seal on top leaves the text in the history
+        for merged in (None, merge, edit):  # so does a merge that takes nothing of it, or that resolves a conflict with a new seal
+            if merged:
+                b.ok("checkout", "-q", "-B", "main", "origin/main")
+                b.ok("merge", "-q", "--no-edit", "--no-ff", "-s", "ours", merged)
+            for done in (self.push(b), self.scan(b, change)):
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(f"{edit[:10]} {UNIT}/human: human.age", done.stderr)
+        self.assertEqual(self.origin_head(), change)
+        b.ok("reset", "-q", "--hard", "origin/main")  # what the refusal says: start again from main, seal the edit to its keys
+        self.bundle(b, "new keys\n", "new text")
+        done = self.push(b)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_text_is_refused_only_when_a_key_that_opens_it_was_removed(self):
+        self.bundle(self.a, "old key\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        for name, steps, refused in (
+            ("a key added after an edit", [("old key\n", "edit"), ("old key\nnew key\n",), ("old key\nnew key\n", "sealed")], False),
+            ("a key removed after an edit", [("old key\n", "edit"), ("new key\n",), ("new key\n", "sealed")], True),
+            ("a key removed and sealed in one commit after an edit", [("old key\n", "edit"), ("new key\n", "sealed")], True),
+        ):
+            with self.subTest(name):
+                self.a.ok("checkout", "-q", "-B", "work", "origin/main")
+                for step in steps:
+                    self.bundle(self.a, *step)
+                for done in (self.a.git("push", "-q", "-f", "--dry-run", "origin", "work"), self.scan(self.a, "origin/main")):
+                    self.assertEqual(done.returncode != 0, refused, done.stderr)
+        self.a.ok("checkout", "-q", "-B", "work", "origin/main")
+        self.bundle(self.a, "old key\n", "edit")
+        side = self.a.path / SEALED / "human.sealed-to"
+        side.write_text(f"{side.read_text().split()[0]} {'0' * 64}\n")  # it does not say what the ciphertext beside it opens with
+        self.a.ok("add", "-f", SEALED)
+        self.a.ok("commit", "-q", "--amend", "--no-edit", "--no-verify")
+        self.bundle(self.a, "old key\n", "sealed")
+        self.assertIn("may open with a removed key", self.scan(self.a, "origin/main").stderr)
+        self.a.ok("checkout", "-q", "-B", "main", "origin/main")
+        self.bundle(self.a, "new key\n", "sealed")
+        self.a.ok("push", "-q", "origin", "main")
+        self.bundle(self.a, "new key\n", "text", "old key\n")  # the seal, then its key change, taken back: main had this text
+        self.bundle(self.a, "old key\n")
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_edit_that_main_had_first_may_be_merged_into_a_waiting_key_change(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        b = self.clone("b")
+        b.ok("checkout", "-q", "-b", "change")
+        self.bundle(b, "new keys\n")
+        b.ok("push", "-q", "origin", "change")
+        self.bundle(self.a, "old keys\n", "new text")
+        self.a.ok("push", "-q", "origin", "main")
+        b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+        done = b.git("push", "-q", "origin", "change", "change:main")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_pushed_edit_may_be_sealed_again_after_main_added_a_key_but_not_after_it_removed_one(self):
+        for name, listed, refused in (("added", "old key\nnew key\n", False), ("removed", "new key\n", True)):
+            with self.subTest(name):
+                self.bundle(self.a, "old key\n", f"text {name}")
+                self.a.ok("push", "-q", "--no-verify", "-f", "origin", "main")
+                b = self.clone(f"b-{name}")
+                b.ok("checkout", "-q", "-b", name)
+                self.bundle(b, "old key\n", f"edit {name}")
+                b.ok("push", "-q", "origin", name)
+                self.bundle(self.a, listed)
+                self.a.ok("push", "-q", "--no-verify", "origin", "main")
+                b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+                self.bundle(b, listed, f"edit {name}, sealed again")
+                done = b.git("push", "-q", "origin", name)
+                self.assertEqual(done.returncode != 0, refused, done.stderr)
+
+    def test_a_key_change_merged_both_ways_with_main_is_judged_by_either_merge_base(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        b = self.clone("b")
+        b.env["GIT_COMMITTER_DATE"] = "2037-01-01T00:00:00Z"  # git names the newest base first: the one with the older text
+        b.ok("checkout", "-q", "-b", "change")
+        self.bundle(b, "new keys\n")
+        b.ok("push", "-q", "origin", "change")
+        self.bundle(self.a, "old keys\n", "new text")
+        self.a.ok("push", "-q", "origin", "main")
+        b.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+        self.a.ok("pull", "-q", "--no-rebase", "--no-edit", "origin", "change")
+        self.a.ok("push", "-q", "origin", "main")
+        b.ok("fetch", "-q", "origin")
+        self.assertEqual(len(b.ok("merge-base", "--all", "origin/main", "HEAD").split()), 2)
+        done = b.git("push", "-q", "origin", "change")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        gate = b.check()
+        self.assertNotIn("not sealed to the current", gate.stdout + gate.stderr)
+
+    def test_a_first_push_with_a_key_change_that_waits_names_the_missing_history(self):
+        empty = self.tmp / "empty.git"
+        self.a.ok("init", "-q", "--bare", str(empty))
+        self.a.ok("remote", "set-url", "origin", str(empty))
+        self.a.ok("update-ref", "-d", "refs/remotes/origin/main")
+        self.bundle(self.a, "old keys\n", "text")
+        self.bundle(self.a, "new keys\n")
+        done = self.push()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("lacks origin/main or part of its history", done.stderr)
+        self.assertNotIn("start again from origin/main", done.stderr)
+        self.bundle(self.a, "new keys\n", "text")
+        done = self.push()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_ref_that_is_no_branch_is_read_from_its_first_word(self):
+        (self.a.path / ".git" / "info" / "scan-words").write_text("marigold\n")
+        for ref in ("refs/heads/marigold", "refs/marigold/x"):
+            done = self.a.git("push", "-q", "origin", f"HEAD:{ref}")
+            self.assertNotEqual(done.returncode, 0, ref)
+            self.assertIn("the branch or tag name holds", done.stderr)
 
     def test_deleting_a_branch_pushes_no_commits_and_is_not_blocked(self):
         self.a.ok("push", "-q", "origin", "HEAD:refs/heads/topic")
@@ -366,8 +550,16 @@ class PrePushHistoryShapes(HookCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("denied by policy", done.stderr)
 
+    def test_a_key_added_by_a_commit_without_a_parent_is_refused(self):
+        self.a.ok("config", "log.showRoot", "false")
+        self.a.ok("checkout", "-q", "--orphan", "other")
+        self.past_the_hooks("notes/a.md", f"{KEY}\n")
+        self.assertIn("adds an age secret key", self.a.git("push", "-q", "origin", "other").stderr)
+
     def test_a_key_added_by_the_merge_commit_itself_is_refused(self):
         self.merged(evil=True)
+        self.a.ok("config", "log.diffMerges", "off")  # how a person's git shows a merge must not hide it from the scan
+        self.a.ok("config", "color.ui", "always")
         done = self.push()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("age secret key", done.stderr)
@@ -421,6 +613,14 @@ class CommitMessageHook(HookCase):
 
 class SealedFolderAndKeys(HookCase):
     """What the gate (`check`, run by CI) says about a pushed tree: plaintext or a key where only ciphertext may be."""
+
+    def test_a_file_name_that_is_not_utf8_is_judged_like_any_other(self):
+        blob = self.a.ok("rev-parse", "HEAD:policy.toml")
+        for name, said in ((b"notes/\xff.md", "check: 0 problem"), (b"notes/\xff.exe", "not allowed by policy")):
+            entry = f"100644,{blob},{os.fsdecode(name)}"
+            self.a.ok("update-index", "--add", "--cacheinfo", entry)  # only in the index: not every disk takes such a name
+            done = self.a.check()
+            self.assertIn(said, done.stdout + done.stderr)
 
     def checked(self, rel, content="x\n"):
         self.a.write(rel, content)

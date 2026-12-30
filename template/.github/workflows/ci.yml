@@ -7,8 +7,8 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+concurrency:  # a newer run of a pull request cancels the older one; a push to main has its own group: its commits are scanned only once
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:

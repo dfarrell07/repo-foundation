@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -142,17 +143,143 @@ def reseal_pending(unit, name):
     return len(recorded) == 2 and recorded[1] == file_sha(age_path) and recorded[0] != recipients_hash(rec)
 
 
+def _blob(repo, commit, rel):
+    """The object id of a file at a commit, "" when there is none."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{rel}").stdout.strip()
+
+
+ORIGIN_MAIN = "refs/remotes/origin/main"
+BUNDLE_FILES = ":(glob)*/*/sealed/*"  # git's pattern for the files of every bundle, whatever the units folder is called
+NO_HISTORY = ("is not sealed to the current recipients, and this clone lacks origin/main or part of its history, which would show "
+              "whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone). Before the first push of "
+              "main there is none: make seal")
+
+
+def merge_bases(repo, main, *heads):
+    """The commits where `heads` (more than one: the merge of them) left `main`: several after merges in both directions, none without a
+    common history."""
+    return _git(repo, "merge-base", "--all", main, *heads).stdout.split()
+
+
+BUNDLE_FILE = re.compile(rf"([^/]+/[^/]+/sealed/(?:{'|'.join(BUNDLES)}))\.(?:age|recipients|sealed-to)")
+
+
+def _git_for_each(repo, lines, *args):
+    """The output (bytes) of one git that reads `lines`: a push may hold hundreds of seals."""
+    given = "".join(f"{line}\n" for line in lines).encode()  # git skips a last line that has no line break
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *args], input=given, capture_output=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SealError(f"cannot run git ({e}); refusing") from e
+    if done.returncode:
+        raise SealError(f"git {args[0]} failed ({done.stderr.decode(errors='replace').strip()[:200]}); refusing")
+    return done.stdout
+
+
+def _objects(repo, names):
+    """{name: (id, bytes)} of every `<commit>:<path>`, ("", b"") where there is none."""
+    out, names = {}, sorted(names)
+    shown = io.BytesIO(_git_for_each(repo, names, "cat-file", "--batch"))
+    for name in names:
+        line = shown.readline()
+        found = re.fullmatch(rb"([0-9a-f]+) blob (\d+)\n", line)
+        if not (found or line.endswith(b" missing\n")):
+            raise SealError("cannot read the bundles of a commit (git cat-file); refusing")
+        out[name] = (found[1].decode(), shown.read(int(found[2]) + 1)[:-1]) if found else ("", b"")  # a line break ends each object
+    return out
+
+
+def _keys(listed):
+    return {line.strip() for line in listed.splitlines() if line.strip() and not line.startswith(b"#")}
+
+
+def _texts_under_removed_keys(repo, main, commits, head):
+    """(commit, bundle) for each ciphertext that one of `commits` brings, that `main` never had, and that a removed key opens: one that
+    `head` does not list, or one that `main` dropped since the commit left it. A ciphertext that does not match its sidecar, or was sealed
+    to a list that neither the range nor the commit before it has, may open with any key."""
+    touched, at = [], ""
+    for line in _git_for_each(repo, commits, "diff-tree", "--stdin", "--root", "-r", "-m", "--name-only", "--",
+                              BUNDLE_FILES).decode().splitlines():
+        found = BUNDLE_FILE.fullmatch(line)
+        if found:
+            touched.append((at, found[1]))
+        elif re.fullmatch(r"[0-9a-f]{40,64}", line):  # the id of the next commit (a merge: once for each parent)
+            at = line
+    if not touched:
+        return
+    touched = list(dict.fromkeys(touched))
+    files = _objects(repo, {f"{at}:{bundle}{end}" for commit, bundle in touched for at in (commit, head, main) for end in SEALED_SUFFIXES}
+                     | {f"{commit}^{n}:{bundle}.recipients" for commit, bundle in touched for n in (1, 2)})  # a list older than the range
+    lists = {hashlib.sha256(data).hexdigest(): _keys(data) for name, (_, data) in files.items() if name.endswith(".recipients")}
+    published = set(_git_output(repo, "log", "--full-history", "--no-show-signature", "--format=", "--root", "-m", "--raw", "--no-abbrev",
+                                main, "--", BUNDLE_FILES).split())  # the ids of every file of a bundle that main ever had
+    for commit, bundle in touched:
+        blob, text = files[f"{commit}:{bundle}.age"]
+        if not blob or blob in published:
+            continue
+        sealed_to, _, sha = files[f"{commit}:{bundle}.sealed-to"][1].decode(errors="replace").strip().partition(" ")
+        keys = lists.get(sealed_to) if sha == hashlib.sha256(text).hexdigest() else None
+        at_head, at_main = (_keys(files[f"{at}:{bundle}.recipients"][1]) for at in (head, main))  # empty: the bundle is not there
+        if keys is None or (at_head and keys - at_head):
+            yield commit, bundle
+        elif at_main and keys - at_main:  # added on this branch, or dropped on main
+            bases = [f"{base}:{bundle}.recipients" for base in merge_bases(repo, main, commit)]
+            if any((keys - at_main) & _keys(listed) for _, listed in _objects(repo, bases).values()):
+                yield commit, bundle
+
+
+def stale_bundles(repo, main, commits, head):
+    """Problems for the bundles of a push or a pull request: a text that a removed key opens, in any of `commits` (those of the range that
+    touch a bundle: a new seal on top leaves it in the history), and at `head` a bundle that is neither sealed to the keys listed beside it
+    nor the one of the commit where `head` left `main` (main before the push), whose key change waits for its seal. git runs no commit
+    hook on a merge without a conflict, and once such a text is main's nothing tells it from one that main had before the key change.
+    Without a common history only `head` is judged, since an older commit whose key change waited for its seal looks the same."""
+    bases = merge_bases(repo, main, head)
+    first = {}  # each bundle once, with the first commit that has it
+    for commit, bundle in _texts_under_removed_keys(repo, main, commits, head) if bases else ():
+        first.setdefault(bundle, commit)
+    names = map(BUNDLE_FILE.fullmatch, _git_output(repo, "ls-tree", "-r", "--name-only", head).splitlines())
+    bundles = {found[1] for found in names if found}
+    files = _objects(repo, {f"{at}:{bundle}{end}" for at in (head, *bases) for bundle in bundles for end in SEALED_SUFFIXES})
+    for bundle in sorted(bundles):
+        (blob, text), (_, listed), (_, sealed) = (files[f"{head}:{bundle}{end}"] for end in SEALED_SUFFIXES)
+        current = sealed.decode(errors="replace").split() == [hashlib.sha256(data).hexdigest() for data in (listed, text)]
+        if blob and not current and blob not in [files[f"{base}:{bundle}.age"][0] for base in bases]:
+            first.setdefault(bundle, head)
+    why = ("may open with a removed key, and a new seal on top leaves it in the history: keep your edits aside, start again from "
+           "origin/main (repeat a key change of your own there), make approve, make unlock, re-apply the edits, make seal")
+    why = why if bases else NO_HISTORY
+    return [f"{commit[:10]} {unit}/{name}: {name}.age {why}"
+            for bundle, commit in first.items() for _, unit, _, name in [bundle.split("/")]]
+
+
+def branch_bases(repo):
+    """The commits where this branch left origin/main. During a merge: where the merge that it becomes left it."""
+    merging = _git(repo, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").stdout.split()
+    return merge_bases(repo, ORIGIN_MAIN, "HEAD", *merging)
+
+
+def missing_history(repo):
+    """Whether this clone cannot tell where a ciphertext came from: no origin/main (or one with nothing in common), or a shallow clone,
+    whose oldest commit seems to add every file."""
+    return not branch_bases(repo) or _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+
+
 def ciphertext_from_main(repo, rel, path):
-    """Whether the ciphertext at `path` is the one of the commit where this branch left origin/main, and was sealed to the keys listed
+    """Whether the ciphertext at `path` is the one of a commit where this branch left origin/main, and was sealed to the keys listed
     there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
-    branch that did not know the new keys, so the gate does not only warn, on main itself either."""
-    base = _git(repo, "merge-base", "refs/remotes/origin/main", "HEAD").stdout.strip()
-    old = _git(repo, "rev-parse", "--verify", "--quiet", f"{base}:{rel}").stdout.strip() if base else ""
-    if not old or old != _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip():
-        return False
-    reached = _git(repo, "log", "-1", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
-    listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
-    return Path(path).with_suffix(".sealed-to").read_text().split()[0] == hashlib.sha256(listed.encode()).hexdigest()
+    branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only while main is the first
+    parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared (stale_bundles)."""
+    ours = _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip()
+    sealed = Path(path).with_suffix(".sealed-to").read_text().split()[0]
+    for base in branch_bases(repo):
+        if not ours or _blob(repo, base, rel) != ours:
+            continue
+        reached = _git(repo, "log", "-1", "--no-show-signature", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
+        listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
+        if sealed == hashlib.sha256(listed.encode()).hexdigest():
+            return True
+    return False
 
 
 def bundle_warnings(unit, name):
@@ -181,12 +308,17 @@ SEALED_SUFFIXES = (".age", ".recipients", ".sealed-to")
 
 def check_sealed_folder(unit):
     """Only ciphertext and its public sidecars may sit in a sealed/ folder: `*.age` (starting with the age header),
-    `*.recipients`, `*.sealed-to` and the untracked seal markers. Anything else there may be plaintext."""
+    `*.recipients`, `*.sealed-to` and the untracked seal markers. Anything else there may be plaintext, but for the `.DS_Store` that
+    Finder writes, which is skipped only while git ignores it (not once it is tracked, nor in the export that the hook checks)."""
     sealed = Path(unit) / "sealed"
     if not sealed.is_dir():
         return []
     where, problems = Path(unit).name, []
-    for p in sorted(sealed.rglob("*")):
+    try:
+        found = sorted(_below(sealed))
+    except OSError as e:
+        return [f"{where}/sealed: cannot be read: {e}"]
+    for p in found:
         rel = p.relative_to(sealed).as_posix()
         if p.is_dir() and not p.is_symlink():
             continue
@@ -194,6 +326,10 @@ def check_sealed_folder(unit):
             problems.append(f"{where}/sealed/{rel}: a link or special file is not allowed in sealed/")
         elif re.fullmatch(r"\.[a-z]+\.sealing", p.name) and p.parent == sealed:
             continue
+        elif p.name == ".DS_Store" and in_git_checkout(unit) and _git(sealed, "check-ignore", "-q", str(p.absolute())).returncode == 0:
+            continue
+        elif re.fullmatch(rf"\.?({'|'.join(BUNDLES)})\.(age|recipients|sealed-to|sealing)\.\w+\.tmp", p.name):  # the names _stage gives
+            problems.append(f"{where}/sealed/{rel}: left by a write that was cut short: delete it")
         elif not p.name.endswith(SEALED_SUFFIXES):
             problems.append(f"{where}/sealed/{rel}: only *.age, *.recipients and *.sealed-to belong in sealed/ (plaintext?)")
         elif p.name.endswith(".age") and not p.read_bytes().startswith(MAGIC):
@@ -262,7 +398,8 @@ def pack(files):
 
 
 def safe_name(name):
-    return all(part not in ("", ".", "..") for part in name.split("/")) and "\0" not in name
+    """A relative path without tricks, in valid UTF-8 (Python shows any other byte as a surrogate)."""
+    return all(part not in ("", ".", "..") for part in name.split("/")) and not re.search("[\0\ud800-\udfff]", name)
 
 
 def unpack(blob):
@@ -293,14 +430,23 @@ def ignored(name):
     return name in IGNORED_FILES or name.endswith((".swp", "~"))
 
 
+def _below(directory):
+    """Every file and folder below a folder. Not rglob: it leaves out, without a word, a folder that cannot be read."""
+    def refuse(error):
+        raise error
+    for top, folders, names in os.walk(directory, onerror=refuse):
+        yield from (Path(top, name) for name in folders + names)
+
+
 def read_tree(directory):
     """The plain files of a working copy ({path: bytes}), under the limits unpack enforces. .DS_Store, editor swap files
-    (`.swp`) and backup files (`~`) are skipped."""
+    (`.swp`) and backup files (`~`) are skipped. One that cannot be read is an OSError: seal must not leave it out."""
     files = {}
-    for p in sorted(Path(directory).rglob("*")):
-        if p.is_symlink():
+    for p in sorted(_below(directory)):
+        mode = p.lstat().st_mode  # not is_file(), which may be just false for what cannot be read
+        if stat.S_ISLNK(mode):
             raise SealError(f"{p} is a symbolic link; the bundle holds plain files only")
-        if p.is_file() and not ignored(p.name):
+        if stat.S_ISREG(mode) and not ignored(p.name):
             rel = p.relative_to(directory).as_posix()
             if not safe_name(rel) or p.stat().st_size > MAX_FILE_MIB * 2**20 or len(files) >= MAX_FILES:
                 raise SealError(f"{rel}: not allowed in a bundle (name, over {MAX_FILE_MIB} MiB, or more than {MAX_FILES} files)")
@@ -571,8 +717,8 @@ def refuse_unmerged(unit, name):
     for path in (paths(unit, name)[0], sidecar(unit, name)):
         if _git_output(Path(unit).resolve(), "ls-files", "--unmerged", "--", str(path.resolve())).strip():
             raise SealError(
-                f"{path.name} is unmerged in git (a merge conflict): resolve it by hand, not by sealing. Copy your edits out, "
-                "make lock DISCARD=1, take one side of the conflict, git add it, make unlock, re-apply your edits, then seal"
+                f"{path.name} is unmerged in git (a merge conflict): do not resolve it with a new seal. Copy your edits out, make lock "
+                "DISCARD=1, git merge --abort, start again from origin/main (docs/keys-runbook.md, section 'Merge conflict on a .age file')"
             )
 
 
@@ -760,6 +906,7 @@ def lock(unit, name, discard=False):
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_symlinks(unit, plain)
     if not plain.exists():
+        stamp.unlink(missing_ok=True)  # the copy was deleted by hand: the stamp would vouch for the next folder, whatever it holds
         return False
     if not discard:
         refuse_unmerged(unit, name)  # DISCARD=1 is the way out of a conflict, so only the plain lock refuses
@@ -790,16 +937,26 @@ def _replace(target, data):
         raise SealError(f"could not write {target}: {e}; the earlier copy of this file is unchanged, but the backup is not complete") from e
 
 
+def sealed_files(root):
+    """Every ciphertext, recipients file and sidecar of a checkout. Not glob: it skips a folder that cannot be read."""
+    out = []
+    for unit in (root / units_dir(root)).iterdir():
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):  # a unit without sealed/, a file beside the units
+            out += [p for p in (unit / "sealed").iterdir() if p.suffix in SEALED_SUFFIXES]
+    return sorted(out)
+
+
 def backup(root, dest):
     """Copy every unit's ciphertext and recipients to a folder outside the repository, with a sha256 list, and check it."""
     root, dest = Path(root).resolve(), Path(dest).resolve()
     if dest == root or root in dest.parents:
         raise SealError("the backup folder must be outside the repository")
+    files, sums = sealed_files(root), []
+    for side in files:  # before the first copy: a lost or empty ciphertext must not replace the good one there
+        if side.suffix == ".sealed-to" and side.read_text().split()[1:] != [file_sha(side.with_suffix(".age"))]:
+            raise SealError(f"{side.with_suffix('.age')} is missing or is not the one that was sealed: put it back before a backup")
     dest.mkdir(parents=True, exist_ok=True)
-    sums = []
-    for src in sorted((root / units_dir(root)).glob("*/sealed/*")):
-        if src.suffix not in SEALED_SUFFIXES:
-            continue
+    for src in files:
         rel = src.relative_to(root).as_posix()
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -831,8 +988,7 @@ def verify_backup(dest, root=None):
         listed.add(m.group(2))
     if root is not None:
         root = Path(root).resolve()
-        found = (root / units_dir(root)).glob("*/sealed/*")
-        expected = {src.relative_to(root).as_posix() for src in found if src.suffix in SEALED_SUFFIXES}
+        expected = {src.relative_to(root).as_posix() for src in sealed_files(root)}
         if expected - listed:
             raise SealError("missing from the backup: " + ", ".join(sorted(expected - listed)))
     return len(lines)

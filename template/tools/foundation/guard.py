@@ -8,8 +8,8 @@ It decides by path and by tool class, and exits 2 (block) or 0 (allow):
   `sealed/` are refused too (reading ciphertext is fine), and so are writes to this guard and to `.claude/`.
 - Glob, Grep: the search path and the glob text are checked the same way. A search whose path (or the fixed start of a glob) is
   another checkout's folder holding a protected folder, or is at or above a protected folder, is refused too.
-- Any other tool: each field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or `target`, is
-  checked like a file path (a `path` field that is not text is refused).
+- Any other tool: each field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or `target`, or that holds
+  a `file:` address, is checked like a file path (a `path` field that is not text is refused).
 - Bash, Monitor, PowerShell: a coarse text check of the command (see `check_command`). Bash is a SOFT boundary: no shell parsing is
   claimed, so a determined command can slip past. The hard limits are file permissions, the OS and the unlock refusals.
 - Malformed input (not JSON, wrong types, a missing field of a checked tool) is refused, and so is a crash.
@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,7 +37,12 @@ PATH_FIELD = {
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SEARCH_TOOLS = {"Glob", "Grep"}
 SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
-WRITING_TOOL_NAME = re.compile(r"write|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)  # an unrecognised tool
+# An unrecognised tool is named for writing by a piece of its name, the server's too (`mcp__text-editor__open`), or by a word of its last
+# part, and for reading by the first word there (`mcp__fs__read_file`, `git_diff`, `directory_tree`). With neither it counts as writing.
+WRITING_PIECE = re.compile(r"writ|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)
+WRITING_WORDS = {"apply", "change", "copy", "fix", "insert", "modify", "replace", "set", "touch", "truncate", "update"}
+READING_WORDS = {"analyze", "blame", "describe", "diff", "fetch", "find", "get", "inspect", "lint", "list", "lsp", "open", "query", "read",
+                 "search", "show", "stat", "status", "trace", "tree", "view"}
 
 DENIED_DIRS = {"unlocked", "private", "originals"}  # in any path, inside this project or outside it (another checkout)
 SEALED_DIR = "sealed"  # readable (ciphertext), never written by an agent
@@ -253,8 +258,11 @@ COMMANDS = re.compile(
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
     re.I,
 )
-COPIER = re.compile(r"(?<![\w-])copier(?![\w-])[^;&|\n]*?(?<=\s)(?:update|copy|recopy)(?![\w-])", re.I)  # skips the downgrade check
-GIT = r"git\s+(?:-\S+\s+(?:[^-\s;&|]\S*\s+)?)*"  # git, its options (some take a value: -C dir, -c k=v), then the command
+COPIER = re.compile(  # skips the downgrade check
+    r"(?<![\w-])copier(?![\w-])(?:(?!(?<![\w-])copier(?![\w-]))[^;&|\n])*?(?<=\s)(?:update|copy|recopy)(?![\w-])", re.I)
+# git, its options (some take a value: -C dir, -c k=v), then the command. A value that is `git` or ends in `/git` is left to the match that
+# starts there, so a long line is read once.
+GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
@@ -266,7 +274,7 @@ SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
     rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
-    r"|(?<![\w.-])sed(?![\w.-])[^;&|\n]*\s-[A-Za-z]*i",
+    r"|(?<![\w.-])sed(?![\w.-])(?:(?!(?<![\w.-])sed\s)[^;&|\n])*\s-[A-Za-z]*i",  # up to the next `sed`: linear on a long line
     re.I,
 )
 WRITING = re.compile(
@@ -274,6 +282,11 @@ WRITING = re.compile(
     rf"|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
     re.I,
 )
+
+
+SED_WRITES = re.compile(  # the command `w file` of sed, and the same after `s/a/b/`
+    r"(?:(?:^|[\s;'\"{])w\s*['\"]?\S*|[^\w\s.-][gpiIme0-9]*w(?:\s+\S*)?)"
+    r"(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py|foundation\.mk|GNUmakefile|policy\.toml|tools/foundation)")
 
 
 def plain_system_path(word):
@@ -296,30 +309,59 @@ def names_denied_folder(text):
     return False
 
 
+PUBLISHED = re.compile(  # in prose `private` and `public/private` are plain words, and `item.key` is code
+    rf"(?<![\w-])(?:{NAME})/|(?<![\s'\"(]public)(?<![\s'\"(]locked)/(?:{NAME})(?![\w-])|(?<![\w-])identity[-._]\w|/identity"
+    r"|(?<![\w-])(?!(?<!/)(?:item|entry|event|node|row|self)\.key)[\w-]+\.(?:key|pem)(?![\w-])", re.I)
+
+
+def names_data(text):
+    """Whether a text for GitHub names a denied folder as a folder, a key or identity file or the config folder."""
+    return bool(CONFIG_WORD.search(text) or PUBLISHED.search(text))
+
+
 ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
-WHOLE_TREE = {".", "./", ":/", "*", "./*"}
+PROTECTED_NAMES = (*ENGINE_NAMES, ".claude/settings.json", ".githooks/pre-commit", "policy.toml", "foundation.mk", "GNUmakefile")
 
 
-def reaches_engine(word):
-    """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`)."""
-    if re.match(r":(?:[!^]|\([^)]*exclude)", word):
+def reaches_engine(word, restoring=False):
+    """Whether a path or pathspec word covers tools/foundation: `.`, `:/`, a glob that matches it (`t*/foundation`). In a restore any
+    pattern counts that can match a protected file, also one that matches nearly everything (`**`, `?*`, `[a-z]*`)."""
+    if re.match(r":(?:/*[!^]|\([^)]*exclude)", word):
         return True  # alone, `:!docs` means everything but docs
-    word = re.sub(r"^:(?:\((?:top|glob|literal)[^)]*\)|/)", "", word) or "."
-    word = word[2:] if word.startswith("./") and len(word) > 2 else word
-    if word in WHOLE_TREE:
+    word = os.path.normpath(re.sub(r"^:(?:\([^)]*\)|/*:?)", "", word))  # `:`, `:/:`, `.//` and `docs/..` are the whole tree too
+    if word in (".", "*"):
         return True
+    if restoring and len(word) > 1000:
+        return True  # longer than the path of any file here, and slow to read as a pattern
+    if restoring:  # read broadly: `[...]` is any character, and `\t` a t
+        word = re.sub(r"\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]", "?", word.replace("\\", "")).casefold()
+        return bool(re.search(r"[*?]", word)) and any(fnmatch.fnmatchcase(name.casefold(), word) for name in PROTECTED_NAMES)
     if not re.search(r"[*?\[{]", word) or not re.search(r"[A-Za-z]", re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", word)):
         return False
-    return any(fnmatch.fnmatchcase(name, word.rstrip("/")) for name in ENGINE_NAMES)
+    return any(fnmatch.fnmatchcase(name, word) for name in ENGINE_NAMES)
 
 
-def git_calls(segment):
-    """(command, its arguments) of every `git` in a segment, read with shell quoting: `git -C 'my dir' commit -n`. A segment that does not
-    parse is left to the text patterns."""
-    try:
-        words = shlex.split(segment)
-    except ValueError:
-        return
+def shell_words(segment):
+    """The words of a segment, read with shell quoting, in up to three ways: `(` and `)` apart from them, as part of them, and with each
+    unquoted-looking `$(...)` as one word, so that `git -C $(pwd) checkout` hides nothing. One that does not parse has none: it is left to
+    the text patterns."""
+    short = segment
+    for _ in range(4):  # nested ones from the inside out
+        short = re.sub(r"\$\([^()]*\)|`[^`]*`", "x", short)
+    readings = []
+    ways = {(segment, "()"), (segment, ""), (short, "")} if re.search(r"[()`]", segment) else {(segment, "")}
+    for text, apart in ways:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=apart)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        try:
+            readings.append(list(lexer))
+        except ValueError:
+            continue
+    return readings
+
+
+def git_calls(words):
+    """(command, its arguments) of every `git` in the words of a segment: `git -C 'my dir' commit -n`."""
     for at, word in enumerate(words):
         if word.rsplit("/", 1)[-1] == "git":
             i = at + 1
@@ -331,25 +373,28 @@ def git_calls(segment):
 
 def restores_engine(segment):
     """Whether a segment writes a pattern that reaches the engine, or restores the whole tree from another revision
-    (`git checkout <rev> -- .`, `git restore --source=<rev> .`): either brings back an older guard."""
-    for command, args in git_calls(segment):
-        end = args.index("--") if "--" in args else len(args)
-        paths = args[end + 1:]
-        if command in ("rm", "mv", "clean") or (command == "restore" and any(w.startswith(("-s", "--source")) for w in args)):
-            paths = paths or [w for w in args if not w.startswith("-")]
-        elif command != "checkout" or all(w.startswith("-") for w in args[:end]):
-            continue
-        if any(reaches_engine(w) for w in paths):
-            return True
+    (`git checkout <rev> .`, `git restore --source=<rev> .`): either brings back an older guard."""
+    for words in shell_words(segment):
+        reaching = {w for w in words if reaches_engine(w, restoring=True)}  # looked up once: a long line may hold many `git`
+        for command, args in git_calls(words) if reaching else ():
+            if command not in ("rm", "mv", "clean", "restore", "checkout"):
+                continue
+            end = args.index("--") if "--" in args else len(args)
+            paths, named = args[end + 1:], [w for w in args[:end] if not w.startswith("-") or w == "-"]
+            if command in ("rm", "mv", "clean") or (command == "restore" and any(re.match(r"-[A-Za-z]*s|--so", w) for w in args)):
+                paths = paths or named
+            elif command == "checkout" and named:
+                paths = paths or named[1:]  # the first is the revision, or the one path of a plain `git checkout .`
+            else:
+                continue
+            if not reaching.isdisjoint(paths):
+                return True
     return False
 
 
 def glob_names_engine(segment):
-    try:
-        words = shlex.split(segment)
-    except ValueError:
-        return False
-    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in WHOLE_TREE for w in words)
+    return any(re.search(r"[*?\[{]", w) and "$" not in w and reaches_engine(w) and w not in ("*", "./*")
+               for words in shell_words(segment) for w in words)
 
 
 def writes_self(text):
@@ -366,9 +411,7 @@ def writes_self(text):
             return True
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
             return True
-    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text)
-                and re.search(r"(?:^|[\s;'\"{])w\s*['\"]?\S*(?:\.claude|\.githooks|(?:guard|seal|scan|history|drift|launch)\.py"
-                              r"|foundation\.mk|GNUmakefile|policy\.toml)", text))
+    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text))
 
 
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
@@ -384,14 +427,17 @@ GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--ex
 
 def git_skips_hooks(segment):
     """Whether a segment runs `git commit` with -n (also `-sn`)."""
-    for command, args in git_calls(segment):
-        options = args[:args.index("--")] if "--" in args else args
-        if command == "commit" and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v") for w in options):
-            return True
+    for words in shell_words(segment):
+        skipping = {w for w in words if re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) or w.startswith("--no-v")}
+        for command, args in git_calls(words) if skipping else ():
+            if command == "commit" and not skipping.isdisjoint(args[:args.index("--")] if "--" in args else args):
+                return True
     return False
 
 
 READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
+HEREDOC_HINT = ("; if only the text of a heredoc names it, write that file in a call of its own with the Write tool "
+                "(a text for GitHub leaves it out)")
 
 
 MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
@@ -404,12 +450,13 @@ MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|
 # - when it is also made only of the programs and options listed here, nothing in it runs or opens a commit message, a search pattern or the
 #   body of a heredoc, so each of these is left out (`carried`).
 # Any other command is checked exactly as it is written.
+TMP_FILE = r"(?:/tmp/[\w-][\w.-]*)"  # directly in /tmp, so no file of a project
 BARE = r"(?:~(?=/)|[\w./:@%+,^-])[\w./:=@%+,^~*?-]*+"
 ATOM = re.compile(rf"""[ \t]++ | (?P<end>&&|\|\||[;|\n])
   | [0-9]?>&[0-9](?=[\s;|]|$) | [0-9]?>>?\ ?/dev/null(?=[\s;|]|$)
-  | (?P<aside>[0-9]?>>?\ ?/tmp/[\w-][\w.-]*+)(?=[\s;|]|$)  # a file that reaches nothing here
+  | (?P<aside>[0-9]?>>?\ ?{TMP_FILE})(?=[\s;|]|$)
   | (?P<into>>>?\ ?{BARE})(?=[\s;|]|$)
-  | <<\ ?'(?P<tag>\w+)'(?P<file>(?:\ *>>?\ ?{BARE})?)\ *\n(?:(?!(?P=tag)(?:\n|$)).*\n)*+(?P=tag)(?=\n|$)
+  | <<\ ?'(?P<tag>\w+)'(?P<file>(?:\ *>>?\ ?{BARE})?)\ *(?P<body>\n(?:(?!(?P=tag)(?:\n|$)).*\n)*+)(?P=tag)(?=\n|$)
   | (?P<word>"\$\(cat\ <<'(?P<mark>\w+)'\n(?P<text>(?:(?!(?P=mark)\n).*\n)*+)(?P=mark)\n[ \t]*\)"
     |(?:'[^']*+'|"[^"$`\\]*+"|{BARE})++)(?=[\s;|&]|$)
 """, re.X)
@@ -439,8 +486,16 @@ ONLY_NAMES = {"which", "type", "command -v", "git check-ignore"}
 QUIET = re.compile(  # programs that run nothing they are given: their words stay, and are checked
     r"cd|cat|head|tail|wc|uniq|cut|echo|printf|true|pwd|diff|test|mkdir|touch|sha256sum"
     r"|git (?:add|status|diff|show|switch|checkout|branch|stash|blame|rev-parse|ls-files|merge|restore|rm|mv|worktree)")
+LISTED = re.compile(  # their options that read a list of files to open, or write a file
+    r"(?:git )?[\w-]+ --(?:o|stdin|pathspec-f)|sha256sum -(?:-|\w*)c|wc --f")
 RUNNER = re.compile(  # programs that run code of the project, but no text of this command, unless a file or a pipe brings it
     r"make(?: [\w./][\w=./-]*)*|(?:source|\.) \S+/activate|(?:\S*/)?python3?(?: -[IP])* (?:-m [\w.]+|[\w./][\w./-]*\.py)(?: .*)?", re.S)
+HOOKED = re.compile(r"git (?:-C .*? )?(?:commit|push|merge|pull)\b", re.S)  # these run the hooks, and so the project's own tools
+OUTSIDE = re.compile(TMP_FILE)  # any other file may be such a tool, or may be read by one
+PAGE = re.compile(r".*\.(?:md|txt|rst)", re.S)  # any other file that a heredoc fills may be run later
+MESSAGE_FILE = re.compile(  # but for a message or a text for GitHub that is read here
+    rf"(?:git (?:-C \S+ )?(?:commit|tag)|gh) (?:.* )?(?:-F|--(?:file|body-file|notes-file))[ =]({TMP_FILE})(?= |$)", re.S)
+GH_FILE = re.compile(r"gh (?:.* )?(?:-F|--(?:body|notes)-file)[ =]", re.S)
 READER = re.compile(  # commands with a name that can write, which here only read their arguments
     r"(?:\S*/)?python3?(?: -[IP])* (?:-m (?:ruff check|mypy|compileall)(?: (?:-q|[\w./][\w./-]*))*"
     r"|tools/foundation/launch\.py tools\.(?!(?i:foundation))\w+ (?:check|report))"
@@ -449,15 +504,17 @@ NESTED = re.compile(rf"(?:~/|/)?(?:(?!(?:{NAME})/)[\w.-]+/)*\.claude/(?:worktree
 IN_GIT = re.compile(r"(?:^|[/=])\.git(?:/(?!\*)|$)", re.I)  # Git's own files hold messages, settings and hooks
 SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re.I)  # a redirect out of the folder or into such settings
 
-COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies into a worktree
-    r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/[\w./-]+$)"
-    r"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|tee|dd|patch|rm(?=.*\.claude/))(?!\S)", re.S)
+COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies below a worktree
+    r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/\.?\w[\w./-]*$)"
+    r"(?!(?:unzip -l|git(?: -C \S+)? apply --check) [\w./][\w./-]*$)"  # these two only read
+    rf"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|unzip|tee|dd|patch|{GIT}apply|rm(?=.*\.claude/))(?!\S)", re.S)
 LOSES = re.compile(r"(?=.*\.claude/projects/).*?(?<![\w-])(?:rm|truncate|unlink|shred)(?!\S)", re.S)
 
 
 def plain_commands(command):
-    """The commands of a plain command as [(separator before, words as (written, value), redirects, "file" or "heredoc")], or None."""
-    found, words, into, body, before, at = [], [], [], "", "", 0
+    """The commands of a plain command as [(separator before, words as (written, value), redirects, files written, text of its heredocs)],
+    or None. A redirect to a file directly in /tmp is only among the files."""
+    found, words, into, saved, body, before, at = [], [], [], [], "", "", 0
     while at < len(command):
         atom = ATOM.match(command, at)
         if not atom:
@@ -466,17 +523,16 @@ def plain_commands(command):
             return None  # the bash of a Mac (3.2) may end `$(` at a bracket in the text, and run what follows
         if atom["word"]:
             words.append((atom["word"], re.sub(r"'([^']*)'|\"([^\"]*)\"", lambda m: m[1] or m[2] or "", atom["word"])))
-        elif atom["into"] or atom["aside"]:
-            into.append(atom["into"] or "")
-            body = body or "file"
-        elif atom["tag"]:
-            into.append(atom["file"])
-            body = "heredoc"
+        elif atom["into"] or atom["aside"] or atom["tag"]:
+            into.append(atom["into"] or atom["file"] or "")
+            body += atom["body"] or ""
+            target = (atom["into"] or atom["aside"] or atom["file"]).split(">")[-1].strip()
+            saved += [target] if target else []
         elif atom["end"] and (words or into or atom["end"] != "\n"):  # a line may go on after `|` or `&&`
-            found.append((before, words, into, body))
-            words, into, body, before = [], [], "", atom["end"]
+            found.append((before, words, into, saved, body))
+            words, into, saved, body, before = [], [], [], "", atom["end"]
         at = atom.end()
-    return [*found, (before, words, into, body)]
+    return [*found, (before, words, into, saved, body)]
 
 
 def spelled_out(words, copies):
@@ -496,8 +552,8 @@ def carried(words, texts):
     skip += 2
     if name not in OPTIONS and not QUIET.fullmatch(name):
         name, skip = values[0], 1
-    if name not in OPTIONS:  # of these, some options take a list of files, or write one
-        return texts if QUIET.fullmatch(name) and not any(re.match(r"--(?:o|stdin|pathspec-f)", value) for value in values) else None
+    if name not in OPTIONS:
+        return texts if QUIET.fullmatch(name) and not any(LISTED.match(f"{name} {value}") for value in values) else None
     text, valued, flags = OPTIONS[name]
     out, first, options, at, last = texts[:skip], name in FIRST_IS_TEXT, True, skip, 0
     while at < len(words):
@@ -516,7 +572,9 @@ def carried(words, texts):
             out.append("TEXT" if last == at else raw)
             first = False
         elif re.fullmatch(text, option) and (given or name != "ls"):  # on a Mac, `ls notes --ignore x` lists x
-            out.append(f"{option} TEXT")
+            whole = raw if given else " ".join([raw, *texts[at:at + 1]])
+            shown = OPTIONS[name] is GH and names_data(whole)  # GitHub publishes it at once, and no scan reads it
+            out.append(whole if shown else f"{option} TEXT")
             at += not given
             last = at
         elif re.fullmatch(valued, option):
@@ -536,36 +594,72 @@ def said(command):
     """What the checks read of a command: the command as it is written, or a plain one without what it only names or carries."""
     commands = plain_commands(command)
     if commands is None or any(any(".." in value.split("/") or IN_GIT.search(value) for _, value in words) or any(map(SETS_UP.search, into))
-                               for _, words, into, _ in commands):
+                               for _, words, into, _, _ in commands):
         return command
-    plain = [" ".join(value for _, value in words) for _, words, _, _ in commands]
+    plain = [" ".join(value for _, value in words) for _, words, _, _, _ in commands]
     copies = any(COPIES.match(line) and not READER.fullmatch(line) for line in plain) or LOSES.match(command)
-    written = [spelled_out(words, copies) for _, words, _, _ in commands]
-    lean, runs, saves, heredoc = [], False, False, "$(" in command
-    for (before, words, _, body), texts, line in zip(commands, written, plain, strict=True):
+    written = [spelled_out(words, copies) for _, words, _, _, _ in commands]
+    messages = {found[1] for found in map(MESSAGE_FILE.match, plain) if found}
+    lean, runs, saves, heredoc, planted, script = [], False, False, "", False, False
+    for (before, words, _, saved, body), texts, line in zip(commands, written, plain, strict=True):
         less = carried(words, texts) if words else []
-        if less is None and before != "|" and body != "heredoc" and RUNNER.fullmatch(line):
+        if less is None and before != "|" and not body and RUNNER.fullmatch(line):
             less, runs = texts, True
-        elif body:
+        elif saved or body:
             saves = True
-        heredoc = heredoc or body == "heredoc"
+        runs = runs or planted and bool(HOOKED.match(line))
+        heredoc += body
+        if heredoc:  # also `cat /tmp/x > tools/y` after it
+            planted = planted or not all(map(OUTSIDE.fullmatch, saved))
+            script = script or not all(PAGE.fullmatch(name) or name in messages for name in saved)
         lean.append(less)
-    if runs and saves or None in lean and heredoc:  # what the command holds could be run or opened
+    if (runs and saves or script or None in lean and (heredoc or "$(" in command)  # what the command holds could be run or opened
+            or any(map(GH_FILE.match, plain)) and names_data(heredoc)):  # or published
         return command
     if None in lean:
         lean = written
     return "".join(f"{before} {' '.join([*texts, *into])} "
-                   for (before, _, into, _), texts in zip(commands, lean, strict=True)).strip()
+                   for (before, _, into, _, _), texts in zip(commands, lean, strict=True)).strip()
+
+
+QUOTED = re.compile(r"""  # a quote in a comment or in the body of a heredoc opens no quoted word
+    \\. | (?<![^\s;&|(])\#[^\n]*
+  | (?<!<)<<-?\ ?(?P<q>['"]?)(?P<mark>\w+)(?P=q)(?P<rest>(?:(?!<<)[^\n])*)\n(?:(?!\t*(?P=mark)(?:\n|$))[^\n]*\n)*+
+  | (?P<message>(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+))?(?P<word>'[^']*'|"(?:\\.|[^"\\])*+")
+""", re.S | re.X)
+
+
+# A message given as `"$(cat <<'EOF' ...)"` is one word. The bash of a Mac (3.2) also reads the quotes and brackets in it, so it is taken
+# for one only when these come in pairs and nothing else in it means something to a shell.
+MESSAGE_DOC = re.compile(r"""\"\$\(cat\ <<'(\w+)'\n(?P<text>(?:(?!\1\n)[^`$'\\\n]*\n)*+)\1\n[ \t]*\)\"""", re.X)
+PAIRED = re.compile(r"""(?: [^()"\#] | (?<=\S)\# | "[^"]*+" | \((?: [^()"\#] | (?<=\S)\# | "[^"]*+" )*+\) )*+""", re.X)
+
+
+def without_quoted_ends(command):
+    """The command with no `;`, `|` or `&` in a quoted word, for the checks split the text there (`sed -i 's|a|b|' policy.toml`). A message,
+    the body of a heredoc and what a quoted word of several lines says are left out: read as one line, they would name too much."""
+    def plainer(found):
+        if found["mark"]:
+            return f"<<{found['mark']}{without_quoted_ends(found['rest'])}\n"
+        if found["message"]:
+            return " "
+        return found[0] if not found["word"] else "''" if "\n" in found[0] else re.sub(r"[;|&]", "%", found[0])
+    return QUOTED.sub(plainer, MESSAGE_DOC.sub(lambda m: "''" if PAIRED.fullmatch(m["text"]) else m[0], command))
 
 
 def check_command(command):
-    """Refusal text for a shell command, or None."""
-    text = command
+    """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word."""
+    return next(filter(None, map(check_text, dict.fromkeys((command, without_quoted_ends(command))))), None)
+
+
+def check_text(text):
     bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
-    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
-        return "the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner"
+    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(
+            git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
+        return ("the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner "
+                "(a commit message that names one goes into a file, `git commit -F file`)")
     if COMMANDS.search(text) or COPIER.search(bare):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):
@@ -574,7 +668,7 @@ def check_command(command):
         return f"identity and key files are for a person ({READ_HINT})"
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
-                f"(a commit message or PR body that names it counts: put it in a file, `git commit -F file`; {READ_HINT})")
+                f"(a commit message that names it goes into a file, `git commit -F file`; a PR or issue text leaves it out; {READ_HINT})")
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
         return "sealed bundles change only through the seal commands, run by a person"
     if writes_self(text):
@@ -601,6 +695,23 @@ def word_hit(text, words):
 def protected_words(policy):
     """policy.toml [identifiers] words (an owner-filled list of names that must not leave) and [scan] words (sealed words)."""
     return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
+
+
+def words_kept_here(root):
+    """The words of .git/info/scan-words, which a person keeps out of the published policy.toml (in a worktree `.git` is a file, and
+    the info folder is that of the main checkout). A file that cannot be read raises, which blocks the call."""
+    git = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=False,
+                         stdin=subprocess.DEVNULL).stdout.strip()
+    try:
+        lines = (Path(root) / (git or ".git") / "info" / "scan-words").read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        raise ValueError(".git/info/scan-words cannot be read as text") from None
+    return [line.strip() for line in lines if not line.startswith("#")]
+
+
+HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or .git/info/scan-words)"
 
 
 def host_allowed(host, policy):
@@ -676,6 +787,8 @@ def web_command_ok(segment, policy):
     return not skip
 
 
+WRAPPED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # the end of a line that goes on in the next one
+WRAPPED_POWERSHELL = re.compile(WRAPPED.pattern + r"|`\r?\n")
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 PUBLISHING = re.compile(
@@ -709,14 +822,13 @@ def check_outbound(tool, tool_input, command, root):
     """Refusal text when a web tool or a command would send text out: to a host not in policy.toml [net] allow, or carrying a
     protected word (a search query, a commit message, a branch name). The words are never echoed."""
     policy = load_policy(root)
-    words = protected_words(policy)
     if tool in ("WebFetch", "WebSearch"):
         if tool == "WebFetch" and not host_allowed(url_host(text_field(tool_input, "url")), policy):
             return "fetching a page sends text out: list its host under [net] allow in policy.toml (a person edits it)"
         if tool == "WebSearch" and "websearch" not in [str(a).casefold() for a in policy.get("net", {}).get("allow", [])]:
             return "a web search sends text out: list \"websearch\" under [net] allow in policy.toml (a person edits it)"
-        if word_hit(" ".join(str(v) for v in tool_input.values()), words):
-            return "the request holds a protected word (policy.toml [scan] words or [identifiers] words)"
+        if word_hit(" ".join(str(v) for v in tool_input.values()), protected_words(policy) + words_kept_here(root)):
+            return f"the request holds {HOLDS_WORD}"
         return None
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
@@ -725,9 +837,9 @@ def check_outbound(tool, tool_input, command, root):
         if "\n" in command or WEB_ENV.search(command) or not all(web_command_ok(seg, policy) for seg in segments):
             return ("curl and wget send text out: give them only flags and URLs on a host listed under [net] allow in policy.toml "
                     "(a person edits it), only listed flags, no bare hosts, no config, proxy or connect-to settings")
-    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(tool_input["command"], words):
-        return ("the command holds a protected word (policy.toml [scan] words or [identifiers] words) in a commit message, branch name, "
-                "web request or PR text: leave it out")
+    if (OUTBOUND.search(command) or PUBLISHING.search(command)) and word_hit(
+            tool_input["command"], protected_words(policy) + words_kept_here(root)):
+        return f"the command holds {HOLDS_WORD} in a commit message, branch name, web request or PR text: leave it out"
     return None
 
 
@@ -742,8 +854,27 @@ def text_field(tool_input, key, required=True):
     return tool_input[key]
 
 
+def name_words(name):
+    """The words of a field or tool name in lower case: `sourceFile` and `source_file` are source, file."""
+    return re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).casefold())
+
+
+def named_for_writing(tool):
+    return bool(WRITING_PIECE.search(tool) or WRITING_WORDS & set(name_words(tool.rsplit("__", 1)[-1])))
+
+
+def named_for_reading(tool):
+    words = [w for w in name_words(tool.rsplit("__", 1)[-1]) if w not in ("git", "directory", "file")]
+    review = "comment" in words and bool({"review", "pull"} & set(words))  # a comment on GitHub names the file that it is about
+    return review or bool(READING_WORDS & set(words[:1]))
+
+
 PATH_KEY = re.compile(r"path", re.I)
 PATH_LIKE_LAST_WORD = {"file", "files", "source", "sources", "destination", "destinations", "uri", "uris", "target", "targets"}
+
+
+FILE_URI = re.compile(r"\s*file:(?://(?:localhost(?=/))?)?", re.I)
+FILE_ADDRESS = re.compile(r"\s*file:(?:/|\S+\s*$)", re.I)  # in a field of any name; prose may start with `file: ` or `file:line of`
 
 
 def path_like(key):
@@ -751,7 +882,7 @@ def path_like(key):
     `target` as its last word (`file`, `sourceFile`, `dest_uri`, not `file_text` or `profile`)."""
     if PATH_KEY.search(key):
         return "path"
-    words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", key).casefold())
+    words = name_words(key)
     return "like" if words and words[-1] in PATH_LIKE_LAST_WORD else None
 
 
@@ -760,24 +891,29 @@ def check_unrecognised(tool, tool_input, cwd, root):
     field with `path` in its name that is not text (or a list of text) is refused; for the other names, other types are skipped."""
     paths = []
     for key, value in tool_input.items():
-        kind = path_like(key)
-        if not kind:
-            continue
+        named = path_like(key)
         values = value if isinstance(value, list) else [value]
         for item in values:
-            if item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
+            kind = named or ("like" if isinstance(item, str) and FILE_ADDRESS.match(item) else None)
+            if not kind or item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
                 paths.append(item)
+                if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
+                    file = FILE_URI.sub("", item)
+                    paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")
     if not paths:
         return None  # nothing path-like to check
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
-    write = bool(WRITING_TOOL_NAME.search(tool))
+    changes = named_for_writing(tool)
+    write = changes or not named_for_reading(tool)
     for path in paths:
-        found = check_path(path, cwd, write, root)
+        # EnterWorktree and the git tools are given the folder of a checkout, which for a worktree is below .claude
+        names_checkout = write and not changes and os.path.realpath(os.path.join(cwd, path)) in checkouts(root)
+        found = check_path(path, cwd, write and not names_checkout, root)
         if found:
             return found
     return None
@@ -814,7 +950,18 @@ def decide(event, root=ROOT):
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command")
     text = command if tool == "PowerShell" else said(command)
-    return check_command(text) or check_outbound(tool, tool_input, text, root)
+    wrapped = WRAPPED_POWERSHELL if tool == "PowerShell" else WRAPPED
+    readings = [(command, text)]
+    if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
+        readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
+    for whole, text in readings:
+        found = check_command(text)
+        if found and re.search(r"<<\s*['\"]?\w", text):
+            found += HEREDOC_HINT
+        found = found or check_outbound(tool, {"command": whole}, text, root)
+        if found:
+            return found
+    return None
 
 
 def main(stream=None, root=ROOT):

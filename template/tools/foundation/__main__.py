@@ -40,7 +40,7 @@ def unit_dir(root, unit):
 def check_all(root):
     """Problems in every unit's bundles (the gate)."""
     own = owners(root)
-    problems = [f"{p}: holds an age secret key (remove it from git history and replace the key)" for p in scan.secret_key_files(root)]
+    problems = [f"{p}: holds {kind} (remove it from git history and replace it)" for p, kind in scan.secret_files(root)]
     for d in sorted((Path(root) / seal.units_dir(root)).glob("*/")):
         problems += seal.check_sealed_folder(d)
         for name in seal.BUNDLES:
@@ -50,8 +50,15 @@ def check_all(root):
             age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
             # ROOT: the hook checks an export of the index, which has no .git
             if seal.reseal_pending(d, name) and not seal.ciphertext_from_main(ROOT, rel, age):
-                found.append(f"{d.name}/{name}: {age.name} changed but is not sealed to the current recipients (make approve, "
-                             "make unlock, make seal)")
+                if seal.missing_history(ROOT):
+                    said = seal.NO_HISTORY
+                else:
+                    said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal (after a merge: "
+                            "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where they refuse "
+                            "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
+                            f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
+                            f"{rel} {rel.removesuffix('.age')}.sealed-to")
+                found.append(f"{d.name}/{name}: {age.name} {said}")
             problems += found
     for warning in warn_all(root):  # here, not in the command: `make check` and the hook call this function
         print(f"warning: {warning}", file=sys.stderr)
@@ -74,15 +81,18 @@ def scan_words(root=ROOT):
     return words
 
 
-def report_range(base, head, remote=None):
+def report_range(base, head, main, remote=None):
+    """Scan the commits of base..head, and compare their bundles with those of `main`, where the range goes in the end."""
     try:
         problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
-    except history.HistoryError as e:
+        touched = history.commits(ROOT, base, head, remote, seal.BUNDLE_FILES)
+        problems += seal.stale_bundles(ROOT, main, touched, head)
+    except (history.HistoryError, seal.SealError) as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
-        print("refused, a commit in the range would publish data that is not allowed:", file=sys.stderr)
+        print("refused, a commit or tag in the range would publish data that is not allowed:", file=sys.stderr)
         print("\n".join(f"  {p}" for p in problems), file=sys.stderr)
-        print("Fix it in the history (rebase or amend), not with a new commit on top: the old commit would still be pushed.",
+        print("Fix it in the history (rebase or amend; make a tag again), not with a new commit on top: the old one would still be pushed.",
               file=sys.stderr)
     return 1 if problems else 0
 
@@ -101,16 +111,16 @@ def cmd_scan_push(args):
         _, local, ref, remote = fields
         if history.ZERO.fullmatch(local):
             continue  # a deletion pushes no commits
-        status |= report_range(remote, local, args.remote)
-        if scan.names_inventory_id(ref, ROOT):
-            print("refused: the branch or tag name holds an inventory id (never printed). Rename it, then push.", file=sys.stderr)
+        status |= report_range(remote, local, "refs/remotes/origin/main", args.remote)
+        for kind in scan.scan_name(re.sub("^refs/(?:heads|tags)/", "", ref), scan_words(), ROOT):
+            print(f"refused: the branch or tag name holds {kind} (never printed). Rename it, then push.", file=sys.stderr)
             status = 1
     return status
 
 
 def cmd_scan_range(args):
     """CI: the commits of a pull request or a push (base..head)."""
-    return report_range(args.base, args.head)
+    return report_range(args.base, args.head, args.base)  # not origin/main: after a push to main that is `head`
 
 
 def cmd_drift_rerender(_args):
@@ -371,7 +381,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0
-    except seal.SealError as e:
+    except (seal.SealError, OSError) as e:  # OSError: a full disk, a folder that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
 

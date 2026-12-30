@@ -39,11 +39,12 @@ def _match(pattern, path):
         else:
             out += re.escape(pattern[i])
             i += 1
-    return re.fullmatch(out, path) is not None
+    return re.fullmatch(out, path, re.S) is not None  # re.S: a file name may hold a newline
 
 
 def tracked(root):
-    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True, text=True,
+                         errors="surrogateescape").stdout  # a name need not be UTF-8
     return [p for p in out.split("\0") if p]
 
 

@@ -85,6 +85,15 @@ check)
         printf '%s\n' "$now" | diff "$manifest" - >&2  # the recorded template line shows as removed: ignore it
         exit 1
     fi
+    # git skips a hook that is not executable, without a word. Only in a checkout: a scratch copy may lie on a disk that runs nothing.
+    if [ -e .git ]; then
+        for path in $paths; do
+            case $path in
+            .githooks/chain|.githooks/manifest|.githooks/pyfind) ;;  # run with sh
+            .githooks/*) [ -x "$path" ] || { echo "manifest: $path is not executable, so git skips it: make install-git" >&2; exit 1; } ;;
+            esac
+        done
+    fi
     ;;
 *)
     echo "usage: manifest update [--force]|check" >&2

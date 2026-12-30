@@ -68,6 +68,11 @@ class Render(unittest.TestCase):
 
     def test_engine_project_passes_its_own_gate(self):
         dest = self.copy("demo", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "Add the foundation"], dest)
+        sh(["git", "clone", "-q", "--bare", str(dest), str(self.tmp / "origin.git")], self.tmp)
+        sh(["git", "remote", "add", "origin", str(self.tmp / "origin.git")], dest)
+        sh(["git", "fetch", "-q", "origin"], dest)  # as in every checkout of a real project, the gate finds an origin/main
         (self.tmp / "real").mkdir()
         (self.tmp / "link").symlink_to("real")
         with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "link")}):  # as on macOS
@@ -144,7 +149,7 @@ class Render(unittest.TestCase):
         self.assertIn('".gitattributes"', text)
         self.assertIn('"requirements*.in"', text)
         self.assertIn("owners = []", text)
-        sh(["make", "gate", f"PY={sys.executable}"], dest)
+        sh(["make", "check", f"PY={sys.executable}"], dest)
 
     def test_owners_come_from_a_question(self):
         dest = self.copy("demo", project_name="demo", owners="alpha, beta")
@@ -234,6 +239,7 @@ class Render(unittest.TestCase):
         self.assertIn("needs: [gate, lint-extra, drift-rerender]", ci)
         self.assertIn("if: always()", ci)
         self.assertIn("cancel-in-progress: true", ci)
+        self.assertIn("github.event_name == 'pull_request' && github.ref || github.sha }}\n", ci)  # a push to main is never cancelled
         self.assertIn("make lint-extra", ci)
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for needle in ("schedule:", "workflow_dispatch:", "pip-audit", "macos-latest", "make gate"):
@@ -409,7 +415,8 @@ class Render(unittest.TestCase):
         hook.write_text("#!/bin/sh\necho global-refusal >&2\nexit 1\n")
         hook.chmod(0o755)
         config = self.tmp / "gitconfig"
-        config.write_text(f"[core]\n\thooksPath = {global_hooks}\n")
+        config.write_text("[include]\n\tpath = included\n")
+        (self.tmp / "included").write_text(f"[core]\n\thooksPath = {global_hooks}\n")
         done = self.commit(dest, "Docs: a clean message", env={"GIT_CONFIG_GLOBAL": str(config)})
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("global-refusal", done.stderr)
@@ -547,6 +554,11 @@ class Render(unittest.TestCase):
         ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
         self.assertNotEqual(ranged.returncode, 0)
         self.assertIn("approval store", ranged.stderr)
+        self.hermetic(["git", "reset", "-q", "--hard", base], dest)
+        self.assertEqual(self.commit(dest, "Docs: x\n\n# units/a/unlocked/x").returncode, 0)  # the hook cannot tell whether git drops the line
+        kept = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
+        self.assertNotEqual(kept.returncode, 0)  # git kept it, so it is in the commit
+        self.assertIn("message: line 3: a path into a folder of unsealed data", kept.stderr)
 
     def test_range_scan_finds_a_key_added_in_a_binary_or_no_diff_file_and_removed_again(self):
         dest = self.hook_project()
@@ -621,6 +633,37 @@ class Render(unittest.TestCase):
         self.assertEqual(self.scan_push(dest, f"(delete) {'0' * 40} refs/heads/find-box-ab12 {head}").returncode, 0)  # removing it is fine
         self.assertNotEqual(self.commit(dest, "Docs: label box-ab12").returncode, 0)
         self.assertEqual(self.commit(dest, "Docs: label the boxes").returncode, 0)
+
+    def test_scan_push_reads_the_branch_or_tag_name_and_the_message_of_each_annotated_tag(self):
+        dest = self.hook_project()
+        (dest / ".git" / "info").mkdir(exist_ok=True)
+        (dest / ".git" / "info" / "scan-words").write_text("zebrafoo\ntag\n")
+        head, zero = self.hermetic(["git", "rev-parse", "HEAD"], dest).stdout.strip(), "0" * 40
+        for ref in ("refs/heads/fix-zebrafoo", "refs/tags/zebrafoo"):
+            done = self.scan_push(dest, f"HEAD {head} {ref} {zero}")
+            self.assertEqual(done.returncode, 1, ref)
+            self.assertIn("name holds a project word", done.stderr)
+            self.assertNotIn("zebrafoo", done.stderr)
+        token = "ghp_" + "a1B2c3D4" * 5
+        for name, message, target in (("v1", "a clean message", "HEAD"), ("v2", f"rotate\n\n# {token}", "HEAD"), ("v3", "outer", "v2"),
+                                      ("zebrafoo", "a clean message", "HEAD")):
+            self.hermetic(["git", "tag", "-a", "-m", message, "--cleanup=verbatim", name, target], dest)
+        for name, said in (("v1", ""), ("v2", "message: line 3: a GitHub token"), ("v3", "message: line 3: a GitHub token"),
+                           ("zebrafoo", "name: a project word")):
+            sha = self.hermetic(["git", "rev-parse", name], dest).stdout.strip()
+            done = self.scan_push(dest, f"{name} {sha} refs/tags/v9 {zero}")
+            self.assertEqual(done.returncode, 1 if said else 0, done.stderr)
+            self.assertIn(said, done.stderr)
+            self.assertNotIn(token, done.stderr)
+        (dest / "notes.md").write_text(token)
+        leak = self.hermetic(["git", "hash-object", "-w", "notes.md"], dest).stdout.strip()
+        for target in ("HEAD:policy.toml", "HEAD^{tree}", leak):  # a tag may name a file or a folder, which no commit brings
+            for kind in ((), ("-a", "-m", "a clean message")):
+                self.hermetic(["git", "tag", "-f", *kind, "thing", target], dest)
+                sha = self.hermetic(["git", "rev-parse", "thing"], dest).stdout.strip()
+                done = self.scan_push(dest, f"thing {sha} refs/tags/v9 {zero}")
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("put it on a commit", done.stderr)
 
     def test_scan_push_skips_a_deletion_and_scans_a_new_branch_and_a_force_push_that_was_never_fetched(self):
         dest = self.hook_project()
@@ -943,6 +986,16 @@ class Render(unittest.TestCase):
             self.assertIn(step, plan)
         lite = self.copy("litedemo", project_name="litedemo", with_engine="false")
         self.assertRegex((lite / "Makefile").read_text(), r"(?m)^gate: drift lint")
+
+    def test_only_a_typed_1_makes_seal_and_lock_give_up_data(self):
+        dest = self.copy("demo", project_name="demo")
+        for target, name in (("seal", "FORCE"), ("lock", "DISCARD")):
+            for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
+                with self.subTest(target=target, typed=typed, exported=exported):
+                    env = {k: v for k, v in os.environ.items() if k != name} | ({name: exported} if exported else {})
+                    plan = subprocess.run(["make", "-n", target, "B=human", *([] if typed is None else [f"{name}={typed}"])], cwd=dest, env=env,
+                                          capture_output=True, text=True, check=True).stdout
+                    self.assertEqual(f"--{name.lower()}" in plan, given, plan)
 
     def test_the_cli_entry_points_have_tests_in_every_project(self):
         dest = self.copy("demo", project_name="demo")
@@ -1381,6 +1434,10 @@ class HouseScanCompat(unittest.TestCase):
             self.assertEqual(scan(text, ["alarm"]), ["line 1: a project word"], text)
         for text in ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: Alarmist", "Docs: cityscapes"):
             self.assertEqual(scan(text, ["alarm", "city"]), [], text)
+        self.assertEqual(scan("Docs: x\n\nWe met on Elm\nStreet at noon", ["elm street"]), ["line 3: a project word"])  # a wrapped phrase
+        self.assertEqual(scan("Docs: x\n\nSeen by Dr.\nSmith", ["dr smith"]), ["line 3: a project word"])  # a period may end an abbreviation
+        for text in ("- elm\n- street sign", "The elm\n\nStreet signs", "Elm\n---\nStreet signs"):
+            self.assertEqual(scan(f"Docs: x\n\n{text}", ["elm street"]), [], text)
 
     def test_message_scan_leaves_the_file_scan_alone(self):
         self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])
