@@ -92,6 +92,8 @@ def setup_warnings(root):
     if not any(file.is_file() for file in guard.words_files(root)) and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
         yield (f"no {guard.words_files(root)[0]} on this computer: no scan looks for your private words "
                "(docs/keys-runbook.md, section 'A new computer')")
+    if not policy.answers()["private_files"]:  # what lies there on purpose must not go into a file that everybody may read
+        return
     ignored = guard.git_says(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ":(exclude).venv",
                              *(f":(glob,icase)**/{name}/**" for name in ("private", "originals")), limit=30).count("\0")
     if ignored:

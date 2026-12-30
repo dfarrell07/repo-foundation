@@ -251,6 +251,9 @@ class Render(unittest.TestCase):
         for name in ("2025/originals/w2.pdf", "private/a/b.md", ".venv/lib/private/x.py", "notes/private.md"):
             (dest / name).parent.mkdir(parents=True, exist_ok=True)
             (dest / name).write_text("x")
+        self.assertNotIn("ignores", said())  # the place for them while everybody may read the plain files
+        project = dest / "tools" / "foundation" / "project.toml"
+        project.write_text(project.read_text().replace("private_files = false", "private_files = true"))
         self.assertRegex(said(), r"warning: git ignores 2 file\(s\) ")
         self.assertNotIn("w2", said())
         self.assertNotIn("ignores", said(CI="true"))
