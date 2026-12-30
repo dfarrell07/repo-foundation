@@ -228,6 +228,19 @@ class Transcript(Base):
                                       *push("t5", "Urgent: look.", self.SENT)), "failed")
         self.assertEqual(self.verdict("no notice here"), "absent")
 
+    def test_a_result_for_the_second_push_does_not_stand_for_the_first(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+
+        def call(i):
+            return row("assistant", [{"type": "tool_use", "id": i, "name": "PushNotification", "input": {"message": "Urgent: look."}}])
+
+        def result(i, text, **extra):
+            return row("user", [{"type": "tool_result", "tool_use_id": i, "content": text, **extra}])
+        self.assertEqual(self.verdict(got, call("a"), call("b"), result("b", self.SENT), result("a", self.LOST, is_error=True)),
+                         "failed")
+        self.assertEqual(self.verdict(got, call("a"), call("b"), result("b", self.SENT)), "pending")
+        self.assertEqual(self.verdict(got, call("a"), call("b"), result("a", self.SENT), result("b", self.LOST)), "confirmed")
+
     def test_odd_records_never_confirm(self):
         got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
         odd = {"type": "tool_use", "id": ["x"], "name": "PushNotification", "input": "Urgent: look."}

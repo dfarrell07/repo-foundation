@@ -301,7 +301,7 @@ def transcript_push(path, notice_str, push):
     earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '') or ('absent', '')."""
     if not push:
         return ("absent", "")  # an empty string is "in" every message: it would confirm any push
-    seen_notice, pushes = False, set()
+    seen_notice, first = False, None  # first: the id of the first call of these words, the only one whose result counts
     escaped = notice_str.replace("/", "\\/")
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
@@ -310,8 +310,9 @@ def transcript_push(path, notice_str, push):
                     seen_notice = (notice_str in line or escaped in line) and _json(line) is not None
                     continue
                 kind, parts = _parts(line)
-                pushes |= {i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))}
-                for part in _results(kind, parts, pushes):
+                if first is None:
+                    first = next((i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))), None)
+                for part in _results(kind, parts, {first} if first else ()):
                     text = _result_text(part.get("content"))
                     if not part.get("is_error") and PUSH_CONFIRMED in text:
                         return ("confirmed", "")
