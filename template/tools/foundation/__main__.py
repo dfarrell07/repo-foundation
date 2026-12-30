@@ -170,18 +170,6 @@ def need_person():
         raise seal.SealError("this step is for a person at a terminal, with no agent program running")
 
 
-def identity_path(name):
-    chosen = os.environ.get(seal.IDENTITY_ENV)
-    if chosen:
-        return chosen
-    path = seal.config_dir() / f"identity-{name}.txt"
-    # The same person's key opens both bundles, so inventory needs no second copy of the identity file. The file only
-    # names the key (a YubiKey still asks for its touch at each unlock) and each bundle is still decrypted on its own.
-    if name == "inventory" and not path.exists():
-        path = seal.config_dir() / "identity-human.txt"
-    return str(path)
-
-
 def owner_bundles(unit):
     """The bundles a new key goes into: human, and inventory where the unit keeps one."""
     return [name for name in seal.BUNDLES if name == "human" or seal.paths(unit, name)[1].exists()]
@@ -217,11 +205,13 @@ def cmd_add_yubikey(args):
         raise seal.SealError("a YubiKey is a primary or a spare key")
     if args.owner not in owners():
         raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
+    rec = seal.paths(d, "human")[1]
+    entries = seal.parse_recipients(rec.read_text()) if rec.exists() else []
     print(f"Plug in only the key to enroll ({args.owner} {args.kind}). It will ask for a PIN, then a touch.")
-    key = seal.new_yubikey(f"{args.owner}-{args.kind}", args.serial)
+    key, identity = seal.new_yubikey(f"{args.owner}-{args.kind}", entries, args.serial)
     print(f"New recipient: {key}")
     print("Proving the new key: it must open a test message (PIN once, then a touch).")
-    seal.prove_key(key, ["-j", "yubikey"])  # the recipients file is written only after this succeeds
+    seal.prove_key(key, identity)  # the recipients file is written only after this succeeds
     if input(f"Type the last 8 characters ({key[-8:]}) to add it: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing added")
     names = owner_bundles(d)
@@ -263,20 +253,12 @@ def cmd_remove_key(args):
     print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
 
 
-def new_age_key():
-    """(age-keygen's output, the public key) of a new key."""
-    gen = seal.run_tool(["age-keygen"], capture_output=True, text=True)
-    pub = re.search(r"(?i)public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
-    if gen.returncode or not pub:
-        raise seal.SealError("age-keygen failed; nothing added")
-    return gen.stdout, pub.group(1)
-
-
 def cmd_recovery_key(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
     print("Run this on a computer that is offline, then switch it off or keep it offline until the paper is stored.")
-    made, pub = new_age_key()
+    rec = seal.paths(d, "human")[1]
+    made, pub = seal.new_age_key(seal.post_quantum(seal.parse_recipients(rec.read_text()) if rec.exists() else []))
     secret = seal.recovery_secret(made, pub)
     print("Choose a passphrase for the paper copy; keep it apart from the paper.")
     armored = seal.run_tool(["age", "-p", "-a"], input=(secret + "\n").encode(), stdout=subprocess.PIPE)
@@ -331,7 +313,7 @@ def cmd_seal(args):
 
 
 def cmd_unlock(args):
-    files = seal.unlock(unit_dir(ROOT, args.unit), args.bundle, identity_path(args.bundle), owners())
+    files = seal.unlock(unit_dir(ROOT, args.unit), args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
     print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
 
 

@@ -1,4 +1,4 @@
-"""Sealed bundles against the real `age` CLI with plain (software) keys; YubiKey steps are interactive and not run here."""
+"""Sealed bundles against the real `age` CLI with software keys. A stand-in plays age-plugin-yubikey; a real YubiKey is not needed."""
 
 import contextlib
 import fcntl
@@ -32,8 +32,74 @@ GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM":
 
 
 def keygen(path):
-    out = subprocess.run(["age-keygen", "-o", str(path)], capture_output=True, text=True, check=True)
+    for option in (["-pq=false"], []):  # a classic key, whatever this age makes by default; before 1.3.0 there is no option
+        out = subprocess.run(["age-keygen", *option, "-o", str(path)], capture_output=True, text=True)
+        if not out.returncode:
+            break
+    out.check_returncode()
     return re.search(r"(age1[a-z0-9]+)", out.stderr + out.stdout).group(1)
+
+
+# What the engine uses of age-plugin-yubikey: its options, its output and its half of age's plugin protocol. There is no cryptography in it:
+# the "sealed" file key is readable. The keys are the lines of the file $FAKE_YUBIKEY, which is the YubiKey that is plugged in.
+FAKE_PLUGIN = """#!{python}
+import base64, os, sys
+from pathlib import Path
+ALPHABET, key = "qpzry9x8gf2tvdw0s3jn54khce6mua7l", Path(os.environ["FAKE_YUBIKEY"])
+def bech32(hrp, data):
+    bits = "".join(f"{{b:08b}}" for b in data)
+    five = [int(bits[i:i + 5].ljust(5, "0"), 2) for i in range(0, len(bits), 5)]
+    def polymod(values):
+        chk = 1
+        for v in values:
+            top, chk = chk >> 25, (chk & 0x1FFFFFF) << 5 ^ v
+            for i, g in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
+                chk ^= g if top >> i & 1 else 0
+        return chk
+    pm = polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + five + [0] * 6) ^ 1
+    return hrp + "1" + "".join(ALPHABET[v] for v in five + [pm >> 5 * (5 - i) & 31 for i in range(6)])
+def show(name):
+    print(f"#       Serial: 1, Slot: 1\\n#         Name: {{name}}\\n#    Recipient: {{bech32('age1yubikey', name.encode())}}")
+    print(bech32("age-plugin-yubikey-", name.encode()).upper() + "\\n")
+def read():
+    line = sys.stdin.readline().split()[1:]
+    body = ""
+    while True:
+        part = sys.stdin.readline().strip()
+        body += part
+        if len(part) < 64:
+            return line, body
+def say(*words, body=""):
+    print("-> " + " ".join(words) + "\\n" + body, flush=True)
+args, held = sys.argv[1:], key.read_text().split() if key.exists() else []
+if args == ["--version"]:
+    print("age-plugin-yubikey 0.5.1")
+elif args[0] == "--generate":
+    held.append(args[args.index("--name") + 1] + f"-{{len(held)}}-{{key.name}}")
+    key.write_text("\\n".join(held))
+    show(held[-1])
+elif args == ["--identity"]:
+    [show(name) for name in held]
+else:
+    given = []
+    while (got := read())[0] != ["done"]:
+        given.append(got)
+    names = [line[1] for line, _ in given if line[0].startswith("add-")]
+    if args == ["--age-plugin=recipient-v1"]:
+        for (line, body) in given:
+            if line[0] == "wrap-file-key":
+                for name in names:
+                    say("recipient-stanza", "0", "piv-p256", name, body=body)
+                    read()
+    else:
+        mine = {{bech32("age1yubikey", n.encode()) for n in held if bech32("age-plugin-yubikey-", n.encode()).upper() in names}}
+        for (line, body) in given:
+            if line[0] == "recipient-stanza" and line[2] == "piv-p256" and line[3] in mine:
+                say("file-key", "0", body=body)
+                read()
+                break
+    say("done")
+"""
 
 
 def age_with_passphrase(argv, passphrase, stdout_path):
@@ -1519,23 +1585,90 @@ class Bundles(unittest.TestCase):
         replies = iter([b"locked", b"not the challenge"])
         with mock.patch.object(seal, "age", side_effect=lambda *a, **k: next(replies)):
             with self.assertRaises(seal.SealError) as caught:
-                seal.prove_key(self.keys["alpha"][1], ["-i", "x"])
+                seal.prove_key(self.keys["alpha"][1], "x")
         self.assertIn("something else", str(caught.exception))
 
-    def test_a_new_yubikey_recipient_must_be_a_yubikey_one(self):
-        plain = keygen(self.tmp / "plain.txt")
-        done = mock.Mock(returncode=0, stdout=f"Recipient: {plain}\n")
-        with mock.patch.object(seal, "run_tool", return_value=done):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.new_yubikey("alpha-primary")
-        self.assertIn("age1yubikey1", str(caught.exception))
-        done = mock.Mock(returncode=0, stdout="Recipient: age1yubikey1q" + "q" * 40 + "\n")
-        with mock.patch.object(seal, "run_tool", return_value=done) as ran:
-            self.assertTrue(seal.new_yubikey("alpha-primary", "123").startswith("age1yubikey1"))
-        self.assertEqual(ran.call_args.args[0][-2:], ["--serial", "123"])
-        for failed, said in ((mock.Mock(returncode=1, stdout=done.stdout), "plugin-yubikey failed"), (mock.Mock(returncode=0, stdout=""), "could not find")):
-            with mock.patch.object(seal, "run_tool", return_value=failed), self.assertRaisesRegex(seal.SealError, said):
-                seal.new_yubikey("alpha-primary")
+    def plugged_in(self, name):
+        """Plug in the stand-in YubiKey of that name, with the keys it was given before."""
+        tools = self.tmp / "bin"
+        if not tools.exists():
+            tools.mkdir()
+            (tools / seal.PLUGIN).write_text(FAKE_PLUGIN.format(python=sys.executable))
+            (tools / seal.PLUGIN).chmod(0o755)
+            os.environ["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"  # put back by env.stop
+        os.environ["FAKE_YUBIKEY"] = str(self.tmp / name)
+
+    def test_a_yubikey_from_its_enrolment_to_unlock(self):
+        self.policy_with_owners()
+        self.plugged_in("spare")
+        for answer in ("no", None):  # None: the characters that the question shows
+            with contextlib.nullcontext() if answer is None else self.assertRaisesRegex(seal.SealError, "not confirmed"):
+                self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [answer])
+        self.assertEqual(self.recipients_text().count("age1yubikey1"), 1)
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        self.assertEqual(seal.unlock(self.house, "human", None, OWNERS), ["codes.yml"])
+        seal.lock(self.house, "human")
+        self.plugged_in("another")
+        with self.assertRaisesRegex(seal.SealError, "no YubiKey with a key of this list is plugged in .*alpha primary, beta primary, alpha spare"):
+            seal.unlock(self.house, "human", None, OWNERS)
+
+    def test_the_plugin_is_asked_only_for_a_key_that_fits_the_list(self):
+        old, new = "age1yubikey1q" + "q" * 40, "age1tagpq1q" + "q" * 40
+        block = "#    Recipient: {}\nAGE-PLUGIN-YUBIKEY-1QQQ\n"
+        #         the list, the plugin's version, whether age knows post-quantum keys, the options, the key it prints or the refusal
+        cases = (([], "0.6.0", True, ["--type", "tagpq"], new), ([new], "1.0.0", True, ["--type", "tagpq"], new),
+                 ([old], "0.6.0", True, ["--type", "tag"], "age1tag1q" + "q" * 40), ([old], "0.5.1", False, ["--pin-policy", "once"], old),
+                 ([], "0.5.1", True, None, "0.5 cannot make a post-quantum key"), ([new], "?", True, None, "version unknown"),
+                 ([], "0.6.0", False, None, "age too old"), ([old], "0.6.0", False, None, "age too old"))
+        for listed, version, modern, options, outcome in cases:
+            made = []
+
+            def fake(cmd, *, _made=made, _version=version, _modern=modern, _printed=outcome, **_):
+                if cmd[0] == "age-keygen":
+                    return subprocess.CompletedProcess(cmd, not _modern, "", "public key: age1pq1" + "q" * 30 if _modern else "")
+                if cmd[1] == "--version":
+                    return subprocess.CompletedProcess(cmd, 0, f"{seal.PLUGIN} {_version}\n", "")
+                _made.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, block.format(_printed), "")
+
+            with self.subTest(listed=listed, version=version, modern=modern), mock.patch.object(seal, "run_tool", side_effect=fake):
+                entries = [("alpha", "primary", key) for key in listed]
+                if options:
+                    self.assertEqual(seal.new_yubikey("a", entries, "123"), (outcome, "AGE-PLUGIN-YUBIKEY-1QQQ"))
+                    self.assertEqual(made[0][2:4], options)
+                    self.assertEqual(made[0][-2:], ["--serial", "123"])
+                else:
+                    with self.assertRaisesRegex(seal.SealError, outcome):
+                        seal.new_yubikey("a", entries)
+                    self.assertEqual(made, [], "a slot was used")
+
+    def test_what_the_plugin_prints_is_checked(self):
+        for status, printed, said in ((1, "", "plugin-yubikey failed"), (0, "", "could not find"),
+                                      (0, "# Recipient: age1" + "q" * 40 + "\nAGE-PLUGIN-YUBIKEY-1QQQ\n", "not age1yubikey1")):
+            with mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), self.assertRaisesRegex(seal.SealError, said), \
+                    mock.patch.object(seal, "run_tool", return_value=mock.Mock(returncode=status, stdout=printed)):
+                seal.new_yubikey("alpha-primary", [])
+
+    def test_post_quantum_keys_seal_and_open_and_do_not_mix_with_classic_ones(self):
+        quantum = ("alpha", "primary", "age1tagpq1" + "q" * 30)
+        self.assertIn("age refuses to seal to", "\n".join(seal.check_recipients("human", [quantum, ("offline", "recovery", "age1" + "q" * 30)], [])))
+        self.assertEqual(seal.check_recipients("human", [quantum, ("offline", "recovery", "age1pq1" + "q" * 30)], ["alpha"]), [])
+        try:
+            made = [seal.new_age_key(True) for _ in range(3)]
+        except seal.SealError as e:
+            self.assertIn("age too old", str(e))
+            self.skipTest("this age is older than 1.3.0")
+        self.rec_path("human").write_text("".join(f"# {who}\n{key}\n" for who, (_, key) in
+                                                  zip(("alpha primary", "beta primary", "offline recovery"), made, strict=True)))
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
+        for printed, _ in made:
+            seal.lock(self.house, "human")
+            (self.tmp / "key.txt").write_text(printed)
+            self.assertEqual(seal.unlock(self.house, "human", self.tmp / "key.txt", OWNERS), ["codes.yml"])
 
     def run_cli_step(self, func, args, answers):
         """Call a key command of the CLI as a person at a terminal: its input() gets `answers`; returns what was asked."""
@@ -1543,7 +1676,8 @@ class Bundles(unittest.TestCase):
 
         def fake_input(prompt=""):
             asked.append(prompt)
-            return answers.pop(0)
+            answer = answers.pop(0)
+            return re.search(r"\((\w+)\)", prompt)[1] if answer is None else answer  # None: type what the question shows
 
         with mock.patch.object(cli, "ROOT", self.tmp), mock.patch.object(cli, "need_person"), \
                 mock.patch.object(cli, "owners", return_value=OWNERS), \
@@ -1557,18 +1691,18 @@ class Bundles(unittest.TestCase):
         args = mock.Mock(unit="x", kind="spare", owner="alpha", serial=None)
         events = []
         rec = self.house / "sealed" / "human.recipients"
-        with mock.patch.object(seal, "new_yubikey", return_value=key), \
+        with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), \
                 mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append("proof")):
             self.run_cli_step(cli.cmd_add_yubikey, args, [key[-8:]])
         self.assertEqual(events, ["proof"])
         self.assertIn(key, rec.read_text())
         before = rec.read_text()
-        with mock.patch.object(seal, "new_yubikey", return_value="age1yubikey1q" + "r" * 40), \
+        with mock.patch.object(seal, "new_yubikey", return_value=("age1yubikey1q" + "r" * 40, "x")), \
                 mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")):
             with self.assertRaises(seal.SealError):
                 self.run_cli_step(cli.cmd_add_yubikey, args, [])  # input is never reached: the answers list is empty
         self.assertEqual(rec.read_text(), before)
-        with mock.patch.object(seal, "new_yubikey", return_value="age1yubikey1q" + "s" * 40), mock.patch.object(seal, "prove_key"):
+        with mock.patch.object(seal, "new_yubikey", return_value=("age1yubikey1q" + "s" * 40, "x")), mock.patch.object(seal, "prove_key"):
             with self.assertRaises(seal.SealError):
                 self.run_cli_step(cli.cmd_add_yubikey, args, ["wrong"])
         self.assertEqual(rec.read_text(), before)
@@ -1693,7 +1827,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(self.bundle_problems(), [])
         self.assertEqual(cli.warn_all(self.tmp), [])
         key = "age1yubikey1q" + "q" * 40
-        with mock.patch.object(seal, "new_yubikey", return_value=key), mock.patch.object(seal, "prove_key"):
+        with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), mock.patch.object(seal, "prove_key"):
             self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [key[-8:]])
         self.assertIn(key, self.recipients_text())
         self.assertFalse(self.rec_path().exists())
@@ -1706,7 +1840,7 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         self.with_inventory()
         key = "age1yubikey1q" + "q" * 40
-        with mock.patch.object(seal, "new_yubikey", return_value=key), mock.patch.object(seal, "prove_key"):
+        with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), mock.patch.object(seal, "prove_key"):
             self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [key[-8:]])
         self.assertIn(key, self.recipients_text("human"))
         self.assertIn(key, self.recipients_text("inventory"))
@@ -1740,15 +1874,6 @@ class Bundles(unittest.TestCase):
         found = [p for p in cli.check_all(self.tmp) if "its keys differ" in p]
         self.assertEqual(len(found), 1)
         self.assertIn("x/inventory: its keys differ from the human bundle's", found[0])
-
-    def test_inventory_uses_the_human_identity_file_unless_it_has_its_own(self):
-        cfg = seal.config_dir()
-        cfg.mkdir(parents=True, exist_ok=True)
-        with mock.patch.dict(os.environ):
-            os.environ.pop(seal.IDENTITY_ENV, None)
-            self.assertEqual(cli.identity_path("inventory"), str(cfg / "identity-human.txt"))
-            (cfg / "identity-inventory.txt").write_text("x\n")
-            self.assertEqual(cli.identity_path("inventory"), str(cfg / "identity-inventory.txt"))
 
     def test_backup_and_verify_cover_inventory(self):
         self.policy_with_owners()
@@ -1955,9 +2080,9 @@ class Bundles(unittest.TestCase):
             self.run_cmd_recovery_key(wrong)
 
     def test_a_new_key_must_open_a_test_message_before_it_is_added(self):
-        seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["alpha"][0])])
+        seal.prove_key(self.keys["alpha"][1], self.keys["alpha"][0].read_text())
         with self.assertRaises(seal.SealError) as caught:
-            seal.prove_key(self.keys["alpha"][1], ["-i", str(self.keys["beta"][0])])  # the identity is another key's
+            seal.prove_key(self.keys["alpha"][1], self.keys["beta"][0].read_text())  # the identity is another key's
         self.assertIn("nothing was added", str(caught.exception))
 
     def test_a_key_that_decrypts_to_something_else_is_refused_by_the_comparison(self):
@@ -1966,7 +2091,7 @@ class Bundles(unittest.TestCase):
             return b"ciphertext" if "-r" in args else b"another message"
 
         with mock.patch.object(seal, "age", side_effect=fake_age), self.assertRaises(seal.SealError) as caught:
-            seal.prove_key("age1" + "q" * 30, ["-i", "x"])
+            seal.prove_key("age1" + "q" * 30, "x")
         self.assertIn("returned something else", str(caught.exception))
         seen = []
 
@@ -1977,7 +2102,7 @@ class Bundles(unittest.TestCase):
             return seen[0]
 
         with mock.patch.object(seal, "age", side_effect=honest_age):
-            seal.prove_key("age1" + "q" * 30, ["-i", "x"])  # the same message back: accepted
+            seal.prove_key("age1" + "q" * 30, "x")  # the same message back: accepted
 
 
 class UnitFolder(unittest.TestCase):
@@ -2082,21 +2207,33 @@ class Pure(unittest.TestCase):
             cli.need_person()
 
     def test_missing_tools_are_a_clear_error_not_a_traceback(self):
+        for system, brew, said in (("darwin", None, "brew install age"), ("linux", "/x/brew", "brew install age"),
+                                   ("linux", None, "docs/keys-runbook.md, section 'A new computer'")):
+            with mock.patch.object(sys, "platform", system), mock.patch.object(shutil, "which", return_value=brew):
+                self.assertIn(said, seal.get_tools())
         with mock.patch.object(seal.subprocess, "run", side_effect=FileNotFoundError("x")):
             with self.assertRaises(seal.SealError) as caught:
-                seal.new_yubikey("a-primary")
-            self.assertIn("age-plugin-yubikey is not installed (brew install", str(caught.exception))
+                seal.new_yubikey("a-primary", [])
+            self.assertIn("age-plugin-yubikey is not installed (", str(caught.exception))
             with self.assertRaises(seal.SealError) as caught:
                 seal.age(["-d"])
-            self.assertIn("age is not installed (brew install", str(caught.exception))
+            self.assertIn("age is not installed (", str(caught.exception))
             with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir"):
                 with self.assertRaises(seal.SealError) as caught, contextlib.redirect_stdout(io.StringIO()):
                     cli.cmd_recovery_key(mock.Mock(house="x"))
-                self.assertIn("age-keygen is not installed (brew install", str(caught.exception))
+                self.assertIn("age-keygen is not installed (", str(caught.exception))
+    def test_an_age_that_does_not_know_the_keys_of_a_list_is_named_as_too_old(self):
+        for name, old in (("tagpq", True), ("tag", True), ("pq", True), ("yubikey", False)):
+            said = f"age: error: {name} plugin: couldn't start plugin: exec: \"age-plugin-{name}\": executable file not found in $PATH"
+            with mock.patch.object(seal.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", said.encode())):
+                with self.assertRaises(seal.SealError) as caught:
+                    seal.age(["-r", f"age1{name}1"], b"x")
+                self.assertEqual("this age is too old" in str(caught.exception), old, name)
+
     def test_serial_must_be_digits(self):
         for bad in ("12 --x", "abc", "1;2", ""):
             with self.assertRaises(seal.SealError) as caught:
-                seal.new_yubikey("a-primary", bad)
+                seal.new_yubikey("a-primary", [], bad)
             self.assertIn("serial", str(caught.exception))
 
     def test_owners_from_policy_must_be_lowercase_letters(self):

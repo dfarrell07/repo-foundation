@@ -29,7 +29,8 @@ from .guard import CONFIG_ENV, ENV_PREFIX, PROJECT, load_policy
 BUNDLES = ("human", "inventory")
 KINDS = ("primary", "spare", "recovery")
 MAGIC = b"age-encryption.org/v1"
-RECIPIENT = re.compile(r"age1[a-z0-9]{20,}")  # age1... and age1yubikey1...; the bech32 charset is lowercase and digits
+RECIPIENT = re.compile(r"age1[a-z0-9]{20,}")  # the bech32 charset is lowercase and digits
+POST_QUANTUM = ("age1tagpq1", "age1pq1")  # of a YubiKey and of a software key; every other age1... key is classic
 STANZA = re.compile(rb"^-> (\S+)", re.M)
 MAX_FILE_MIB = 5
 MAX_FILES = 2000
@@ -37,7 +38,7 @@ AGENT_PROCESSES = ("claude", "codex", "agy", "gemini")
 LAUNCHERS = ("node", "nodejs", "npm", "npx", "bun", "bunx", "deno", "python", "pnpm", "yarn", "env", "uv", "uvx", "pipx")
 LAUNCHER_PATTERN = re.compile(r"python[0-9.]*")  # python, python3, python3.12
 IGNORED_FILES = (".DS_Store",)  # plus editor swap and backup files, see ignored()
-BREW = {"age": "age", "age-keygen": "age", "age-plugin-yubikey": "age-plugin-yubikey"}
+PLUGIN = "age-plugin-yubikey"
 
 
 class SealError(Exception):
@@ -112,6 +113,8 @@ def check_recipients(name, entries, owners):
     keys = [k for _, _, k in entries]
     if len(set(keys)) != len(keys):
         problems.append(f"{name}: a recipient is listed twice")
+    if len({k.startswith(POST_QUANTUM) for k in keys}) > 1:
+        problems.append(f"{name}: post-quantum (age1tagpq1..., age1pq1...) and classic keys in one list, which age refuses to seal to")
     for owner in owners:
         if not any(o == owner and kind == "primary" for o, kind, _ in entries):
             problems.append(f"{name}: no primary key for {owner}")
@@ -119,6 +122,12 @@ def check_recipients(name, entries, owners):
         problems.append(f"{name}: one recovery key is required (two only while replacing the paper)")
     problems += [f"{name}: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
     return problems
+
+
+def post_quantum(entries):
+    """Whether the next key of a list is post-quantum: like the keys that are in it, since age seals to one sort only. Yes in a new list:
+    what is published now can still be opened when a computer breaks the classic keys."""
+    return all(key.startswith(POST_QUANTUM) for _, _, key in entries)
 
 
 def reseal_pending(unit, name):
@@ -471,12 +480,19 @@ def write_tree(directory, files):
 
 # --- age -----------------------------------------------------------------------------------------------------------
 
+def get_tools():
+    """How to install or update age and its plugin on this computer."""
+    if sys.platform == "darwin" or shutil.which("brew"):
+        return f"brew install age {PLUGIN}, or brew upgrade age {PLUGIN}"
+    return f"age 1.3.0 and {PLUGIN} 0.6.0 or newer: docs/keys-runbook.md, section 'A new computer'"
+
+
 def run_tool(cmd, **kwargs):
     """subprocess.run for age tools: a missing program is a plain message, not a traceback."""
     try:
         return subprocess.run(cmd, **kwargs)
     except FileNotFoundError as e:
-        raise SealError(f"{cmd[0]} is not installed (brew install {BREW.get(cmd[0], cmd[0])})") from e
+        raise SealError(f"{cmd[0]} is not installed ({get_tools()})") from e
 
 
 def age(args, data=None, interactive=False):
@@ -487,7 +503,10 @@ def age(args, data=None, interactive=False):
     except subprocess.TimeoutExpired as e:
         raise SealError("age timed out (a YubiKey waiting for a touch or a PIN?)") from e
     if done.returncode:
-        raise SealError("age failed: " + (done.stderr or b"see the message above").decode(errors="replace").strip()[:300])
+        said = (done.stderr or b"see the message above").decode(errors="replace").strip()[:300]
+        if re.search(r"age-plugin-(tag|tagpq|pq)\b", said):  # age before 1.3.0 looks for a plugin of that name
+            said += f" (this age is too old for the keys of this list; {get_tools()})"
+        raise SealError(f"age failed: {said}")
     return done.stdout
 
 
@@ -858,8 +877,8 @@ def seal(unit, name, owners, force=False):
 
 @locked
 def unlock(unit, name, identity, owners):
-    """Decrypt the bundle into unlocked/<name>/ with an identity file (a plain age identity, or one printed by
-    `age-plugin-yubikey --identity`). Refused while an agent program runs."""
+    """Decrypt the bundle into unlocked/<name>/ with the YubiKey that is plugged in (`identity` None), or with an identity file (the
+    paper's key). Refused while an agent program runs."""
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_symlinks(unit, plain)
     refuse_unmerged(unit, name)
@@ -875,10 +894,16 @@ def unlock(unit, name, identity, owners):
         raise SealError(f"{rec.name} changed or was never approved on this computer: verify its keys, then make approve")
     if plain.exists():
         raise SealError(f"{plain} is already unlocked (make lock first)")
-    if not Path(identity).is_file():
-        raise SealError(f"no identity file at {identity}")
+    if identity is not None and not Path(identity).is_file():
+        raise SealError(f"no identity file at {identity} (unset {IDENTITY_ENV} to use the YubiKey that is plugged in)")
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
-    files = unpack(age(["-d", "-i", str(identity)], cipher, interactive=True))
+    if identity is None:
+        names = [line for line, _ in plugged_in(parse_recipients(rec.read_text()))]
+        with identity_file(*names) as made:
+            blob = age(["-d", "-i", made], cipher, interactive=True)
+    else:
+        blob = age(["-d", "-i", str(identity)], cipher, interactive=True)
+    files = unpack(blob)
     private_dir(plain.parent)
     os.chmod(plain.parent, 0o700)
     exclude_from_backup(plain.parent)  # before any plaintext is written
@@ -993,21 +1018,74 @@ def verify_backup(dest, root=None):
     return len(lines)
 
 
-def new_yubikey(name, serial=None):
-    """Run age-plugin-yubikey --generate (PIN once, touch always) and return the new public recipient. Interactive."""
+def new_age_key(quantum):
+    """(age-keygen's output, the public key) of a new software key."""
+    gen = run_tool(["age-keygen", f"-pq={str(quantum).lower()}"], capture_output=True, text=True)  # its default changed in age 1.4.0
+    if gen.returncode and not quantum:
+        gen = run_tool(["age-keygen"], capture_output=True, text=True)  # before age 1.3.0: no such option, and classic keys only
+    pub = re.search(r"(?i)public key: (age1[a-z0-9]+)", gen.stderr + gen.stdout)
+    if gen.returncode or not pub or pub[1].startswith(POST_QUANTUM) != quantum:
+        raise SealError(f"age-keygen made no {'post-quantum' if quantum else 'classic'} key; nothing added (age too old? {get_tools()})")
+    return gen.stdout, pub[1]
+
+
+def yubikey_type(entries):
+    """(the plugin's options, the start of the public key it will print) for a key that fits this list. Asked before the plugin takes one
+    of the YubiKey's 20 slots: 0.6.0 brought two new sorts of keys, which age reads since 1.3.0, and no longer makes the old one."""
+    quantum = post_quantum(entries)
+    said = run_tool([PLUGIN, "--version"], capture_output=True, text=True).stdout
+    version = re.search(r"(\d+)\.(\d+)", said)
+    if version and (int(version[1]), int(version[2])) >= (0, 6):
+        new_age_key(True)  # thrown away: an age that makes one also seals to both new sorts
+        return (["--type", "tagpq"], "age1tagpq1") if quantum else (["--type", "tag"], "age1tag1")
+    if quantum:
+        raise SealError(f"{PLUGIN} {version[0] if version else '(version unknown)'} cannot make a post-quantum key, and this list takes no "
+                        f"other; nothing was made ({get_tools()})")
+    return [], "age1yubikey1"
+
+
+def yubikey_identities(printed):
+    """[(identity line, the public keys named above it)] from the plugin's output. The line says which key to use and is no secret."""
+    return [(m[2], RECIPIENT.findall(m[1])) for m in re.finditer(r"((?:^#.*\n)+)(AGE-PLUGIN-YUBIKEY-1[A-Z0-9]+)$", printed, re.M)]
+
+
+def plugged_in(entries):
+    """The identities of the YubiKeys that are plugged in, for the keys that are in this list: the owner keeps no identity file, which would
+    have to be written again for each new key and computer."""
+    done = run_tool([PLUGIN, "--identity"], stdout=subprocess.PIPE, text=True)
+    listed = {key for _, _, key in entries}
+    found = [(line, key) for line, keys in yubikey_identities(done.stdout) for key in keys if key in listed]
+    if done.returncode or not found:
+        names = ", ".join(f"{owner} {kind}" for owner, kind, _ in entries if kind != "recovery")
+        raise SealError(f"no YubiKey with a key of this list is plugged in ({names}). If one is, its key may need a newer {PLUGIN} "
+                        f"({get_tools()})")
+    return found
+
+
+@contextlib.contextmanager
+def identity_file(*lines):
+    with tempfile.NamedTemporaryFile("w", prefix="identity-") as f:
+        f.write("\n".join(lines) + "\n")
+        f.flush()
+        yield f.name
+
+
+def new_yubikey(name, entries, serial=None):
+    """Run age-plugin-yubikey --generate (PIN once, touch always). Returns (public key, identity line). Interactive."""
     if serial is not None and not re.fullmatch(r"[0-9]+", serial):
         raise SealError("--serial is the digits printed on the YubiKey")
-    cmd = ["age-plugin-yubikey", "--generate", "--pin-policy", "once", "--touch-policy", "always", "--name", name]
+    options, start = yubikey_type(entries)
+    cmd = [PLUGIN, "--generate", *options, "--pin-policy", "once", "--touch-policy", "always", "--name", name]
     if serial:
         cmd += ["--serial", serial]
     done = run_tool(cmd, stdout=subprocess.PIPE, text=True)
     if done.returncode:
         raise SealError("age-plugin-yubikey failed (key plugged in? slot free?)")
-    found = RECIPIENT.findall(done.stdout)
+    found = [(key, line) for line, keys in yubikey_identities(done.stdout) for key in keys]
     if len(found) != 1:
-        raise SealError("could not find the new recipient in the plugin's output")
-    if not found[0].startswith("age1yubikey1"):
-        raise SealError("the plugin printed a recipient that is not an age1yubikey1... key; nothing was added")
+        raise SealError("could not find the new key in the plugin's output; nothing was added")
+    if not found[0][0].startswith(start):
+        raise SealError(f"the plugin printed a key that is not {start}...; nothing was added")
     return found[0]
 
 
@@ -1086,7 +1164,7 @@ def recovery_secret(keygen_output, public_key):
     """The one secret line of age-keygen's output, checked: an empty or doubled secret, or one whose public key is not
     `public_key` (age-keygen -y), is refused before anything is printed on paper or added to a file."""
     found = [ln.strip() for ln in keygen_output.splitlines() if ln.startswith("AGE-SECRET-KEY-")]
-    if len(found) != 1 or not re.fullmatch(r"AGE-SECRET-KEY-1[A-Z0-9]{20,}", found[0]):
+    if len(found) != 1 or not re.fullmatch(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{20,}", found[0]):
         raise SealError("age-keygen printed no usable secret key; nothing was printed or added")
     derived = run_tool(["age-keygen", "-y"], input=(found[0] + "\n").encode(), capture_output=True)
     if derived.returncode or derived.stdout.decode(errors="replace").strip() != public_key:
@@ -1139,15 +1217,15 @@ def policy_without_owner(root, owner):
     raise SealError("policy.toml has no single-line `owners = [...]` with that name under [keys]; edit it by hand")
 
 
-def prove_key(recipient, identity_args):
-    """Encrypt a random challenge to `recipient` and decrypt it with the key itself (`identity_args`: age's `-i FILE` or
-    `-j yubikey`, which asks for the PIN and a touch). Raises unless the key returns the challenge: a recipient that cannot
-    decrypt would lock its owner out once data is sealed to it."""
+def prove_key(recipient, identity):
+    """Seal a random test message to `recipient` and open it with the key itself (`identity`: its identity line; a YubiKey asks for the PIN
+    and a touch). Raises unless the message comes back: a key that cannot open would lock its owner out once data is sealed to it."""
     challenge = os.urandom(24).hex().encode()
     locked_challenge = age(["-r", recipient], challenge)
     try:
-        opened = age(["-d", *identity_args], locked_challenge, interactive=True)
+        with identity_file(identity) as made:
+            opened = age(["-d", "-i", made], locked_challenge, interactive=True)
     except SealError as e:
-        raise SealError(f"the new key could not decrypt a test message ({e}); nothing was added") from e
+        raise SealError(f"the key could not open a test message ({e}); nothing was added") from e
     if opened != challenge:
-        raise SealError("the new key returned something else than the test message; nothing was added")
+        raise SealError("the key returned something else than the test message; nothing was added")

@@ -91,6 +91,12 @@ Keys:
   like a classic one; before, only a commit message was stopped.
 - The `agent` bundle and `make agent-key` are gone: the guard never let an agent open it. Delete `sealed/agent.*` files (`make check` names
   them) and the agent key in the vault; take over the changed line in `AGENTS.md` (rule 8) and the removed one in `.claude/settings.json`.
+- `make add-yubikey` works: its proof asked the plugin for a "default" identity, which no version of age-plugin-yubikey has, so it failed after
+  the key was made. It also accepts the keys that age-plugin-yubikey 0.6.0 makes, and checks both tools before it uses a slot.
+- New lists of keys are post-quantum, the paper key too, and need age 1.3.0 and age-plugin-yubikey 0.6.0 on every computer that seals. A list
+  that has classic keys goes on with classic ones, since age does not seal to both.
+- `make unlock` finds the YubiKey that is plugged in by itself: `identity-*.txt` in the config folder is no longer read (delete it).
+  `<PREFIX>_IDENTITY=<file>` still names a key file, for the paper key.
 
 ## v0.5.8 (from v0.5.7)
 
