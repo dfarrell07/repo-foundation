@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools
 
 from foundation import drift, owned, policy  # noqa: E402
 
-FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^\[files\]\n(?:(?!\[).*\n)*", re.MULTILINE)
-RULE = re.compile(r"^([a-z][a-z-]*):(?!=).*\n((?:\t.*\n)+)", re.MULTILINE)
+FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^[ \t]*\[ *files *\][ \t]*(?:#.*)?\n(?:(?![ \t]*\[).*\n)*", re.MULTILINE)
+RULE = re.compile(r"^([a-z][a-z-]*):(?!=)((?:.*\\\n)*.*)\n((?:\t.*\n)+)", re.MULTILINE)
 
 
 def carry_over(root, old, new, notes):
@@ -77,19 +77,36 @@ def own_lists(mine, old, new, notes):
     text = FILES.sub(lambda _: section, mine, count=1)
     if tomllib.loads(text) != {**data, "files": lists}:
         notes.append("policy.toml: [files] still repeats the shared lists of tools/foundation/policy.py; an owner may cut them")
+        if refused:
+            notes.append(f"policy.toml: every project may track {', '.join(refused)} now, which this one had taken out: an owner who still "
+                         "refuses that adds it to `deny`")
         return mine, old
     notes.append("policy.toml: [files] keeps the project's own patterns; those of every project are in tools/foundation/policy.py")
     return text, FILES.sub(lambda _: empty, old, count=1)
 
 
+def needs(head):
+    """The prerequisites in the first line of a rule, without its comment."""
+    return head.partition("#")[0].replace("\\\n", " ").split()
+
+
 def own_targets(mine, old, new, notes):
     """Makefile: the project's variables and targets, without the recipes and lines of the old template."""
-    shared = {rule[1]: rule[2] for rule in RULE.finditer(old)}
-    lost = [rule[1] for rule in RULE.finditer(mine) if rule[1] in shared and rule[2] != shared[rule[1]]]
-    if lost:
-        notes.append(f"Makefile: the shared recipe replaced the project's own for {', '.join(lost)}")
+    shared = {name: (needs(head), recipe) for name, head, recipe in RULE.findall(old)}
+    kept = []
+    for name, head, recipe in RULE.findall(mine):
+        if name not in shared:
+            continue
+        own = [need for need in needs(head) if need not in shared[name][0]]
+        if own:  # what make runs before the shared recipe
+            kept.append(f"{name}: {' '.join(own)}\n")
+            notes.append(f"Makefile: `{kept[-1].strip()}` stays, as a line without a recipe")
+        if recipe != shared[name][1]:
+            lost = [line.strip() for line in recipe.splitlines() if line not in shared[name][1].splitlines()]
+            notes.append(f"Makefile: the shared recipe replaced the project's own for {name}"
+                         + (", which had: " + "; ".join(f"`{line[:120]}`" for line in lost) if lost else ""))
     lines = {line for line in old.splitlines(keepends=True) if line.strip() and not line.startswith("\t")}
     rest = RULE.sub(lambda rule: "" if rule[1] in shared else rule[0], mine)
     rest = "".join(line for line in rest.splitlines(keepends=True) if line not in lines)
-    rest = re.sub(r"\n{3,}", "\n\n", rest).strip("\n")
+    rest = re.sub(r"\n{3,}", "\n\n", rest + "\n" + "".join(kept)).strip("\n")
     return new.replace("include foundation.mk\n", f"{rest}\n\ninclude foundation.mk\n"), new

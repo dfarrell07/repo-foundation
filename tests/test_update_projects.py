@@ -12,6 +12,9 @@ from pathlib import Path
 
 from tests.test_render import COPIER, ROOT, git_init, sh, snapshot_template
 
+sys.path.insert(0, str(ROOT / "scripts"))
+import first_move  # noqa: E402
+
 GH = '''#!{python}
 import base64, datetime, json, subprocess, sys
 from pathlib import Path
@@ -713,6 +716,29 @@ class UpdateProjects(unittest.TestCase):
         checks.reverse()
         self.assertEqual({k: flat(v) if "rules" in v else v for k, v in now.items()},
                          {k: flat(v) if "rules" in v else v for k, v in strict.items()})
+
+
+class FirstMove(unittest.TestCase):
+    """What the one move of an old project makes of its own lines."""
+    MAKE = "PY ?= python3\n\ncheck: base ## checks\n\t$(PY) check\n\ntest: ## tests\n\t$(PY) test\n\ninclude foundation.mk\n"
+
+    def test_a_projects_own_prerequisites_and_recipe_lines_are_kept_or_named(self):
+        notes = []
+        mine = self.MAKE.replace("check: base", "check: words base \\\n  names").replace("\t$(PY) test\n", "\t$(PY) test\n\techo mine\n")
+        text, _ = first_move.own_targets(mine + "words:\n\techo words\n", self.MAKE, "# new\n\ninclude foundation.mk\n", notes)
+        self.assertEqual(text, "# new\n\nwords:\n\techo words\n\ncheck: words names\n\ninclude foundation.mk\n")
+        self.assertEqual(notes, ["Makefile: `check: words names` stays, as a line without a recipe",
+                                 "Makefile: the shared recipe replaced the project's own for test, which had: `echo mine`"])
+
+    def test_a_kind_of_file_that_the_project_refused_stays_refused_or_is_named(self):
+        old = '[repo]\nname = "x"\n\n[files]\nallow = ["*.md", "*.yaml"]\ndeny = []\n\n[scan]\nwords = []\n'
+        new = old.replace('"*.md", "*.yaml"', "")
+        for header in ("[files]", "[files]  # what may be tracked", "  [ files ]"):
+            text, _ = first_move.own_lists(old.replace(', "*.yaml"', "").replace("[files]", header), old, new, [])
+            self.assertEqual(tomllib.loads(text)["files"], {"allow": [], "deny": ["*.yaml"]}, header)
+        notes, odd = [], 'files = {allow = ["*.md"], deny = []}\n[repo]\nname = "x"\n[scan]\nwords = []\n'
+        first_move.own_lists(odd, old, new, notes)
+        self.assertIn("every project may track *.yaml now, which this one had taken out", notes[-1])
 
 
 if __name__ == "__main__":
