@@ -80,6 +80,8 @@ Newly refused by the gate, the commit hook and CI:
   `.venv/`, and an `allow` list that lets every file in.
 - A file or folder in `tools/foundation/` that is not the template's.
 - A private key block or an AWS, GitHub or Slack token in a tracked file. The scan of a push and of CI looks for them in every diff too.
+- In `sealed/`: a list of keys with a comment that the tool does not write, and an `.age` or `.sealed-to` file that carries text beside what
+  it does. A project's own check of the same can go.
 - In CI also: a move of `_commit` in `.copier-answers.yml` to anything but a newer release, any line there that is not a plain
   `key: value`, and a missing `shellcheck`.
 

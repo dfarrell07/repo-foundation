@@ -22,6 +22,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import zlib
 from pathlib import Path
 
 from . import policy
@@ -31,6 +32,11 @@ BUNDLES = ("human", "inventory")
 KINDS = ("primary", "spare", "recovery")
 MAGIC = b"age-encryption.org/v1"
 RECIPIENT = re.compile(r"age1[a-z0-9]{20,}")  # the bech32 charset is lowercase and digits
+LABEL = re.compile(rf"# ([a-z]+) ({'|'.join(KINDS)})")
+REMOVED = re.compile(rf"# removed [a-z]+ (?:{'|'.join(KINDS)})(?: [0-9a-f]{{4}}){{5}}")  # as removed_mark writes it
+SEALED_TO = re.compile(rb"[0-9a-f]{64} [0-9a-f]{64}\n")
+AGE_HEAD = re.compile(rb"age-encryption\.org/v1\n"
+                      rb"(?:-> [\x21-\x7e ]{1,2048}\n(?:[A-Za-z0-9+/]{64}\n)*[A-Za-z0-9+/]{0,63}\n)+--- [A-Za-z0-9+/]{43}\n")
 POST_QUANTUM = ("age1tagpq1", "age1pq1")  # of a YubiKey and of a software key; every other age1... key is classic
 STANZA = re.compile(rb"^-> (\S+)", re.M)
 MAX_FILE_MIB = 5
@@ -101,21 +107,19 @@ def paths(unit, name):
 
 
 def parse_recipients(text):
-    """[(owner, kind, key)] from a recipients file. Every key line needs a `# <owner> <kind>` comment just above it."""
-    out, label = [], None
-    for n, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        if line.startswith("#"):
-            label = line[1:].split()
-            continue
-        if not RECIPIENT.fullmatch(line):
-            raise SealError(f"recipients line {n} is not an age public key")
-        if not label or len(label) != 2 or label[1] not in KINDS:
-            raise SealError(f"recipients line {n}: put `# <owner> <{'|'.join(KINDS)}>` on the line above the key")
-        out.append((label[0].lower(), label[1], line))
-        label = None
+    """[(owner, kind, key)] from a list of keys. What this tool does not write is refused: a comment may carry a private fact."""
+    said = f"a list holds its keys, each under a line `# <owner> <{'|'.join(KINDS)}>`, and what make remove-key notes there, nothing else"
+    out, label, n = [], None, 0
+    for n, line in enumerate(map(str.strip, text.splitlines()), 1):
+        if label and RECIPIENT.fullmatch(line):
+            out.append((*label.groups(), line))
+            label = None
+        elif not label and LABEL.fullmatch(line):
+            label = LABEL.fullmatch(line)
+        elif line and not REMOVED.fullmatch(line):
+            raise SealError(f"recipients line {n}: {said}")
+    if label:
+        raise SealError(f"recipients line {n}: {said}")
     return out
 
 
@@ -331,6 +335,15 @@ def stanza_count(ciphertext):
     return len([t for t in STANZA.findall(head) if not t.endswith(b"-grease")])
 
 
+def is_ciphertext(data):
+    """Whether age can have made this of a tar: its head, then a body of the right length, no part of which compresses, as text does."""
+    head = AGE_HEAD.match(data)
+    body = data[head.end():] if head else b""
+    size = len(body) - 16 - -(-(len(body) - 16) // 65552) * 16  # a nonce, then 16 bytes for each 64 KiB of the tar
+    parts = [*range(0, len(body) - 1023, 1024), len(body) - 1024]
+    return size > 0 and size % tarfile.RECORDSIZE == 0 and all(len(zlib.compress(body[at:at + 1024])) >= 1024 for at in parts)
+
+
 SEALED_SUFFIXES = (".age", ".recipients", ".sealed-to")
 
 
@@ -364,6 +377,9 @@ def check_sealed_folder(unit):
             problems.append(f"{where}/sealed/{rel}: the bundles are {' and '.join(BUNDLES)}, and no command opens this one: remove it")
         elif p.name.endswith(".age") and not p.read_bytes().startswith(MAGIC):
             problems.append(f"{where}/sealed/{rel}: {p.name} is not an age file (no age header)")
+        elif (p.suffix == ".age" and not is_ciphertext(p.read_bytes())
+              or p.suffix == ".sealed-to" and not SEALED_TO.fullmatch(p.read_bytes())):
+            problems.append(f"{where}/sealed/{rel}: holds something that the sealing tool does not write")
     return problems
 
 

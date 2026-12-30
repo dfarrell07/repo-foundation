@@ -386,7 +386,7 @@ class Bundles(unittest.TestCase):
         self.rec_path("human").unlink()
         self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: human.age without human.recipients"])
         seal.paths(self.house, "human")[1].write_text("not a key\n")
-        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "line 1 is not an age public key")
+        self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "recipients line 1: a list holds its keys")
 
     def test_a_recipient_is_added_only_once_with_a_known_kind_and_a_plain_owner_name(self):
         before = self.recipients_text()
@@ -1105,6 +1105,32 @@ class Bundles(unittest.TestCase):
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
+    def test_a_ciphertext_or_a_sidecar_that_carries_text_is_named(self):
+        """Its sidecar can match all the same, so nothing else would tell."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        age_path, side = seal.paths(self.house, "human")[0], seal.sidecar(self.house, "human")
+        good, text = age_path.read_bytes(), b"the safe is in the closet\n"
+        head = good.index(b"\n", good.index(b"\n--- ") + 1) + 1
+        filled = (text * 400)[:len(good) - head]
+        for data in (good[:head] + text, good[:head] + filled, good + text, good[:-len(text)] + text * 60, good.replace(b"\n--- ", b"\n" + text + b"--- "),
+                     good[:head] + "za\u017c\u00f3\u0142\u0107 ".encode("utf-16") * 1000, good[:head]):
+            age_path.write_bytes(data)
+            side.write_text(seal.sealed_pair(self.house, "human") + "\n")
+            with self.subTest(data=data[-40:]):
+                self.assertEqual(seal.check_sealed_folder(self.house), ["x/sealed/human.age: holds something that the sealing tool does not write"])
+        age_path.write_bytes(good)
+        side.write_text(seal.sealed_pair(self.house, "human") + "\n")
+        self.assertEqual(seal.check_sealed_folder(self.house), [])
+        side.write_text(seal.sealed_pair(self.house, "human") + "\n# in the closet\n")
+        self.assertIn("human.sealed-to: holds something", seal.check_sealed_folder(self.house)[0])
+
+    def test_a_ciphertext_of_any_size_and_with_post_quantum_keys_is_one_of_the_sealing_tool(self):
+        stanzas = "".join(f"-> {kind} {'q' * args}\n{'A' * 64}\n{'A' * rest}\n" for kind, args, rest in (("mlkem768x25519", 1494, 0), ("p256mlkem768tag abcd", 1538, 22)))
+        head = f"age-encryption.org/v1\n{stanzas}--- {'A' * 43}\n".encode()
+        for plain in (10240, 65536 * 5, 655360, 5 * 2**20):  # a tar is made of 10240 bytes at a time, and age adds 16 to each 65536
+            self.assertTrue(seal.is_ciphertext(head + os.urandom(16 + plain + -(-plain // 65536) * 16)), plain)
+
     def test_an_ignored_ds_store_in_sealed_is_skipped_and_a_leftover_write_is_named(self):
         git = self.git_checkout()
         store, left = self.house / "sealed" / ".DS_Store", self.house / "sealed" / "human.age.a_1b2c3d.tmp"
@@ -1464,17 +1490,6 @@ class Bundles(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(seal.SealError, "single-line `owners"):
                 seal.remove_owner(self.tmp, "beta")
             self.assertEqual(before, {p: p.read_bytes() for p in other.parent.glob("*/sealed/*.recipients")})
-
-    def test_removing_a_key_keeps_the_free_comment_lines_around_the_others(self):
-        rec = self.house / "sealed" / "human.recipients"
-        rec.write_text(f"# a note for the owners\n# alpha primary\n{self.keys['alpha'][1]}\n# another note\n# beta primary\n"
-                       f"{self.keys['beta'][1]}\n# offline recovery\n{self.keys['offline'][1]}\n")
-        self.policy_with_owners()
-        seal.remove_owner(self.tmp, "beta")
-        text = rec.read_text()
-        self.assertIn("# a note for the owners", text)
-        self.assertIn("# another note", text)
-        self.assertNotIn("# beta primary", text)
 
     def test_a_blank_line_between_a_label_and_its_key_does_not_hide_the_key(self):
         rec = self.house / "sealed" / "human.recipients"
@@ -2439,9 +2454,14 @@ class Pure(unittest.TestCase):
         self.assertIn("human: a recipient is listed twice", seal.check_recipients("human", e * 2, OWNERS))
 
     def test_recipients_parsing_rejects_junk(self):
-        for text in ("age1" + "a" * 30 + "\n", "# alpha primary\nnot-a-key\n", "# alpha odd\n" + "age1" + "a" * 30 + "\n"):
-            with self.assertRaises(seal.SealError):
+        key, removed = "age1" + "a" * 30, seal.removed_mark("beta", "spare", "age1" + "b" * 30)
+        listed = f"# alpha primary\n{key}\n{removed}\n"
+        self.assertEqual(seal.parse_recipients(listed), [("alpha", "primary", key)])
+        for text in (f"{key}\n", "# alpha primary\nnot-a-key\n", f"# alpha odd\n{key}\n", f"# the safe is in the closet\n{listed}",
+                     f"{listed}# the safe is in the closet\n", f"# the primary\n{listed}", f"{listed}# alpha primary\n", f"{removed} in the closet\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(seal.SealError, r"recipients line \d: ") as caught:
                 seal.parse_recipients(text)
+            self.assertNotIn("closet", str(caught.exception))
 
     def test_unpack_refuses_unsafe_names_and_links(self):
         import io
