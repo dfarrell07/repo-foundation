@@ -34,7 +34,8 @@ compared then, for a list of the same owners.
 
 `make unlock` and the key commands refuse while an agent program runs, and name its process, program and folder: leave that session with
 `/exit`, or stop the launchd job or systemd unit that would start it again. After `make lock` start the job again, or go on with
-`claude --continue` in that folder.
+`claude --continue` in that folder. Runs on a timer (`docs/runs.md`) need no pause: none starts while a bundle is unlocked in any project
+on this computer.
 
 Unlocked files are plain text on the disk: keep them out of cloud sync and lock when done (on a Mac, Time Machine skips them).
 

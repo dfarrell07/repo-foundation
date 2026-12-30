@@ -489,6 +489,14 @@ class Bundles(unittest.TestCase):
                 seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
             self.assertFalse(self.human().exists())
 
+    def test_a_working_copy_in_any_project_of_this_computer_is_known_until_it_is_locked(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        with mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(self.tmp / "another project")}):  # beside this one's folder, as in ~/.config
+            self.assertEqual(seal.unlocked_here(), [self.human()])
+            seal.lock(self.house, "human")
+            self.assertEqual(seal.unlocked_here(), [])
+
     def test_backup_verifies_and_stays_outside_repo(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)

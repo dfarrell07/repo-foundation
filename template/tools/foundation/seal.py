@@ -642,6 +642,13 @@ def refuse_beside_agents(what):
         raise SealError("\n  ".join([said, *running]))
 
 
+def unlocked_here():
+    """The working copies on this computer now, in every project: unlock wants an approval, so each is of a list approved here. The folder
+    itself counts, not a marker, which a crash could leave behind or lose."""
+    copies = [paths(folder, name)[2] for folder, _, name in (place.rpartition("/") for place in approved_lists())]
+    return [plain for plain in copies if plain.exists()]
+
+
 # --- approval (per computer) ----------------------------------------------------------------------------------------
 
 def _approved_file():
