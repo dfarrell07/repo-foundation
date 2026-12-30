@@ -78,7 +78,7 @@ Newly refused by a push and by CI:
 
 Newly refused by the guard (`docs/guard.md` has the whole table, with what to do instead):
 - A command that deletes, moves, resets, stashes or copies a folder and takes along files in `unlocked/`, `private/` or `originals/`, or a
-  sealed file that is in no commit.
+  sealed file that is in no commit. Also `git checkout <revision> -- <folder>` and `git restore --source` where a sealed file differs there.
 - Writes into `.venv` and to Git's own settings and hooks; to sealed or protected files by a pattern, `curl -o`, `git am` or a patch, by a
   short name from the folder above, through `sh -c`, `eval`, a wrapped line or a `file:` address, or with Codex's tools. A tool that the
   guard does not know counts as writing unless its name says that it reads.

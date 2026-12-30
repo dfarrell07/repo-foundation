@@ -811,7 +811,7 @@ CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp
 COPIES_FOLDERS = {  # the options with which it does
     "cp": r"-\w*[rRa]\w*|--recursive|--archive", "scp": r"-\w*r\w*", "rsync": r"-\w*[ra]\w*|--recursive|--archive", "ditto": r".*",
     "tar": r"-?\w*[cru]\w*|--(?:create|append|update)", "zip": r"-\w*r\w*|--recurse-paths"}
-COPIED, PATCHED = {"copied"}, {"patched"}  # in place of the states of files
+COPIED, PATCHED, RESTORED = {"copied"}, {"patched"}, {"restored"}  # in place of the states of files
 PATCH_HEADER = re.compile(rb"^(diff --git|---|\+\+\+|rename to|copy to) (.+)", re.M)
 RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
 SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
@@ -882,6 +882,24 @@ def patched(args, here, top, command):
                     yield os.path.normpath(os.path.join(below, *name.split("/")[n:]))
 
 
+def brought_back(command, rest, here, top):
+    """The paths that `git restore --source=<rev>` or `git checkout <rev> <path>` puts back as another revision has them. Where no revision is
+    named, git finds none either, and there are none."""
+    end = rest.index("--") if "--" in rest else len(rest)
+    named, paths = operands(rest[:end]), operands(rest[end:])
+    if command == "restore":
+        found = re.search(r"(?<!\S)(?:-\w*?s|--so\w*)[ =]?([^\s-]\S*)", " ".join(rest[:end]))
+        paths = [*named, *paths]
+    else:
+        found = re.match(r"\S+", " ".join(named))
+        paths = paths or named[1:]
+    if not found or not paths:
+        return []
+    said = git_says(here, "diff", "--name-only", "--no-renames", "--no-relative", "-z", "--end-of-options", found[found.re.groups], "--",
+                    *paths, *named_paths(paths, here))
+    return [os.path.join(top, name) for name in said.split("\0") if name]
+
+
 def git_clears(args, here, known, whole):
     """(states, paths, kept) of a git command that deletes, moves or resets files: it takes what is in such a state (see `only_here`) in
     this checkout, or for None whatever is there, as `rm` does, but for the folders named `kept`."""
@@ -897,6 +915,8 @@ def git_clears(args, here, known, whole):
         return None, named_paths(paths[:-1], here), ()
     if command in ("apply", "am"):
         return PATCHED, patched(rest, here, top[0], whole), ()
+    if command in ("checkout", "restore") and (older := brought_back(command, rest, here, top[0])):
+        return RESTORED, older, ()
     if command == "clean" and "n" not in letters and "--dry-run" not in flags:
         kept = {given.rstrip("/") for option, given in itertools.pairwise(rest) if option in ("-e", "--exclude")}
         if "X" in letters or not all(re.fullmatch(r"[\w.-]+", name) for name in kept):  # with -X these go, and `!x` takes one back
@@ -1022,9 +1042,11 @@ def check_clears(command, cwd, root):
 
     for states, paths, kept, names in clears(command, os.path.realpath(cwd), known):
         for target in paths:
-            if states == PATCHED and (why := refusal(fold(target), protected, True)):
-                return f"the patch changes {os.path.relpath(target, root)}: {why}. Take that file out of the patch"
-            if states == PATCHED or not os.path.lexists(target):
+            if states in (PATCHED, RESTORED) and (why := refusal(fold(target), protected, True)):
+                shown = os.path.relpath(target, root)
+                return (f"the patch changes {shown}: {why}. Take that file out of the patch" if states == PATCHED else
+                        f"this puts {shown} back as another revision has it: {why}. Name only the other files")
+            if states in (PATCHED, RESTORED) or not os.path.lexists(target):
                 continue
             inside, whole = checkout_of(target, known), states in (None, COPIED)
             for store in filter(os.path.isdir, config_dirs()) if whole else ():

@@ -1481,6 +1481,29 @@ class CleanUps(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.why(command))
 
+    def test_an_older_sealed_file_does_not_come_back_with_its_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            self.git(root, "init", "-q", "-b", "main")
+            for text in ("old", "new"):
+                self.files(root, *("houses/h/sealed/human.age", "houses/h/a.md", "docs/a.md") * (text == "old"), "houses/i/sealed/human.age")
+                for name in ("houses/h/sealed/human.age", "houses/h/a.md", "docs/a.md"):
+                    (root / name).write_text(text)
+                self.git(root, "add", "-A")
+                self.git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", text)
+            for command in ("git restore --source=HEAD~1 houses", "git restore -s HEAD~1 -- houses/h", "git restore -sHEAD~1 houses/*", "git restore -Ws HEAD~1 houses/h",
+                            "git restore --staged --source HEAD~1 houses", "git checkout HEAD~1 -- houses", "git checkout HEAD~1 houses/h", 'git checkout main~1 "$PWD/houses"',
+                            "cd houses && git checkout HEAD~1 h", "git checkout HEAD~1 -- ':(top)houses'", "git -C houses restore --source=HEAD~1 h",
+                            "git checkout -q HEAD~1 docs houses/{h,i}"):
+                with self.subTest(command=command):
+                    self.assertRegex(self.why(command, root) or "", r"puts houses/h/sealed/human\.age back as another revision has it.*Name only the other files")
+            for command in ("git checkout HEAD~1 -- docs", "git checkout HEAD~1 -- houses/h/a.md", "git restore --source=HEAD~1 docs houses/i", "git checkout HEAD houses",
+                            "git checkout main -- houses", "git checkout houses docs", "git restore houses", "git checkout -b x main", "git checkout HEAD~1",
+                            "git restore --source=none houses", "git restore --source --output=docs/x houses", "git checkout -- houses", "git diff HEAD~1 -- houses"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.why(command, root))
+            self.assertFalse((root / "docs/x").exists())
+
     def test_what_no_commit_holds_is_not_deleted_moved_or_reset(self):
         for folder, commands in self.LOSES.items():
             for command in commands:

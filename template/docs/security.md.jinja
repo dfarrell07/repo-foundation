@@ -66,7 +66,10 @@ What the checks cannot do:
   (`docs/guard.md` lists the known holes). The hard limits are file permissions{% if sealed %}, the OS account and the refusals of the unlock commands{% else %} and the OS account{% endif %}.
 - A pull request controls the workflow and the recipes that CI runs, so CI is a check on a change that was reviewed, not a gate that holds
   against its author.
-{% if sealed %}- `make seal` and `make unlock` refuse while `tools/`, the `Makefile` or any other engine file differs from what is merged, which is the local
+{% if sealed %}- No check on GitHub sees that sealed data was replaced: anybody can seal other text to the listed keys, or put back an older file, and with a
+  matching `.sealed-to` every check is green. A panel sees only that the file changed, so its pull request names the owner who sealed it, and that
+  owner is asked where in doubt. The text that was replaced stays in the history.
+- `make seal` and `make unlock` refuse while `tools/`, the `Makefile` or any other engine file differs from what is merged, which is the local
   `origin/main` that `git fetch` updates. A program with write access to the checkout can move that ref: this stops mistakes, not whoever owns
   the account.
 {% endif %}- Nothing protects text that a person pastes into a chat or a web form. Private facts spoken in a session are the session's to keep to itself.
