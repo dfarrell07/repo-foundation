@@ -79,7 +79,8 @@ UNIT ?= $({{ unit_word | upper }})
 {% endif %}# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> [B=human|inventory]. Key steps need a person at a terminal.
 # ALL=1 does the step also in every other project that has a list approved on this computer.
 # Only the Python of this checkout, or one that is named, opens or seals data. -S: a package there cannot run code of its own at the start
-F = $(if $(filter file,$(origin PY)),$(VENV),$(PY)) -I -P -S tools/foundation/launch.py tools.foundation $(if $(UNIT),--unit "$(UNIT)")
+NO_VENV = this checkout has no .venv: $(if $(MAIN_PY),the key and sealing steps run in the main checkout: $(subst \,,$(patsubst %/$(VENV),%,$(MAIN_PY))),make install)
+F = $(if $(filter file,$(origin PY)),$(or $(wildcard $(VENV)),$(error $(NO_VENV))),$(PY)) -I -P -S tools/foundation/launch.py tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 # FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment
 B ?= human
 typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))

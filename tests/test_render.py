@@ -804,6 +804,10 @@ class Render(unittest.TestCase):
         zizmor.write_text("#!/bin/sh\necho found zizmor\n")
         zizmor.chmod(0o755)
         self.assertIn("found zizmor", self.hermetic(["make", "lint-extra", "CI="], work, check=False).stdout)
+        said = self.hermetic(["make", "seal"], work, check=False).stderr  # only with the .venv of its own checkout
+        self.assertIn(f"the key and sealing steps run in the main checkout: {dest}.", said)
+        shutil.rmtree(dest / ".venv")
+        self.assertIn("this checkout has no .venv: make install.", self.hermetic(["make", "unlock"], dest, check=False).stderr)
 
     def test_copier_does_not_go_into_the_venv_of_the_gate(self):
         dest = self.hook_project()

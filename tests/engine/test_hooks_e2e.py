@@ -324,6 +324,7 @@ class PrePush(HookCase):
             self.assertNotEqual(done.returncode, 0, remove)
             self.assertIn(gone[0], done.stderr)
             self.assertIn(f'adds "{names}" to [keys] retired', done.stderr)
+            self.assertNotIn("not with a new commit on top", done.stderr)  # one that retires it is enough
             self.assertEqual(gone[1] in done.stderr, "old.age" not in remove[-1])
         self.assertIn(gone[0], self.push(self.a).stderr)
         policy = self.a.path / "policy.toml"

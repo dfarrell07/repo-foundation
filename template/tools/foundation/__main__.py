@@ -107,11 +107,12 @@ def scan_words(root=ROOT):
 
 def report_range(base, head, main, remote=None):
     """Scan the commits of base..head, and compare their bundles with those of `main`, where the range goes in the end."""
+    lost = []
     try:
         problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
         touched = history.commits(ROOT, base, head, remote, seal.BUNDLE_FILES)
         problems += seal.stale_bundles(ROOT, main, touched, head)
-        problems += history.lost_bundles(ROOT, main, head, seal.merge_bases(ROOT, main, head), retired_units())
+        lost = history.lost_bundles(ROOT, main, head, seal.merge_bases(ROOT, main, head), retired_units())
     except (history.HistoryError, seal.SealError) as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
@@ -119,7 +120,9 @@ def report_range(base, head, main, remote=None):
         print("\n".join(f"  {p}" for p in problems), file=sys.stderr)
         print("Fix it in the history (rebase or amend; make a tag again), not with a new commit on top: the old one would still be pushed.",
               file=sys.stderr)
-    return 1 if problems else 0
+    for problem in lost:
+        print(f"refused: {problem}", file=sys.stderr)
+    return 1 if problems or lost else 0
 
 
 def cmd_scan_push(args):

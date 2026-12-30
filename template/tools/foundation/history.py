@@ -95,7 +95,7 @@ def lost_bundles(root, main, head, bases, retired=()):
         if not {unit, bundle} & set(retired):
             goes = bundle if any(other.split("/")[1] == unit for other in here) else unit
             out.append(f"{name}: deleted, and main still has it: bring it back, or an owner who retires it adds \"{goes}\" to [keys] "
-                       "retired in policy.toml in the same pull request")
+                       "retired in policy.toml, in a new commit of the same pull request")
     return out
 
 
