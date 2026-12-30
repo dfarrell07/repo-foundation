@@ -1,26 +1,37 @@
 # repo-foundation
 
-Copier template for private, agent-first project repositories: sealed bundles for private data, git hooks that keep it out of the
-history, a guard for agent sessions, and one gate that runs the same checks locally and in CI. Needs Python 3.12 and copier 9.6 or newer.
+Copier template for the owner's project repositories: private data only in sealed bundles, git hooks and scans that keep it out of the
+history, a guard for agent sessions, and one gate that runs the same checks locally and in CI. A release reaches every project as a pull
+request.
 
-- Generate: `copier copy --trust gh:dfarrell07/repo-foundation <dir>` (`--trust` because its task runs code: only from this repository).
-- Update every project: `make update-projects` here, on a timer, opens a pull request in each (see "Updating").
-- Work on the template: `make install`, then `make test` renders it, runs the generated project's gate, and runs the engine's tests
-  (`tests/engine/`) in such a project. They run only here: CI in each project proves its engine to be a release's.
+It needs Python 3.12 and, for the commands about GitHub, `gh` signed in with the `repo` and `workflow` scopes and a git `user.name` and
+`user.email`. To work on the template: `make install`, then `make test`, which also runs the engine's tests (`tests/engine/`) in a
+rendered project.
 
-A generated project is a git repository of its own: `git init -b main` in `<dir>`, then `make install` (it sets the
-git hooks) and `make gate`.
+## A new project
 
-Two of its questions decide what a project gets. `sealed`: data that only the owners may open, sealed to their YubiKeys (the seal targets, the
-key runbook). `private_files`: private data that agents may read, in a repository that must stay private (a push to a public one is refused).
+    make new-project NAME=car [PUBLIC=1] [OWNER=<account>] [<question of copier.yml>=<answer> ...]
+
+It copies the newest release to `../car`, installs, runs the gate, commits, creates the GitHub repository (private without `PUBLIC=1`),
+pushes and adds the settings below. An agent runs it once the owner asked for the project; the same command finishes a run that stopped.
+Only a project with sealed data still needs a person then: "First setup" in its `docs/keys-runbook.md`.
+
+Two questions decide what a project gets. `sealed` (default false): data that only the owners may open, sealed to their YubiKeys. `private_files`
+(default true without `PUBLIC=1`): private data that agents may read, so a push to a public repository is refused.
+
+By hand: `copier copy --trust gh:dfarrell07/repo-foundation car` (copier 9.6 or newer; `--trust` lets its task run code, so only for this
+repository), in `car` `git init -b main`, `make install`, `make gate`, commit, push, and here `make project-settings APPLY=1`.
+
+`make project-settings` shows what the GitHub settings of this repository and the projects lack, and `APPLY=1` adds it: `main` takes only
+pull requests with a green `All Checks Pass` and needs nobody's approval, a release tag here cannot be moved or deleted, and workflows for
+a pull request from outside a public repository wait for an owner. It has rulesets of its own (`foundation: main`) and lowers nothing. A
+free account has no such rules for a private repository.
 
 ## Shared and project-owned files
 
-Shared files are listed in the generated `.foundation-managed` and hashed in `foundation.manifest`. Change them here, not in the copy: an
-edit there fails the drift check. What each check covers and where it runs is in the generated `docs/security.md`.
-
-The files under `_skip_if_exists` in [copier.yml](copier.yml) are written once and belong to the project. Those that the template has a part
-in are split, so that no release needs an edit by hand ([owned.py](template/tools/foundation/owned.py)):
+Shared files are listed in the generated `.foundation-managed` and hashed in `foundation.manifest`. Change them here: an edit in a project
+fails its CI, and the next update drops it. The files under `_skip_if_exists` in [copier.yml](copier.yml) belong to the project. Those
+that the template has a part in are split, so that no release needs an edit by hand ([owned.py](template/tools/foundation/owned.py)):
 
 | File | The template's part | The project's part |
 | --- | --- | --- |
@@ -33,50 +44,38 @@ in are split, so that no release needs an edit by hand ([owned.py](template/tool
 What a release changes in `policy.toml`, `Makefile`, `requirements-dev.txt` or `.github/dependabot.yml` goes in where the project did not
 change the same lines. So a release must work with the project's version of these four: put what it needs into a shared file.
 
-A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with
-one `template-path project-path` per line (no spaces; `#` comments). Targets are relative, without a `..` part, and not symlinks; hooks
-and workflows cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
-the manifest too, so an edit of it shows as drift.
+A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with one
+`template-path project-path` per line. Hooks and workflows cannot be moved.
 
 ## Releasing
 
-1. A pull request renames "Next release" in CHANGELOG.md to `## vX.Y.Z (date)`; the section says what a project has to look at, and the
-   projects' pull requests quote it.
-2. On the merged `main`: `make test`, and CI's macOS job green (it is not a required check, since GitHub may have no Mac for hours), then `git tag -a vX.Y.Z -m "<what it brings>"`. Do not push the tag yet.
-3. `make rehearse V=vX.Y.Z` updates a throwaway clone of each project to that tag and runs its gate. It names what fails and what
-   the pull request will ask somebody to look over, and can push nothing. If something fails, delete the local tag, fix it and start again.
-   Without `V=` it tries the last commit, on any branch; `REPO=owner/name` tries one project (a public one without a login).
-4. `git push origin vX.Y.Z`. The timer opens the pull request in the projects with the GitHub topic `foundation-first`, and in the others once
-   all of those have merged it. A pull request closed in a first project stops the release everywhere, and each run says so.
+1. A pull request renames "Next release" in CHANGELOG.md to `## vX.Y.Z (date)`. The projects' pull requests quote the section, so it says
+   what a project has to look at; the line `Security:` in it stands before a hole that the release closes.
+2. On the merged `main`: `make test`, CI's macOS job green (not a required check, since GitHub may have no Mac for hours), and
+   `git tag -a vX.Y.Z -m "<what it brings>"`, not pushed yet.
+3. `make rehearse V=vX.Y.Z` updates a throwaway clone of each project to that tag and runs its gate. It can push nothing. If something
+   fails, delete the local tag, fix it and start again. Without `V=` it tries the last commit; `REPO=owner/name` tries one project.
+4. `git push origin vX.Y.Z`. The rest is the timer's.
 
-To undo a release, never delete or move its pushed tag: the projects that took it pin it, and they refuse an older one. Close its pull
-request in the first project if it is still open there. The fix, or the old content, goes out under the next number. When the guard blocks
-everything in a project, repair that project from a session outside it.
-
-After adding a project, run `make project-settings`: it shows where the GitHub settings of this repository and the projects differ from the
-design, and `APPLY=1` sets them. `main` takes only pull requests with a green `All Checks Pass` and needs nobody's approval, a release tag
-here cannot be moved or deleted, and workflows for a pull request from outside a public repository wait for an owner. A free account has no
-such rules for a private repository; there it only says so.
+Never delete or move a pushed tag: projects pin it, and refuse an older one. To stop a release, close its pull request in the first
+project; the fix goes out under the next number. When the guard blocks everything in a project, repair that project from a session outside
+it.
 
 ## Updating
 
-`make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a
-pull request with the newest release in each one that lacks it. It merges nothing: the project's agents review and merge it like any other
-change, and CI there compares every shared file with the release. While nobody changed its branch, a pull request that no longer merges is
-made again on the project's main branch, and the next release's pull request replaces it. Closing one skips that release. A release without
-its own section in CHANGELOG.md is sent to nobody.
+`make update-projects`, on a timer, finds the account's repositories that name this template in `.copier-answers.yml`. In each it compares
+the shared files with their release, puts an edited one back by a pull request, and opens one with a newer release: first in the projects
+with the GitHub topic `foundation-first`, in the others once all of those have merged it. A project gets at most one release a week,
+unless its changelog has a line `Security:` or the run gets `NOW=1`. The project's agents review and merge it like any other change.
 
-It works in fresh clones in a temporary folder and runs none of the projects' code. It needs `gh`, signed in with the `repo` and `workflow`
-scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone of its own, at the newest release, so that a merge here runs
-nothing on that computer before it is released:
+While nobody changed its branch, a pull request that no longer merges is made again, and the next release's replaces it. Closing one skips
+that release; closed in a first project, it goes to nobody else. The script prints only what it did, could not do or waits for, fails when
+something is wrong, and picks up in the next run what this one left. `DRY_RUN=1` opens nothing.
+
+It runs none of the projects' code. Run it from a clone of its own at the newest release, so that a merge here runs nothing on that computer
+before it is released:
 `git fetch -q --tags && git checkout -q $(git describe --tags --abbrev=0 --match 'v*' origin/main) && make -s install update-projects`.
-It prints only what it did or could not do, and fails when a project could not be updated; the next run tries again. `DRY_RUN=1` opens
-nothing. It is not a workflow in each project: GitHub's token there may not change workflow files, and its pull requests start no CI.
 
-By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has. A project
-still at v0.5.8 or older takes the pull request instead: only the script knows how to split its files (`scripts/first_move.py`).
-[CHANGELOG.md](CHANGELOG.md) names, for each release, what a project notices. `git diff --stat vA vB -- template`
-lists the files.
-
-The update and `make drift-rerender` (CI) render only this repository at a plain ref (`FOUNDATION_DRIFT_SOURCE=<source>` names another one for
-the tests), and an update to a release that does not descend from the pinned one is refused.
+By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z`. With the release that the project has, it only puts edited
+shared files back. A project at v0.5.8 or older takes the pull request instead: only the script can split its files
+(`scripts/first_move.py`).

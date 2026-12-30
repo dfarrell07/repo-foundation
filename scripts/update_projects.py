@@ -13,6 +13,8 @@ machine, runs no code of the project and merges nothing. In each project it
   One that a person closed is not opened again, and one that is open for more than two days is named.
 It prints only what it did, could not do or waits for. The same update always gives the same commit, so a run that stopped anywhere is
 finished by the next one.
+
+It is no workflow in each project: GitHub's token there may not change workflow files, and its pull requests start no CI.
 """
 
 import argparse
