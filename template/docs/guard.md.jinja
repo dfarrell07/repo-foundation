@@ -71,6 +71,29 @@ for a person. Neither replaces file permissions.
   camelCase step separate parts, and a plural `s` counts, so `alarm_panel`, `alarmPanel` and `alarms` hit and `alarmist` does not). The refusal never
   repeats the word. The default lists are empty: the owner fills `[scan] words` (words about the sealed data) and `[identifiers] words` (names that must not leave).
 
+## What a clean-up takes with it
+
+`rm -rf`, `git clean -fdx` or `git worktree remove` does not name what it destroys. So for a command that deletes, moves or resets files the guard
+follows its paths on the disk and refuses it when one of them reaches:
+
+- a file that no commit holds, in this checkout or another worktree of it: anything in an `unlocked`, `private` or `originals` folder, and a new
+  or changed `.age`, `.recipients` or `.sealed-to` file under `sealed/` (after `make lock`, an uncommitted bundle is the only copy);
+- what only a person changes: the guard, the engine, the hooks, the settings, `policy.toml` (`rm -f *.toml`, `rm -rf *`), and the repository itself.
+
+The refusal names the folders. An owner runs `make seal` and `make lock`, puts `private/` and `originals/` away, or commits the bundle; or the
+command names only what is to go. Without such files the same commands pass. File names are looked at, never contents, and a git that does not
+answer blocks the call. It reads:
+
+- `rm`, `mv`, `shred`, `unlink`, `trash`, `sed -i`, `rsync --delete`, and a `find` that deletes (`-delete`, `-exec rm`, `| xargs rm`; its `-name`
+  and `-path` tests count, so `find . -name '*.pyc' -delete` passes);
+- `git clean`, `git worktree remove` (also the tool `ExitWorktree`), `git mv`, `git stash -a`, and for a changed bundle `git reset --hard`,
+  `git checkout -f`, and `git checkout`, `git restore` and `git rm` of a path;
+- `cd`, `git -C`, quotes, `*`, `{a,b}`, `$PWD`, `$(git rev-parse --show-toplevel)` and a variable that the same command sets, also in a `for`.
+
+It stops the accident, not the intent. Still soft: names that come from a pipe or a `$(...)` (`ls | xargs rm -rf`,
+`git ls-files -o -i | xargs rm`), a script, an interpreter (`python3 -c`), a make recipe, an archive or a copy written over a file, other programs
+(`chmod`, `tar --remove-files`), a redirect or `perl -pi` with a pattern, `git add -f` (the commit hook refuses what it adds), and PowerShell.
+
 ## What is not enforced (Bash is a soft boundary)
 
 Not stopped by the guard, so not claimed: an agent that edits `Makefile` recipes, `.github/workflows/ci.yml` or any project-owned file
@@ -86,8 +109,8 @@ writes to a `sealed/` path or a pattern for sealed files (`'*.age'`), `.claude/`
 `.git/info/scan-words` (a `git checkout`, a `git restore` and a `find -delete` count as a write; the file tools refuse these too). That catches
 the plain commands an agent writes by habit, also in what `sh -c`, `bash -lc` and `eval` are given, when a backslash (in PowerShell a
 backtick) wraps them over several lines, or when a quoted word holds a `;`, `|` or `&` (`sed -i 's|a|b|' policy.toml`).
-It does not stop a command that builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program,
-or changes the directory first. A quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One
+But for a clean-up (above), it does not stop a command that builds the name at run time, quotes it apart, uses a glob or a variable, goes through
+an interpreter or another program, or changes the directory first. A quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One
 more thing is skipped, narrowly:
 
 - Absolute paths under `/tmp`, `/var`, `/usr`, `/opt`, `/etc` and the macOS system paths: only a plain one, with no `..`

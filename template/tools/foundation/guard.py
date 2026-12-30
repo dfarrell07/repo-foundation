@@ -12,12 +12,14 @@ It decides by path and by tool class, and exits 2 (block) or 0 (allow):
   a `file:` address, is checked like a file path (a `path` field that is not text is refused).
 - Bash, Monitor, PowerShell: a coarse text check of the command (see `check_command`). Bash is a SOFT boundary: no shell parsing is
   claimed, so a determined command can slip past. The hard limits are file permissions, the OS and the unlock refusals.
+  For a command that deletes, moves or resets files the disk is asked too: what would go with it (see `check_clears`)?
 - Malformed input (not JSON, wrong types, a missing field of a checked tool) is refused, and so is a crash.
 Standard library only; run it as `python3 -I tools/foundation/guard.py < event.json`.
 """
 
 import fnmatch
 import glob
+import itertools
 import json
 import os
 import re
@@ -712,6 +714,159 @@ def check_text(text):
     return None
 
 
+# --- what a clean-up takes with it ------------------------------------------------------------------------------------
+# `rm -rf units/a`, `git clean -fdx` or `git worktree remove` does not name what it destroys. So for a command that deletes, moves or resets
+# files the disk is asked, not the text: is there something in the way that no commit holds, or that only a person changes?
+REMOVES = r"(?:\S*/)?(?:rm|mv|shred|unlink|trash)"
+CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd)")
+RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
+SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
+FIND_REMOVES = re.compile(rf"(?:.* )?(?:-delete |-(?:exec|ok)\S* (?:{REMOVES}|\S*sh -c .*\brm) )", re.S)
+HEREDOC_BODY = re.compile(r"(?<!sh )<<-?\s*(['\"]?)(\w+)\1(.*)\n(?:.*\n)*?\s*\2(?=\n|$)")
+HERE, TOP = re.compile(r"\$\(pwd\)|\$PWD\b|\$\{PWD\}"), "$(git rev-parse --show-toplevel)"
+VARIABLE = re.compile(r"""(?<![\w-])(\w+)(?: in ([^;\n`(]+)|=("[^"`(]*"|'[^']*'|[^\s;&|`("']+))""")  # set in the command itself
+ONLY_HERE = ("--no-optional-locks", "status", "--porcelain", "-z", "--ignored=matching", "-uall", "--no-renames", "--",
+             *(f":(glob,icase)**/{name}/**" for name in (*sorted(DENIED_DIRS), SEALED_DIR)))
+
+
+def contains(folder, path):
+    return fold(path + os.sep).startswith(fold(folder.rstrip(os.sep) + os.sep))
+
+
+def checkout_of(path, known):
+    return max((folder for folder in known if contains(folder, path)), key=len, default=None)
+
+
+def only_here(checkout):
+    """(state, file, the folder that protects it) of what a checkout holds and no commit does: all in unlocked, private and originals, and
+    the new or changed files of a sealed bundle. The state is that of `git status`; a git that fails raises, which blocks the call."""
+    if not os.path.lexists(os.path.join(checkout, ".git")):
+        return
+    status = subprocess.run(["git", "-C", checkout, *ONLY_HERE], capture_output=True, timeout=10, check=True, stdin=subprocess.DEVNULL)
+    for entry in filter(None, os.fsdecode(status.stdout).split("\0")):
+        state, name, parts = entry[:2] if entry[:2] in ("!!", "??") else "changed", entry[3:], entry[3:].split("/")
+        at = next((i for i, part in enumerate(parts[:-1]) if part.casefold() in DENIED_DIRS | {SEALED_DIR}), None)
+        if at is not None and (parts[at].casefold() != SEALED_DIR or name.endswith((".age", ".recipients", ".sealed-to"))):
+            found = os.path.join(checkout, name)
+            for path in [found] if os.path.isfile(found) else (os.path.join(top, n) for top, _, names in os.walk(found) for n in names):
+                yield state, path, os.path.join(checkout, *parts[:at + 1])
+
+
+def named_paths(words, here):
+    """The paths that words name for a shell in the folder `here`: `{a,b}`, `*`, `~` and variables count. A link itself is not followed."""
+    for word in (os.path.expanduser(os.path.expandvars(word)) for word in words if word):
+        if len(here + word) > 4096 or word.count("{") > 5:
+            raise ValueError("a path is too long to follow")
+        if found := re.search(r"\{([^{}]*,[^{}]*)\}", word):
+            yield from named_paths([word[:found.start()] + part + word[found.end():] for part in found[1].split(",")], here)
+            continue
+        for path in glob.glob(os.path.join(glob.escape(here), word)) or [os.path.join(here, word)]:
+            head, name = os.path.split(path)
+            yield os.path.realpath(path) if name in ("", ".", "..") else os.path.join(os.path.realpath(head), name)
+
+
+def operands(args, *valued):
+    return [word for before, word in zip(["", *args], args, strict=False) if not word.startswith("-") and before not in valued]
+
+
+def git_clears(args, here, known):
+    """(states, paths) of a git command that deletes, moves or resets files: it takes what is in such a state (see `only_here`) in this
+    checkout, or for None whatever is there, as `rm` does."""
+    if args[:1] == ["-C"]:
+        here = next(named_paths(args[1:2], here), here)
+    command, rest = next(git_calls(["git", *args]), ("", []))
+    letters, flags = "".join(word[1:] for word in rest if re.fullmatch(r"-[A-Za-z]+", word)), {word for word in rest if word[:1] == "-"}
+    paths, top = operands(rest, "-e", "--exclude"), [checkout_of(here, known) or here]
+    if command == "worktree" and paths[:1] == ["remove"]:  # git also takes the end of a path for the whole
+        return None, [*named_paths(paths[1:], here), *(folder for folder in known for path in paths[1:] if folder.endswith("/" + path))]
+    if command == "mv":
+        return None, named_paths(paths[:-1], here)
+    if command == "clean" and "n" not in letters and "--dry-run" not in flags:
+        return {"!!"} if "X" in letters else {"!!", "??"} if "x" in letters else {"??"}, named_paths(paths or ["."], here)
+    if command == "stash" and ("a" in letters or "--all" in flags):
+        return {"!!"}, top
+    if "--hard" in flags or command in ("checkout", "switch") and ("f" in letters or {"--force", "--discard-changes"} & flags):
+        return {"changed"}, top
+    if command in ("checkout", "restore", "rm") and ("--worktree" in flags or not {"--staged", "-S", "--cached"} & flags):
+        return {"changed"}, named_paths(paths, here)
+    return None, []
+
+
+def clears(command, cwd, known):
+    """(states, paths, names) for each part of a command that deletes, moves or resets files. Of what is below the paths, only what one of
+    the `names` matches goes (a `find`), without names all of it. `cd` is followed."""
+    here, closed, command = cwd, False, HEREDOC_BODY.sub(r"\3", command)
+    for name, each, one in [found.groups() for found in itertools.islice(VARIABLE.finditer(command), 20)]:
+        value = f"{{{','.join(each.split() * 2)}}}" if each else one.strip("'\"")  # that of a `for` stands for all its words
+        command = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _, value=value: value, command)
+    piped = re.search(rf"\|\s*xargs(?:\s+-\S+|\s+\d+)*\s+{REMOVES}\s", command + " ")
+    for segment in quoted_segments(command):
+        here = cwd if closed else here
+        closed = segment.rstrip().endswith(")") and "(" not in segment  # a subshell ends, and its `cd` with it
+        text = HERE.sub(lambda _: here, segment).replace(TOP, checkout_of(here, known) or here)  # noqa: B023  (used at once)
+        text = re.sub(r"^[\s(]*(?:\w+=\"?\$\()?", "", REDIRECT.sub(" ", text)).rstrip(") ")
+        try:
+            words = shlex.split(text, comments=True)
+        except ValueError:  # an open quote
+            words = re.split(r"[\s'\"]+", text)
+        while words and (words[0] in SHELL_WORDS or re.match(r"\w+=", words[0])):
+            words = words[1:]
+        at = next((i for i, word in enumerate(words) if CLEARS.fullmatch(word)), None)
+        if at is None or at and words[0] not in RUNS_ANOTHER:
+            continue
+        name, args = words[at].rsplit("/", 1)[-1], words[at + 1:]
+        if name in ("cd", "pushd", "popd"):
+            back = name == "popd" or args[:1] == ["-"]
+            here = cwd if back else next(named_paths(operands(args) or ["~"], here), here)
+        elif name == "git":
+            yield *git_clears(args, here, known), ()
+        elif name == "find":
+            if "-empty" not in args and (piped or FIND_REMOVES.match(" ".join(args) + " ")):
+                args = [word for word in args if word not in ("-H", "-L", "-P")]
+                starts = list(itertools.takewhile(lambda word: word[:1] not in ("-", "!", "("), args))
+                tests = args if "(" in args or "-o" not in args else args[len(args) - args[::-1].index("-o"):]  # only the last part deletes
+                yield None, named_paths(starts or ["."], here), [
+                    f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *tests], tests, tests[1:], strict=False)
+                    if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
+        elif name == "rsync":
+            yield None, named_paths(operands(args)[-1:] if any(word.startswith("--del") for word in args) else [], here), ()
+        elif name != "sed" or any(word.startswith(("-i", "--in-place")) for word in args):
+            paths = operands(args, "-t", "--target-directory")
+            into = name == "mv" and not any(word.startswith(("-t", "--target-directory")) for word in args)  # the last is where to
+            yield None, named_paths(paths[:-1] if into else paths, here), ()
+
+
+def check_clears(command, cwd, root):
+    """Refusal text for a command that deletes, moves or resets what no commit holds, or what only a person changes, or None."""
+    if not re.search(r"\b(?:rm|mv|shred|unlink|trash|find|rsync|sed|clean|worktree|stash|reset|checkout|switch|restore)\b", command):
+        return None  # most commands: the disk is not asked
+    known = {os.path.realpath(path) for path in checkouts(root)}
+    protected, held, lost = roots_of(root) | {fold(path) for path in known}, {}, set()
+
+    def reached(target, path, names):
+        shown = f"/{os.path.relpath(path, os.path.dirname(target))}/".casefold()
+        steps = [shown[:i] for i, char in enumerate(shown) if i and char == "/"]
+        return contains(target, path) and (not names or any(fnmatch.fnmatchcase(step, name) for step in steps for name in names))
+
+    for states, paths, names in clears(command, os.path.realpath(cwd), known):
+        for target in filter(os.path.lexists, paths):
+            inside = checkout_of(target, known)
+            if states is None and inside and target != inside and not names and (why := refusal(fold(target), protected, True)):
+                return why
+            for checkout in {inside, *(folder for folder in known if states is None and contains(target, folder))} - {None}:
+                worktree = contains(target, checkout) and os.path.isfile(os.path.join(checkout, ".git"))  # one may go, the repository not
+                if states is None and not worktree and any(os.path.lexists(own) and reached(target, own, names)
+                                                           for own in (os.path.join(checkout, *own) for own in SELF_PROTECTED)):
+                    return SELF_WHY
+                if checkout not in held:
+                    held[checkout] = list(only_here(checkout))
+                lost |= {os.path.relpath(folder, root) for state, path, folder in held[checkout]
+                         if (states is None or state in states) and reached(target, path, names)}
+    return (f"this would delete, move or reset what no commit holds: files in {', '.join(sorted(lost)[:5])}. Name only what is to go, or "
+            "first have an owner run make seal and make lock (unlocked), put the files away (private, originals) or commit the bundle"
+            ) if lost else None
+
+
 WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or a lower-to-upper camelCase step
 WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a plural s allowed), or a camelCase step
 
@@ -971,6 +1126,8 @@ def decide(event, root=ROOT):
         raise ValueError("the event has no tool_name and tool_input")
     if tool in ("WebFetch", "WebSearch"):
         return check_outbound(tool, tool_input, None, root)
+    if tool == "ExitWorktree":
+        return check_clears(f'git worktree remove "{TOP}"', cwd, root) if tool_input.get("action") == "remove" else None
     # an unlisted tool that carries a command (Codex has several) is a shell too
     typed = next((key for key in ("command", "cmd", "chars") if isinstance(tool_input.get(key), str)), None)
     patched = tool == "apply_patch" or (tool in WRITE_TOOLS and "file_path" not in tool_input
@@ -1020,7 +1177,8 @@ def decide(event, root=ROOT):
         found = check_command(text)
         if found and re.search(r"<<\s*['\"]?\w", text):
             found += HEREDOC_HINT
-        found = found or check_outbound(tool, {"command": whole}, text, root)
+        found = (found or (check_clears(whole, cwd, root) if tool != "PowerShell" else None)
+                 or check_outbound(tool, {"command": whole}, text, root))
         if found:
             return found
     return None

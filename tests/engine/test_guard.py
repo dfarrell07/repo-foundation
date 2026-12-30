@@ -1,5 +1,6 @@
 """The agent guard (tools/foundation/guard.py): docs/guard.md says what is and is not enforced."""
 
+import contextlib
 import io
 import json
 import os
@@ -1073,6 +1074,133 @@ class Shell(GuardCase):
         self.assertIn("soft boundary", text)
         for named in ("age -d", "--no-verify", "core.hooksPath", "[net] allow", "[identifiers] words", "seal.py", "gh gist"):
             self.assertIn(named, text)
+
+
+class CleanUps(unittest.TestCase):
+    """Commands that delete, move or reset files, and what would go with them that no commit holds."""
+
+    @classmethod
+    def setUpClass(cls):
+        """`proj` and its worktree `wt` hold unlocked and private files, a changed bundle and a new one; the worktrees `free` and
+        `.claude/worktrees/w1` and the project `other` hold nothing that is not committed."""
+        cls.enterClassContext(mock.patch.dict(os.environ, GIT_ENV))
+        base = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        cls.root, cls.wt, cls.free, cls.other = (base / name for name in ("proj", "wt", "free", "other"))
+        for root in (cls.root, cls.other):
+            cls.files(root, "houses/h/sealed/human.age", "houses/h/README.md", "houses/i/README.md", "docs/a.md", "docs/b.md", "policy.toml",
+                      "tools/foundation/guard.py", "tools/report.py")
+            (root / ".gitignore").write_text("**/unlocked/\n**/private/\n**/originals/\n.claude/worktrees/\nbuild/\n")
+            cls.git(root, "init", "-q", "-b", "main")
+            cls.git(root, "add", "-A")
+            cls.git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x")
+        for folder in (cls.wt, cls.free, cls.root / ".claude/worktrees/w1"):
+            cls.git(cls.root, "worktree", "add", "-q", "--detach", folder)
+        for root in (cls.root, cls.wt):
+            cls.files(root, "houses/h/unlocked/human/a.md", "private/scan.pdf", "houses/i/sealed/human.age", "build/x/private/a", "build/y.pyc")
+            (root / "houses/h/sealed/human.age").write_text("sealed again")
+
+    @staticmethod
+    def files(root, *names):
+        for name in names:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("x")
+
+    @staticmethod
+    def git(root, *args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+    def why(self, command, root=None, cwd=None, tool="Bash"):
+        root = root or self.root
+        return guard.decide({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(cwd or root)}, root)
+
+    LOSES = {  # a folder that the refusal names: commands
+        "houses/h/unlocked": (
+            "git clean -fdx", "git clean -d --force -x", "git clean -fdX", "git clean -fdx houses", "git clean -fdx -e build", "git -C . clean -fdx",
+            "git clean -fdx && make install", "cd houses && git clean -fdx", "(cd ../free && ls); git clean -fdx", "cd ../free; cd -; git clean -fdx",
+            "git -C $(pwd) clean -fdx", 'cd docs && cd "$(git rev-parse --show-toplevel)" && git clean -fdx', "out=$(git clean -fdx 2>&1)",
+            "if true; then git clean -fdx; fi", "sudo -u me git clean -fdx", "timeout 60 git clean -fdx", "git clean -fdx # it's old",
+            "bash -lc 'git clean -fdx'", "bash <<'E'\ncd docs/..\ngit clean -fdx\nE", "git stash -a", "git stash push --all -m wip",
+            "rm -rf houses/h", "rm -r houses", "rm -rf ./houses/h/", "rm -rf houses/*", "rm -rf houses/{h,x}", 'rm -rf "$PWD/houses"', "cd houses && rm -rf h",
+            "sh -c 'rm -rf houses/h'", "for u in houses/*; do rm -rf \"$u\"; done", "u=h; rm -rf houses/$u",
+            "mv houses/h /tmp/", "mv -t /tmp houses", "mv docs/a.md houses /tmp", "git mv houses/h houses/k", "rsync -a --delete /tmp/x/ houses",
+            "find houses -type f -delete", "find houses -not -name '*.pyc' -delete", "find . -name '*.md' -delete", "find houses -type f -exec rm {} +",
+            "find . -type d -name h -exec rm -rf {} \\;", "find houses -type f -print0 | xargs -0 rm -f", "find houses -exec sh -c 'rm \"$1\"' _ {} \\;",
+            "find . -name '*.pdf' -o -name '*.md' -delete"),
+        "houses/h/sealed": (
+            "git reset --hard", "git reset --hard origin/main", "git checkout -- .", "git restore .", "git restore --staged --worktree .", "git checkout -f main",
+            "git checkout -- houses/h", "git switch --discard-changes main", "git restore 'houses/*'"),
+        "houses/i/sealed": ("git clean -fd", "rm -rf houses/i"),
+        "../wt/houses/h/unlocked": (
+            "git worktree remove ../wt", "git worktree remove --force ../wt", "git worktree remove wt", "rm -rf ../wt", "git -C ../wt clean -fdx",
+            "cd ../wt && git clean -fdx", "W=../wt; git worktree remove $W"),
+    }
+    # nothing here takes such data with it, though all of it is there
+    KEEPS = (
+        "git clean -nd", "git clean -ndx", "git clean -fdx docs", "cd docs && git clean -fdx", "git clean -fdx build", "git stash", "git stash -u",
+        "git stash push -m 'a'", "git checkout -- docs/a.md", "git checkout main", "git checkout -b x", "git restore --staged .", "git reset HEAD~1",
+        "git rm docs/a.md", "git rm --cached -r houses", "git mv docs/a.md docs/c.md", "git worktree remove --force ../free", "rm -rf ../free",
+        "git worktree remove .claude/worktrees/w1", "git worktree remove w1", "cd ../free && git clean -fdx && git reset --hard",
+        "git -C .claude/worktrees/w1 reset --hard", "cd /tmp && git clean -fdx", "rm docs/a.md", "rm -rf build dist", "rm -rf docs/*", "rm -f *.log",
+        "rm -rf houses/i/README.md", "rm -rf {build,dist}", 'rm -rf "$TMP_FOLDER"', 'T=$(mktemp -d); rm -rf "$T"', "rm -rf tools/r*.py",
+        "find . -name __pycache__ -type d -prune -exec rm -rf {} +", "find . -name '*.pyc' -delete", "find . -type d -empty -delete",
+        "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", "find . -path ./build -prune -o -name '*.pyc' -delete", "find . -name '*.pyc' | xargs rm -f",
+        "find -L docs -type f -delete", "find . -type f | xargs wc -l", "find . -name '*.md' -exec grep -l 'rm -rf' {} +", "mv docs/a.md .",
+        "mv -t . docs/a.md", "rsync -a --delete docs/ /tmp/site/", "rsync -a ./ /tmp/x/", "sed -i '' -e s/a/b/ docs/a.md", "sed -n 1p *.toml",
+        "echo 'git clean -fdx'", "grep -rn 'rm -rf houses' docs", "git commit -m 'Docs: git clean -fdx; rm -rf houses'",
+        "cat > docs/c.md <<'E'\ngit clean -fdx\nrm -rf houses\nE", "bash -lc 'git status'",
+    )
+
+    def test_what_no_commit_holds_is_not_deleted_moved_or_reset(self):
+        for folder, commands in self.LOSES.items():
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertRegex(self.why(command) or "", rf"no commit holds: files in (\S+ )*{folder}[,.]")
+
+    def test_the_same_commands_pass_without_such_data(self):
+        for command in (command for folder, commands in self.LOSES.items() if "wt" not in folder for command in commands):
+            with self.subTest(command=command):
+                self.assertIsNone(self.why(command, self.other))
+
+    def test_ordinary_work_next_to_such_data_passes(self):
+        for command in self.KEEPS:
+            with self.subTest(command=command):
+                self.assertIsNone(self.why(command))
+
+    def test_a_pattern_or_a_whole_folder_does_not_take_the_engine_or_the_policy(self):
+        for command in ("rm -f *.toml", "rm -rf *", "rm -rf t*", "sed -i s/a/b/ *.toml", "for f in *.toml; do sed -i s/a/b/ $f; done", "rm -rf .", "rm -rf .git",
+                        "find . -type f -delete", "find . -name '*.toml' -delete", "mv t* /tmp", "rsync -a --delete /tmp/x/ ./", "rm -rf ../other"):
+            with self.subTest(command=command):
+                self.assertIn("changed by a person", self.why(command, self.other) or "")
+
+    def test_a_worktree_is_left_behind_only_without_such_data(self):
+        for root, action, refused in ((self.wt, "remove", True), (self.wt, "keep", False), (self.free, "remove", False)):
+            event = {"tool_name": "ExitWorktree", "tool_input": {"action": action}, "cwd": str(root / "docs")}
+            self.assertEqual(bool(guard.decide(event, self.root)), refused, (root, action))
+
+    def test_a_link_goes_without_what_is_behind_it(self):
+        link = self.root / "docs/link"
+        link.symlink_to(self.root / "houses")
+        self.addCleanup(link.unlink)
+        self.assertIsNone(self.why("rm docs/link"))
+        self.assertIsNotNone(self.why("rm -rf docs/link/h"))
+
+    def test_a_git_that_does_not_answer_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.git(tmp, "init", "-q")
+            self.files(Path(tmp), "docs/a.md", ".git/index")
+            event = {"tool_name": "Bash", "tool_input": {"command": "rm -rf docs"}, "cwd": tmp}
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(guard.main(io.StringIO(json.dumps(event)), Path(tmp)), 2)
+            self.assertIsNone(self.why("ls docs", Path(tmp)))
+
+    def test_a_clean_up_is_judged_in_a_moment(self):
+        for command in ("cd docs; " * 4000 + "rm -rf x", "rm -rf docs/a.md; " * 3000, "rm -rf " + "{a,b,c}/" * 3000, "a=b; " * 5000 + "rm $a",
+                        "git checkout -- " + "'*a' " * 3000, "find . " + "-name a -o " * 4000 + "-delete", "rm -rf " + "*a" * 3000,
+                        "rm x; " + "cat <<E\n" * 3000, "for a in b c; do rm $a; done; " * 1000):
+            start = time.process_time()
+            with contextlib.suppress(ValueError):  # which blocks
+                self.why(command)
+            self.assertLess(time.process_time() - start, 5, command[:40])
 
 
 class Events(GuardCase):
