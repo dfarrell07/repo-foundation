@@ -702,7 +702,7 @@ def named(entries):
 
 
 def _entry(unit, name):
-    return _approved_data().get(f"{Path(unit).resolve()}/{name}")
+    return _approved_data(_approved_file()).get(f"{Path(unit).resolve()}/{name}")
 
 
 def read_recipients(unit, name):
@@ -749,11 +749,8 @@ def recipient_changes(unit, name, raw=None):
 
 def approved_lists():
     """{"<unit folder>/<bundle>": [[owner, kind, key]]} of every list approved on this computer, in this and the owner's other projects."""
-    out = {}
-    for f in sorted(config_dir().parent.glob("*/approved.json")):
-        with contextlib.suppress(OSError, ValueError, AttributeError):  # another project's damaged file is its own problem
-            out |= {place: entry.get("keys", []) for place, entry in json.loads(f.read_text()).items() if isinstance(entry, dict)}
-    return out
+    return {place: entry.get("keys", []) if isinstance(entry, dict) else [] for f in sorted(config_dir().parent.glob("*/approved.json"))
+            for place, entry in _approved_data(f).items()}
 
 
 def removed_mark(owner, kind, key):
@@ -824,18 +821,20 @@ def approve(unit, name, owners, raw=None):
     if problems:
         raise SealError("; ".join(problems))
     f = _approved_file()
-    data = _approved_data()
+    data = _approved_data(f)
     data[f"{Path(unit).resolve()}/{name}"] = {"sha256": hashlib.sha256(raw).hexdigest(), "keys": [list(e) for e in entries]}
     private_dir(f.parent)
     atomic_write(f, json.dumps(data, indent=1, sort_keys=True).encode())
 
 
-def _approved_data():
-    f = _approved_file()
+def _approved_data(f):
     try:
-        return json.loads(f.read_text()) if f.exists() else {}
-    except ValueError as e:
-        raise SealError(f"{f} is damaged; delete it and approve again") from e
+        data = json.loads(f.read_text()) if f.exists() else {}
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):  # not passed over: it may hide a bundle that is unlocked, or a key that was removed
+        raise SealError(f"{f} is damaged: make lock in the project that it belongs to, delete it, make approve")
+    return data
 
 
 def approved(unit, name, raw=None):

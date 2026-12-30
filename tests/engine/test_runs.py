@@ -114,6 +114,19 @@ class Runs(Base):
         shutil.rmtree(plain)  # what a crash or a hand leaves in the store holds nothing up
         self.assertEqual(runs.run_claude(self.claude, "/go", (), "x", self.root, out), 0)
 
+    def test_no_agent_starts_while_a_damaged_list_of_approvals_may_hide_an_unlocked_bundle(self):
+        out, store = self.root / "o", self.root / "config" / "other"
+        store.mkdir(parents=True)
+        for text in ('{"a/human": {"sha', "[]", b"\xff"):
+            with self.subTest(text=text):
+                (store / "approved.json").write_bytes(text if isinstance(text, bytes) else text.encode())
+                self.assertEqual(runs.run_claude(self.claude, "/go", (), "x", self.root, out), 75)
+                self.assertEqual(runs.failed(out), "nobody can tell whether a bundle is unlocked on this computer")
+                self.assertIn(f"{store}/approved.json is damaged", runs.run_result(out)["result"])
+                sent = runs.send(self.config, "main", "Look. Push: Urgent: look.", self.claude, self.root)
+                self.assertEqual(sent, runs.Sent(False, False, runs.UNKNOWN))
+        self.assertEqual(self.log(), "")
+
     def test_a_profile_is_passed_as_config_not_inherited(self):
         os.environ["CLAUDE_CONFIG_DIR"] = "/inherited"
         runs.run_claude(self.claude, "/go", (), "x", self.root, self.root / "o", config=self.config)

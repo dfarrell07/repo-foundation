@@ -33,6 +33,7 @@ PUSH_CONFIRMED = "Mobile push requested"
 RC_INACTIVE = "Remote Control inactive"
 RUN_LIMIT = 4 * 3600  # seconds one claude run may take
 UNLOCKED = "a bundle is unlocked on this computer"  # then no agent starts, in any project: it could read the plain files
+UNKNOWN = "nobody can tell whether a bundle is unlocked on this computer"  # nor then
 GRACE = 5  # seconds between TERM and KILL for a run that hit its limit
 SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.-]{0,80}")  # a session's name, safe inside the sender's prompt
 # A run uses the login, not an API key or another provider, does not inherit another session's identity, and does not
@@ -142,11 +143,20 @@ def permission_denials(out):
     return found
 
 
+def held_back():
+    """(why, what to do) while no agent may start, else None."""
+    try:
+        unlocked = seal.unlocked_here()
+    except seal.SealError as e:
+        return UNKNOWN, str(e)
+    return (UNLOCKED, f"make lock first: {', '.join(map(str, unlocked))}") if unlocked else None
+
+
 def run_claude(claude, prompt, allowed, limits, cwd, out, budget="5", env=None, timeout=RUN_LIMIT,
                setting_sources="project", mcp_config=None, config=None, strict_mcp=True):
     """One unattended `claude -p` run in `cwd`, its JSON result written (mode 0600) to `out`. Returns the exit status,
     124 on the time limit (the run's own, not its scheduler unit's; its child processes end too), 75 when none was started
-    because a bundle is unlocked on this computer (`failed(out)` says so, the result names the folder).
+    because a bundle is, or may be, unlocked on this computer (`failed(out)` says so, the result names the folder or the damaged file).
     `allowed` is a fixed list only when nothing else widens it, so settings and MCP servers are chosen here, not
     inherited: only `setting_sources` load (the project's settings carry its guard hook; the user's own do not), and
     only the servers in `mcp_config` (a JSON file path, or None for none). Because the user's own settings do not load,
@@ -166,8 +176,8 @@ def run_claude(claude, prompt, allowed, limits, cwd, out, budget="5", env=None, 
     if config:
         env["CLAUDE_CONFIG_DIR"] = str(config)
     with open(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        if unlocked := seal.unlocked_here():
-            json.dump({"subtype": UNLOCKED, "is_error": True, "result": f"make lock first: {', '.join(map(str, unlocked))}"}, f)
+        if held := held_back():
+            json.dump({"subtype": held[0], "is_error": True, "result": held[1]}, f)
             return 75
         try:
             return _run(cmd, timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f).returncode
@@ -220,8 +230,8 @@ def send(config, session, text, claude, state_dir, wait=None):
         return Sent(False)
     with open(fd, "w") as f:
         f.write(f"{text}\n")
-    if seal.unlocked_here():
-        return Sent(False, False, UNLOCKED)
+    if held := held_back():
+        return Sent(False, False, held[0])
     env = clean_env()
     if config:
         env["CLAUDE_CONFIG_DIR"] = str(config)
