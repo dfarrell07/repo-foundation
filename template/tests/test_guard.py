@@ -390,14 +390,24 @@ class Files(GuardCase):
                                  ("mcp__fs__copy", {"path": "notes/a.md"}), ("LSP", {"filePath": "tools/foundation/seal.py"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
-        for uri, tool in ((f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),
+        self.assert_allowed("mcp__fs__read", {"uri": "file:///private/var/folders/x/T/a.md"})  # macOS: where /var really is
+        for uri, tool in (("file:///private/var/folders/x/T/private/a", "read"), ("file:///private/x", "read"),
+                          (f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),
                           (f"file://{self.home}/.config/house/x", "read"), ("file:notes/%2e%2e/private%2Fa", "read"),
                           (f"file://{self.root}/notes/server.key?x#y", "read"), (f"file://{self.root}/.claude/settings.json", "write"),
-                          (f"file://{self.root}/policy%2Etoml", "write"), ("file:///$NOT_SET_ANYWHERE/x", "read")):
+                          (f"file://{self.root}/policy%2Etoml", "write"),
+                          ("file:///private/var/../../../policy.toml", "write"),  # `..` climbs no higher than it did
+                          ("file:///$NOT_SET_ANYWHERE/x", "read")):
             with self.subTest(uri=uri):
                 self.assert_blocked(f"mcp__fs__{tool}", {"uri": uri})
+        # a second `file:` is part of the name: a `..` after it must not hide the folder before it
+        self.assert_blocked("mcp__fs__read", {"uri": "file:///private/var/file:/../../secret.txt"})
+        self.assert_blocked("mcp__fs__read", {"uri": f"file://{self.root}/priv%61te/file:/../secret.txt"})
         for tool in ("read", "write"):
             self.assert_allowed(f"mcp__fs__{tool}", {"uri": f"file://{self.root}/notes/a%20b.md#L3"})
+        (self.root / "file:").symlink_to(".")  # the text is now a path that a tool can follow into the project
+        self.assert_blocked("mcp__fs__read", {"uri": "file:///private/var/a"})
+        (self.root / "file:").unlink()
         for tool_input in ({"url": f"file://{self.root}/private/a"}, {"href": "file:priv%61te/a"}, {"urls": [f"file://{self.root}/private/a"]}):
             self.assert_blocked("mcp__web__open", tool_input)
         for tool_input in ({"url": f"file://{self.root}/notes/a.md"}, {"body": "file: the private/ folder"}, {"body": "file:line of `x`"}):
