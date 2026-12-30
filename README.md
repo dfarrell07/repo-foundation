@@ -27,7 +27,8 @@ answer brings, and says whether that loosens anything.
 On a free account a private repository has about 2,000 minutes of CI a month; a run takes about three.
 
 By hand: `copier copy --trust gh:dfarrell07/repo-foundation car` (copier 9.6 or newer; `--trust` lets its task run code, so only for this
-repository), in `car` `git init -b main`, `make install`, `make gate`, commit, push, and here `make project-settings APPLY=1`.
+repository), in `car` `git init -b main`, `make install`, `make gate`, commit, `gh repo create car --private --source . --push`, and here
+`make project-settings APPLY=1`.
 
 `make project-settings` shows what the GitHub settings of this repository and the projects lack, and `APPLY=1` adds it: `main` takes only
 pull requests with a green `All Checks Pass` and needs nobody's approval, a release tag here cannot be moved or deleted, and workflows for

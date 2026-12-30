@@ -73,6 +73,10 @@ class Render(unittest.TestCase):
         sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", ref, *args, str(self.tpl), str(dest)], dest)
         return dest
 
+    def test_a_copy_by_hand_says_how_the_project_gets_to_github(self):
+        done = sh([*COPIER, "copy", "--trust", "--defaults", "-dproject_name=demo", str(self.tpl), str(self.tmp / "demo")], self.tmp)
+        self.assertIn("gh repo create demo --private --source . --push\n", done.stdout + done.stderr)
+
     def test_engine_project_passes_its_own_gate(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
@@ -100,8 +104,6 @@ class Render(unittest.TestCase):
                 self.assertEqual((dest / "docs" / "keys-runbook.md").exists(), sealed)
                 self.assertEqual("  unlock  " in sh(["make"], dest).stdout, sealed)
                 self.assertEqual("[keys]" in (dest / "policy.toml").read_text(), sealed)
-                for step in ("gh repo create demo --private --source . --push", "the target `project-settings`"):
-                    self.assertIn(step, (dest / "README.md").read_text())
                 self.assertEqual("key-lists" in yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"], sealed)
                 for page in ("AGENTS.md", "README.md", "SECURITY.md", "docs/security.md"):
                     text = (dest / page).read_text()

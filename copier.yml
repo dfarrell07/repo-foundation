@@ -34,6 +34,11 @@ _skip_if_exists:
 _tasks:
   - sh .githooks/manifest update
 
+_message_after_copy: |
+  Next, in the new project: git init -b main, make install, make gate, commit, then
+  gh repo create {{ project_name }} --private --source . --push
+  and in repo-foundation: make project-settings APPLY=1
+
 project_name:
   type: str
   help: "Short name of the project (a repository name, lowercase), e.g. first-project"

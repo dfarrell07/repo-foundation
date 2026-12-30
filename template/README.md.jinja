@@ -1,6 +1,3 @@
 # {{ project_name }}
 
 Start with AGENTS.md, then `make install` and `make gate`.{% if sealed %} Keys and recovery: docs/keys-runbook.md.{% endif %}
-
-Not on GitHub yet? After the first commit `gh repo create {{ project_name }} --private --source . --push`, then the target `project-settings` of
-repo-foundation with `APPLY=1`: `main` takes only pull requests whose checks are green. Its target `new-project` does all of this at once.
