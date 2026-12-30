@@ -1093,8 +1093,10 @@ def check_clears(command, cwd, root):
                 return why
             for checkout in {inside, *(folder for folder in known if whole and contains(target, folder))} - {None}:
                 worktree = contains(target, checkout) and os.path.isfile(os.path.join(checkout, ".git"))  # one may go, the repository not
-                if states is None and not worktree and any(os.path.lexists(own) and reached(target, own, names)
-                                                           for own in (os.path.join(checkout, *own) for own in SELF_PROTECTED)):
+                owned = [os.path.join(*own) for own in SELF_PROTECTED] if states is None and not worktree else []
+                if names and owned:  # by a name, a find also takes a single file below these folders
+                    owned += git_says(checkout, "ls-files", "-z", "--", *owned).split("\0")[:-1]
+                if any(os.path.lexists(own) and reached(target, own, names) for own in (os.path.join(checkout, own) for own in owned)):
                     return SELF_WHY
                 if checkout not in held:
                     held[checkout] = list(only_here(checkout))

@@ -1563,6 +1563,23 @@ class CleanUps(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("changed by a person", self.why(command, self.other) or "")
 
+    def test_a_find_that_deletes_by_name_does_not_take_a_shared_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            self.files(root, ".claude/settings.json", ".githooks/pre-commit", ".venv/x.json", "docs/a.json", "tools/foundation/scan.py")
+            (root / ".gitignore").write_text("__pycache__/\n.venv/\n")
+            self.git(root, "init", "-q", "-b", "main")
+            self.git(root, "add", "-A")
+            self.files(root, "tools/foundation/__pycache__/scan.pyc", ".claude/worktrees/w/a.log")
+            for command in ("find . -name '*.json' -delete", "find . -name '*.json' -exec rm {} +", "find . -name 'pre-*' | xargs rm", "find . -name 's*.py' -delete",
+                            "find . -name '.v*' -not -path './.venv/*' -exec rm -rf {} +", "find . -name '*.json' -not -path './.venv/*' -delete"):
+                with self.subTest(command=command):
+                    self.assertIn("changed by a person", self.why(command, root) or "")
+            for command in ("find docs -name '*.json' -delete", "find . -name '*.pyc' -delete", "find . -name '*.log' -delete",
+                            "find . -type d -name __pycache__ -not -path './.venv/*' -exec rm -rf {} +", "find . -name '*.pyc' -not -path './.venv/*' -delete"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.why(command, root))
+
     def test_the_approval_store_does_not_go_with_a_folder_above_it(self):
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
             folder = Path(home).resolve() / ".config"
