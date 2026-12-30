@@ -1219,8 +1219,10 @@ class Bundles(unittest.TestCase):
         self.assertRegex(shown, r"^x/human: beta spare \.\.\.\w{8} was added and cannot open human.age yet: make reseal$")
         rec.write_text(old.replace(self.keys["beta"][1], keygen(self.tmp / "beta2.txt")))
         self.assertRegex(gate()[1], rf"beta primary \.\.\.{self.keys['beta'][1][-8:]} was removed and still opens human.age, beta primary \S+ was added")
-        rec.write_text(old + "\n")
-        self.assertIn("x/human: a comment in its list changed", gate()[1])
+        rec.write_text(old.replace("# beta primary", "# beta spare"))
+        self.assertIn("x/human: a label in its list changed", gate()[1])
+        rec.write_text(old + "\n")  # the same keys: the ciphertext is right as it is
+        self.assertEqual(gate()[1], "")
         rec.write_text(new)
         # a branch that did not know the key change seals new content to the old keys, and its files are merged over the change
         rec.write_text(old)

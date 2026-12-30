@@ -434,7 +434,7 @@ class PrePush(HookCase):
 
         for name, steps, passes in (
             ("a spare", [(old + spare,)], False),
-            ("a comment", [(old + "\n",)], False),
+            ("another owner's label", [(old.replace("primary", "spare"),)], False),
             ("a spare, then its seal", [(old + spare,), (old + spare, "sealed")], True),
             ("a spare that was taken out again", [(old + spare,), (old,)], True),
             ("a new owner", [["alpha", "gamma"], (old + joins,)], True),
@@ -460,6 +460,21 @@ class PrePush(HookCase):
         self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
         self.assertEqual(branch((old + joins, "sealed")).stderr, "")
         self.assertIn(refused, branch((old + joins + spare,)).stderr)
+
+    def test_a_comment_that_an_older_release_took_is_taken_out_without_a_new_seal(self):
+        listed = "# alpha primary\nage1aaaaaaaaaaaaaaaaaaaaaaaa\n"
+        self.owners(self.a, ["alpha"])
+        for old in (f"# paper: bank box\n{listed}", f"  # paper: bank box\n\n#  Alpha   primary\n{listed.splitlines()[1]}\n# last\n"):
+            with self.subTest(old=old):
+                self.bundle(self.a, old, f"text {old}")
+                self.a.ok("push", "-q", "-f", "--no-verify", "origin", "HEAD:main")
+                self.a.ok("fetch", "-q", "origin")
+                self.assertIn("human: recipients line", self.a.check().stderr)
+                self.bundle(self.a, listed)
+                self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
+                self.assertNotIn("make reseal", self.a.check().stderr)
+                self.bundle(self.a, listed.replace("primary", "spare"))
+                self.assertIn("alters its list of keys", self.scan(self.a, "origin/main").stderr)
 
     def test_an_edit_that_main_had_first_may_be_merged_into_a_waiting_key_change(self):
         self.bundle(self.a, "old keys\n", "text")

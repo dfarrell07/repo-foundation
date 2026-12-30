@@ -127,6 +127,18 @@ def parse_recipients(text):
     return out
 
 
+def parse_old(text):
+    """The same from a list as it was before a change. Until v0.5.8 it could hold any comment: whoever takes one out changes no key."""
+    out, label = [], []
+    for line in map(str.strip, text.splitlines()):
+        if line.startswith("#"):
+            label = line[1:].lower().split()
+        elif line:
+            out.append((*(label if len(label) == 2 else ("?", "?")), line))  # equal to no entry of a list that is in order
+            label = []
+    return out
+
+
 def check_recipients(name, entries, owners):
     """Problems with a bundle's recipients (docs/keys-runbook.md): it names a primary for every owner and one offline recovery key."""
     problems = []
@@ -214,7 +226,7 @@ def _objects(repo, names):
 
 
 def _keys(listed):
-    return {line.strip() for line in listed.splitlines() if line.strip() and not line.startswith(b"#")}
+    return {line for line in map(bytes.strip, listed.splitlines()) if line and not line.startswith(b"#")}
 
 
 def _texts_under_removed_keys(repo, main, commits, head):
@@ -298,7 +310,10 @@ def unsealed_lists(repo, main, head):
         lists = [tip[".recipients"][1] for tip in before]
         if not bases or now[".recipients"][1] in lists or _sealed_as_listed(now):
             continue
-        listed, *lists = (parse_recipients(text.decode(errors="replace")) for text in (now[".recipients"][1], *lists))
+        listed = parse_recipients(now[".recipients"][1].decode(errors="replace"))
+        lists = [parse_old(text.decode(errors="replace")) for text in lists]
+        if any(set(listed) == set(old) for old in lists):  # only a comment is gone
+            continue
         moved = [{"the paper" if kind == "recovery" else owner for owner, kind, _ in set(listed) ^ set(old)} for old in lists]
         if not any(names and names <= owners(head) ^ owners(base) for names, base in zip(moved, bases, strict=True)):
             _, unit, _, name = bundle.split("/")
@@ -346,7 +361,7 @@ def pending_change(name, before, now):
                  for some, others in ((before, now), (now, before)))
     said = [f"{key} was removed and still opens {name}.age" for key in gone]
     said += [f"{key} was added and cannot open {name}.age yet" for key in new]
-    return ", ".join(said) or "a comment in its list changed after the seal"
+    return ", ".join(said) or "a label in its list changed after the seal"
 
 
 def bundle_warnings(unit, name, sealed_to=""):
@@ -354,10 +369,12 @@ def bundle_warnings(unit, name, sealed_to=""):
     two recovery keys (the old paper still opens it)."""
     rec = paths(unit, name)[1]
     try:
-        entries, before = parse_recipients(rec.read_text()) if rec.exists() else [], parse_recipients(sealed_to)
+        entries = parse_recipients(rec.read_text()) if rec.exists() else []
     except (OSError, SealError):
-        entries, before = [], []  # check_bundle names it
-    pending = [f"{Path(unit).name}/{name}: {pending_change(name, before, entries)}: make reseal"] if reseal_pending(unit, name) else []
+        entries = []  # check_bundle names it
+    before = parse_old(sealed_to) if entries else []
+    waits = reseal_pending(unit, name) and not (before and set(before) == set(entries))
+    pending = [f"{Path(unit).name}/{name}: {pending_change(name, before, entries)}: make reseal"] if waits else []
     if [kind for _, kind, _ in entries].count("recovery") > 1:
         return [*pending, f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
                 "(make remove-key, make reseal; docs/keys-runbook.md)"]
