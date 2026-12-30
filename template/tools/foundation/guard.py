@@ -482,18 +482,28 @@ def writes_self(text, inside=False):
 
 
 def without_left_out_venv(text):
-    """A command without the words by which `find ... -exec sed`, rsync or tar leaves .venv out, and without a pytest expression, which may
+    """A command without the words by which `find`, rsync or tar leaves .venv out, and without a pytest expression, which may
     hold the word `touch`. In any other form such a word may pick .venv: `find . -path ./.venv -prune -exec`, `-not -path ... -o -exec`."""
     if ".venv" not in text:
         return text
-    text = PYTEST_K.sub(r"\1x", FIND_PAST_VENV.sub(r"\1", text))
+    text = PYTEST_K.sub(r"\1x", FIND_PAST_VENV.sub(find_past_venv, text))
     return RSYNC_OR_TAR.sub(lambda found: found[0] if TAKES_AWAY.search(found[0]) else EXCLUDES_VENV.sub("", found[0]), text)
 
 
 FIND_TESTS = r"(?:-(?:i?name|type|maxdepth|mindepth|size|mtime|newer)\s+[^\s();&|$`]+\s+)*"
-FIND_PAST_VENV = re.compile(  # one find from the top, whose only action is sed, with no `-o` or bracket that turns the words around
-    rf"((?<![\w./-])find\s+\./?\s+{FIND_TESTS})(?:(?:-not|!)\s+-path\s+([\"'])\./\.venv/\*\2|-path\s+([\"']?)\./\.venv\3\s+-prune\s+-o)\s+"
-    rf"(?={FIND_TESTS}-exec\s+g?sed\s(?:(?!\{{\}}|-exec)[^;&|\n])*\{{\}}\s+(?:\+|\\;)\s*(?:$|[;&|\n]))")
+FIND_PAST_VENV = re.compile(  # one find from the top that only runs sed or deletes, with no `-o` or bracket that turns the words around
+    rf"((?<![\w./-])find\s+\./?\s+{FIND_TESTS})(?:(?:-not|!)\s+-path\s+([\"'])\./\.venv/\*\2|(?P<prune>-path\s+([\"']?)\./\.venv\4\s+-prune\s+-o))\s+"
+    rf"(?=(?P<tests>{FIND_TESTS})(?:-exec\s+g?sed\s(?:(?!\{{\}}|-exec)[^;&|\n])*\{{\}}\s+(?:\+|\\;)"
+    r"|(?P<deletes>-delete|-exec\s+rm\s+(?:-[rf]+\s+)?\{\}\s+(?:\+|\\;)))\s*(?:$|[;&|\n]))")
+
+
+def find_past_venv(found):
+    """What is left of such a find. One that deletes has to say by which name (`check_clears` judges what that takes), and `-delete` goes
+    into a folder that `-prune` leaves out."""
+    named = re.search(r"-i?name\s", found[1] + found["tests"]) and not found["prune"]
+    return found[1] if named or not found["deletes"] else found[0]
+
+
 RSYNC_OR_TAR = re.compile(r"(?<![\w.-])(?:rsync|g?tar)(?=\s)[^;&|\n]*")
 TAKES_AWAY = re.compile(r"\s--(?:delete-e|rem)")  # rsync deletes what it excludes, tar what it packed; it takes a short form too
 EXCLUDES_VENV = re.compile(r"\s--exclude[= ]([\"']?)(?:\./)?\.venv/?\1(?=\s|$)")
