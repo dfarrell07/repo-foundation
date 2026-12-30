@@ -1,8 +1,8 @@
 """Value-shape scan of plain text (shared engine file: change it in repo-foundation).
 
 Two parts that share this module:
-- `scan_text(text)` and `scan_files(root, paths)`: advisory scan of committed plain text for values that look like secrets or
-  personal numbers; it only guesses from shape and its callers warn, never fail.
+- `scan_text(text)`: which values in a text look like secrets or personal numbers; it only guesses from shape, so a project that calls it
+  warns and does not fail.
 - `scan_message(raw, words, root)`: the scan of a commit message, which is published with the history: by the commit-msg hook and, as
   `published`, by the push and CI scan. It refuses a secret-shaped value on any line, and a sealed word on the kept lines (a path
   into a folder of unsealed data (by shape), the approval store, a path to an identity or key file, a word from policy.toml `[scan]
@@ -66,20 +66,6 @@ def secret_files(root):
             out += [(p, kind) for kind in secret_kinds(path.read_bytes().decode("latin-1"))]
         except OSError:
             continue
-    return out
-
-
-def scan_files(root, paths):
-    """`path: looks like <kind>` lines for the repo-relative text `paths` under `root`."""
-    out = []
-    for p in paths:
-        if not p.lower().endswith(TEXT_SUFFIXES):
-            continue
-        try:
-            text = (Path(root) / p).read_text(errors="replace")
-        except OSError:
-            continue
-        out += [f"{p}: looks like {kind}" for kind in scan_text(text)]
     return out
 
 

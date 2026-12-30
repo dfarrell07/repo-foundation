@@ -82,23 +82,13 @@ def setup_warnings(root):
     hooks = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath"], capture_output=True, text=True, check=False)
     if hooks.stdout.strip() != ".githooks":
         yield "this checkout does not run the git hooks, so no commit or push is scanned: make install-git"
-    if not local_words(root).is_file() and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
-        yield (f"no {local_words(root)} on this computer: no scan looks for your private words "
+    if not guard.words_file(root).is_file() and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
+        yield (f"no {guard.words_file(root)} on this computer: no scan looks for your private words "
                "(docs/keys-runbook.md, section 'A new computer')")
 
 
-def local_words(root):
-    """Words that must not be published in policy.toml either. In a linked worktree `.git` is a file; the info folder is shared."""
-    done = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False)
-    return Path(root) / (done.stdout.strip() or ".git") / "info" / "scan-words"  # git's answer is relative to root, or absolute
-
-
 def scan_words(root=ROOT):
-    words = guard.protected_words(policy.load(Path(root) / "policy.toml"))
-    local = local_words(root)
-    if local.is_file():
-        words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
-    return words
+    return guard.protected_words(policy.load(Path(root) / "policy.toml")) + guard.words_kept_here(root)
 
 
 def report_range(base, head, main, remote=None):
@@ -235,7 +225,7 @@ def cmd_add_yubikey(args):
     if args.owner not in owners():
         raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
     print(f"Plug in only the key to enroll ({args.owner} {args.kind}). It will ask for a PIN, then a touch.")
-    key, identity = seal.new_yubikey(f"{args.owner}-{args.kind}", human_keys(d), args.serial)
+    key, identity = seal.new_yubikey(f"{args.owner}-{args.kind}", human_keys(d))
     print(f"New key: {seal.shown(args.owner, args.kind, key)}")
     print("Proving the new key: it must open a test message (PIN once, then a touch).")
     seal.prove_key(key, identity)  # the recipients file is written only after this succeeds
@@ -418,7 +408,7 @@ def main(argv=None):
     command("foundation-update", cmd_foundation_update, "--ref")
     command("backup", cmd_backup, "dest")
     command("verify-backup", cmd_verify_backup, "dest")
-    command("add-yubikey", cmd_add_yubikey, "owner", "kind", "--serial")
+    command("add-yubikey", cmd_add_yubikey, "owner", "kind")
     command("add-keys", cmd_add_keys, "source").add_argument("--paper", choices=("same", "own"), default="same")
     command("remove-owner", cmd_remove_owner, "name")
     command("remove-key", cmd_remove_key, "key")
@@ -428,7 +418,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0
-    except (seal.SealError, OSError) as e:  # OSError: a full disk, a folder that cannot be read
+    except (seal.SealError, OSError, ValueError) as e:  # a full disk, a folder or a list of words that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
 

@@ -259,6 +259,16 @@ class Render(unittest.TestCase):
                     for word in words:
                         self.assertNotIn(word, text, f"{word} in {path}")
 
+    def test_every_rendered_file_is_shared_or_the_projects(self):
+        """A file in neither list would be checked by nothing, and an update would merge it line by line."""
+        owned = {f.lstrip("/").replace("{{ package }}", "demo") for f in yaml.safe_load((ROOT / "copier.yml").read_text())["_skip_if_exists"]}
+        for engine in ("true", "false"):
+            dest = self.copy(f"demo-{engine}", project_name="demo", with_engine=engine)
+            shared = {line for line in (dest / ".foundation-managed").read_text().splitlines() if line and not line.startswith("#")}
+            files = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file() and ".git" not in p.relative_to(dest).parts}
+            self.assertEqual({f for f in files - shared if f not in owned and not f.startswith("tools/demo/")},
+                             {".copier-answers.yml", ".foundation-managed"})
+
     def test_quality_tier_files_are_rendered_and_managed(self):
         dest = self.copy("demo", project_name="demo")
         managed = (dest / ".foundation-managed").read_text()
@@ -1419,16 +1429,6 @@ class HouseScanCompat(unittest.TestCase):
         for text in ("width: 3.2 m", "id: rm-living-room", "date: 2026-12-15", "note: see docs/some-long-file-name.md",
                      "ref: 0123456789abcdef", "sha: abc", "x: " + "word-" * 12):
             self.assertEqual(self.kinds(text), [], text)
-
-    def test_scan_files_names_the_file_and_skips_other_suffixes(self):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp)
-        (tmp / "a.yml").write_text("ssn: 123-45-6789\n")
-        (tmp / "b.bin").write_text("ssn: 123-45-6789\n")
-        out = self.scan.scan_files(tmp, ["a.yml", "b.bin", "missing.yml"])
-        self.assertEqual(len(out), 1)
-        self.assertTrue(out[0].startswith("a.yml:"))
-        self.assertEqual(out[0], "a.yml: looks like a social-security-like number")
 
     def test_fixed_clean_text_has_no_findings(self):
         self.assertEqual(self.scan.scan_text("name: front door\ncount: 3\n"), [])

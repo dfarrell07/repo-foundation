@@ -1128,14 +1128,10 @@ def identity_file(*lines):
         yield f.name
 
 
-def new_yubikey(name, entries, serial=None):
+def new_yubikey(name, entries):
     """Run age-plugin-yubikey --generate (PIN once, touch always). Returns (public key, identity line). Interactive."""
-    if serial is not None and not re.fullmatch(r"[0-9]+", serial):
-        raise SealError("--serial is the digits printed on the YubiKey")
     options, start = yubikey_type(entries)
     cmd = [PLUGIN, "--generate", *options, "--pin-policy", "once", "--touch-policy", "always", "--name", name]
-    if serial:
-        cmd += ["--serial", serial]
     done = run_tool(cmd, stdout=subprocess.PIPE, text=True)
     if done.returncode:
         raise SealError("age-plugin-yubikey failed (key plugged in? slot free?)")

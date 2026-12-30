@@ -1597,7 +1597,7 @@ class Bundles(unittest.TestCase):
         plug_in(self.tmp, "spare")
         for answer in ("no", None):  # None: the characters that the question shows
             with contextlib.nullcontext() if answer is None else self.assertRaisesRegex(seal.SealError, "not confirmed"):
-                self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [answer])
+                self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [answer])
         self.assertEqual(self.recipients_text().count("age1yubikey1"), 1)
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -1630,9 +1630,8 @@ class Bundles(unittest.TestCase):
             with self.subTest(listed=listed, version=version, modern=modern), mock.patch.object(seal, "run_tool", side_effect=fake):
                 entries = [("alpha", "primary", key) for key in listed]
                 if options:
-                    self.assertEqual(seal.new_yubikey("a", entries, "123"), (outcome, "AGE-PLUGIN-YUBIKEY-1QQQ"))
+                    self.assertEqual(seal.new_yubikey("a", entries), (outcome, "AGE-PLUGIN-YUBIKEY-1QQQ"))
                     self.assertEqual(made[0][2:4], options)
-                    self.assertEqual(made[0][-2:], ["--serial", "123"])
                 else:
                     with self.assertRaisesRegex(seal.SealError, outcome):
                         seal.new_yubikey("a", entries)
@@ -1682,7 +1681,7 @@ class Bundles(unittest.TestCase):
     def test_add_yubikey_proves_the_key_before_it_asks_and_writes_after_the_confirmation(self):
         self.policy_with_owners()
         key = "age1yubikey1q" + "q" * 40
-        args = mock.Mock(unit="x", kind="spare", owner="alpha", serial=None)
+        args = mock.Mock(unit="x", kind="spare", owner="alpha")
         events = []
         rec = self.house / "sealed" / "human.recipients"
         with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), \
@@ -1822,7 +1821,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(cli.warn_all(self.tmp), [])
         key = "age1yubikey1q" + "q" * 40
         with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), mock.patch.object(seal, "prove_key"):
-            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [key[-8:]])
+            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [key[-8:]])
         self.assertIn(key, self.recipients_text())
         self.assertFalse(self.rec_path().exists())
         _, fake, _ = self.paper()
@@ -1835,7 +1834,7 @@ class Bundles(unittest.TestCase):
         self.with_inventory()
         key = "age1yubikey1q" + "q" * 40
         with mock.patch.object(seal, "new_yubikey", return_value=(key, "x")), mock.patch.object(seal, "prove_key"):
-            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [key[-8:]])
+            self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [key[-8:]])
         self.assertIn(key, self.recipients_text("human"))
         self.assertIn(key, self.recipients_text("inventory"))
         self.assertFalse(seal.approved(self.house, "inventory"))  # a changed list needs a new approval before unlock
@@ -1991,8 +1990,8 @@ class Bundles(unittest.TestCase):
 
     def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
         steps = (
-            (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup", "serial": None}, [], "a primary or a spare"),
-            (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare", "serial": None}, [], "unknown owner"),
+            (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup"}, [], "a primary or a spare"),
+            (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare"}, [], "unknown owner"),
             (cli.cmd_remove_owner, {"name": "nobody"}, [], "is not an owner"),
             (cli.cmd_remove_owner, {"name": "alpha"}, ["alph"], "not confirmed"),
         )
@@ -2154,7 +2153,7 @@ class OneSetOfKeys(unittest.TestCase):
 
     def enroll(self, unit, owner, kind="primary"):
         plug_in(self.tmp, f"{owner}-{kind}")
-        return self.step(cli.cmd_add_yubikey, unit, None, owner=owner, kind=kind, serial=None)
+        return self.step(cli.cmd_add_yubikey, unit, None, owner=owner, kind=kind)
 
     def take(self, unit, source, paper="same"):
         return self.step(cli.cmd_add_keys, unit, source=str(source), paper=paper)
@@ -2438,12 +2437,6 @@ class Pure(unittest.TestCase):
                 with self.assertRaises(seal.SealError) as caught:
                     seal.age(["-r", f"age1{name}1"], b"x")
                 self.assertEqual("this age is too old" in str(caught.exception), old, name)
-
-    def test_serial_must_be_digits(self):
-        for bad in ("12 --x", "abc", "1;2", ""):
-            with self.assertRaises(seal.SealError) as caught:
-                seal.new_yubikey("a-primary", [], bad)
-            self.assertIn("serial", str(caught.exception))
 
     def test_owners_from_policy_must_be_lowercase_letters(self):
         root = Path(tempfile.mkdtemp())

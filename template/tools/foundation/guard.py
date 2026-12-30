@@ -888,13 +888,17 @@ def protected_words(policy):
     return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
 
 
-def words_kept_here(root):
-    """The words of .git/info/scan-words, which a person keeps out of the published policy.toml (in a worktree `.git` is a file, and
-    the info folder is that of the main checkout). A file that cannot be read raises, which blocks the call."""
+def words_file(root):
+    """.git/info/scan-words; in a worktree `.git` is a file, and the info folder is that of the main checkout."""
     git = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=False,
                          stdin=subprocess.DEVNULL).stdout.strip()
+    return Path(root) / (git or ".git") / "info" / "scan-words"
+
+
+def words_kept_here(root):
+    """The words that a person keeps out of the published policy.toml. A file that cannot be read raises, which blocks the call."""
     try:
-        lines = (Path(root) / (git or ".git") / "info" / "scan-words").read_text().splitlines()
+        lines = words_file(root).read_text().splitlines()
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
