@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
@@ -151,7 +152,7 @@ def older_pulls(name, release):
     """The number of each open pull request of an older release, and whether its branch is still at the commit that this script pushed."""
     for pull in api(f"repos/{name}/pulls?state=open&per_page=100"):
         tag = version(pull["head"]["ref"].removeprefix(BRANCH))
-        if tag and tag < version(release):
+        if tag and tag < version(release) and (pull["head"]["repo"] or {}).get("full_name") == name:  # not of somebody's fork
             yield pull["number"], untouched(pull)
 
 
@@ -159,6 +160,16 @@ def close_older(name, release):
     for number, unchanged in older_pulls(name, release):
         if unchanged:
             api(f"repos/{name}/pulls/{number}", "--method", "PATCH", fields={"state": "closed"})
+
+
+def conflicts(name, number):
+    """Whether a pull request no longer merges. After a push to main GitHub works that out anew, and says null until it knows."""
+    for _ in range(5):
+        merges = api(f"repos/{name}/pulls/{number}")["mergeable"]
+        if merges is not None:
+            return not merges
+        time.sleep(3)
+    return False
 
 
 def lacks(answers, template, release):
@@ -190,8 +201,8 @@ def update(repo, answers, template, release, dry_run):
             return f"its pull request for {release} is closed, so no other project gets this release" if FIRST in repo["topics"] else None
         if not dry_run:
             close_older(name, release)  # in case the run that opened it did not get this far
-        # one that merges stays as it is: a new commit would start its CI and its review again. (null: GitHub is still working it out)
-        if not untouched(pull) or api(f"repos/{name}/pulls/{pull['number']}")["mergeable"] is not False:
+        # one that merges stays as it is: a new commit would start its CI and its review again
+        if not untouched(pull) or not conflicts(name, pull["number"]):
             return None
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "project"

@@ -60,7 +60,8 @@ if rest.startswith("pulls?state=open"):
 if rest == "pulls":
     if (state / "refuse").exists():
         sys.exit("gh: Validation Failed (HTTP 422)")
-    new = {{**body, "repo": name, "owner": name.split("/")[0], "number": len(pulls) + 1, "state": "open", "head": {{"ref": body["head"]}},
+    new = {{**body, "repo": name, "owner": name.split("/")[0], "number": len(pulls) + 1, "state": "open",
+           "head": {{"ref": body["head"], "repo": {{"full_name": name}}}},
            "html_url": f"https://example.invalid/{{name}}/pull/{{len(pulls) + 1}}"}}
     pulls.append(new)
     if (state / "lose").exists():
@@ -70,6 +71,9 @@ if rest == "pulls":
 number = int(rest.split("/")[1])
 one = next(p for p in mine if p["number"] == number)
 if not body:
+    if (state / "thinking").exists():
+        (state / "thinking").unlink()
+        done({{**one, "mergeable": None}})
     merge = ["git", "-C", str(state / name), "merge-tree", "--write-tree", one["base"], one["head"]["ref"]]
     done({{**one, "mergeable": subprocess.run(merge, capture_output=True).returncode == 0}})
 one.update(body)
@@ -241,16 +245,17 @@ class UpdateProjects(unittest.TestCase):
         self.change_by_hand(demo, "foundation-v0.0.10", "--amend")  # still one commit, as the script made it
         pulls = self.pulls()
         pulls[1]["body"] += "\nBy hand: " + sh(["git", "rev-parse", "foundation-v0.0.10"], demo).stdout
-        (self.state / "pulls.json").write_text(json.dumps(pulls))
+        stranger = {"number": 3, "head": {"ref": "foundation-v0.0.10", "repo": {"full_name": "stranger/demo"}}, "owner": "stranger"}
+        (self.state / "pulls.json").write_text(json.dumps([*pulls, {**pulls[1], **stranger}]))
         self.release("v0.0.11", {"tools/foundation/seal.py": "# eleven"})
         self.run_script()
-        self.assertEqual([p["state"] for p in self.pulls()], ["closed", "open", "open"])
-        self.assertIn("- #2\n", self.pulls()[2]["body"])
+        self.assertEqual([p["state"] for p in self.pulls()], ["closed", "open", "open", "open"])
+        self.assertIn("- #2\n\n", self.pulls()[3]["body"])
         pulls = self.pulls()
-        pulls[2]["state"] = "closed"
+        pulls[3]["state"] = "closed"
         (self.state / "pulls.json").write_text(json.dumps(pulls))
         self.assertEqual(self.run_script(), "")  # closed by an owner: not opened again
-        self.assertEqual(len(self.pulls()), 3)
+        self.assertEqual(len(self.pulls()), 4)
 
     def test_an_untouched_pull_request_is_made_again_only_when_it_no_longer_merges(self):
         demo = self.project("demo")
@@ -261,6 +266,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual(self.run_script(), "")  # it merges: its CI and its review do not start again
         self.change_by_hand(demo, "main", path="Makefile")  # in the way of the update
         self.assertIn("would refresh", self.run_script("--dry-run"))
+        (self.state / "thinking").touch()  # GitHub does not know yet
         self.assertIn("me/demo: refreshed https://", self.run_script())
         [pull] = self.pulls()
         tip = sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout.strip()
