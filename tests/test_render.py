@@ -796,6 +796,17 @@ class Render(unittest.TestCase):
         zizmor.chmod(0o755)
         self.assertIn("found zizmor", self.hermetic(["make", "lint-extra", "CI="], work, check=False).stdout)
 
+    def test_install_git_writes_nothing_that_is_set_already(self):
+        dest = self.copy("demo", project_name="demo")
+        lock = dest / ".git" / "config.lock"  # what another agent's git holds while it writes
+        lock.write_text("")
+        self.assertIn("could not lock", self.hermetic(["make", "install-git"], dest, check=False).stderr)
+        lock.unlink()
+        self.hermetic(["make", "install-git"], dest)
+        self.assertEqual([sh(["git", "config", key], dest).stdout.strip() for key in ("core.fsync", "core.hooksPath")], ["committed", ".githooks"])
+        lock.write_text("")
+        self.hermetic(["make", "install-git"], dest)
+
     def test_copier_is_installed_when_an_update_or_a_new_render_needs_it(self):
         dest = self.copy("demo", project_name="demo")
         for target, needed in (("install", False), ("drift-rerender", True), ("foundation-update", True)):
