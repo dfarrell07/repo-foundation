@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -804,21 +805,34 @@ def backup(root, dest):
     root, dest = Path(root).resolve(), Path(dest).resolve()
     if dest == root or root in dest.parents:
         raise SealError("the backup folder must be outside the repository")
-    sources = sorted(src for src in (root / units_dir(root)).glob("*/sealed/*") if src.suffix in SEALED_SUFFIXES)
+    units = root / units_dir(root)
+    if units.is_symlink():
+        raise SealError(f"{units.name} is a link: its target would be backed up, not the checkout's own files")
+    sources = sorted(src for src in units.glob("*/sealed/*") if src.suffix in SEALED_SUFFIXES)
+    held = []
     for src in sources:  # before the first copy: a link would put what it points to, maybe plaintext, in the backup
-        if src.parent.is_symlink() or src.parent.parent.is_symlink() or src.is_symlink() or not src.is_file():
-            raise SealError(f"{src.relative_to(root).as_posix()} is a link or not a plain file: only ciphertext belongs in sealed/")
-        if src.suffix == ".age" and not src.read_bytes().startswith(MAGIC):
-            raise SealError(f"{src.relative_to(root).as_posix()} is not age ciphertext (plaintext?): not backing it up")
+        rel = src.relative_to(root).as_posix()
+        if src.parent.is_symlink() or src.parent.parent.is_symlink():
+            raise SealError(f"{rel} is below a link: only ciphertext belongs in sealed/")
+        try:  # one read of the file that was checked: no link, no pipe, and no swap between check and copy
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                data = f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+        except OSError as e:
+            raise SealError(f"{rel} is a link or cannot be read: only ciphertext belongs in sealed/ ({e})") from e
+        if data is None:
+            raise SealError(f"{rel} is not a plain file: only ciphertext belongs in sealed/")
+        if src.suffix == ".age" and not data.startswith(MAGIC):
+            raise SealError(f"{rel} is not age ciphertext (plaintext?): not backing it up")
+        held.append((rel, data))
     dest.mkdir(parents=True, exist_ok=True)
     sums = []
-    for src in sources:
-        rel = src.relative_to(root).as_posix()
+    for rel, data in held:
         target = dest / rel
         if dest not in target.parent.resolve().parents and target.parent.resolve() != dest:  # resolve follows the links that exist
             raise SealError(f"{target.parent} leads outside the backup folder (a link?): not copying there")
         target.parent.mkdir(parents=True, exist_ok=True)
-        _replace(target, src.read_bytes())
+        _replace(target, data)
         sums.append(f"{file_sha(target)}  {rel}")
     if not sums:
         raise SealError("nothing to back up: no sealed files yet")

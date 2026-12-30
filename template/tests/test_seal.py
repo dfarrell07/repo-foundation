@@ -511,6 +511,19 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError):
             seal.backup(self.tmp, dest)
 
+    def test_a_backup_refuses_a_linked_units_folder(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        real = self.tmp.parent / ("units-out-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, real, ignore_errors=True)
+        (self.tmp / UNITS).rename(real)
+        (self.tmp / UNITS).symlink_to(real)
+        dest = self.tmp.parent / ("bk-units-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+        self.assertFalse(dest.exists())
+
     def test_a_backup_does_not_follow_a_linked_folder_in_its_destination(self):
         self.make("only copy")
         seal.seal(self.house, "human", OWNERS)
