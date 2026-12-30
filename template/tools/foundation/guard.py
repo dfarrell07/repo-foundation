@@ -74,10 +74,11 @@ MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",))
+SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",),
+                  (".venv",))  # untracked, yet its python runs the hooks and the key commands
 
 
-SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk and the agent settings "
+SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk, .venv and the agent settings "
             "are changed by a person")
 SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .githooks, policy.toml, guard.py, seal.py or foundation.mk next to a "
                     "writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
@@ -409,11 +410,18 @@ def writes_self(text):
                 return True
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
             return True
+        if VENV_REDIRECT.search(segment) or (VENV_WORD.search(segment) and FILE_COMMAND.search(segment)):
+            return True
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
             return True
     return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text))
 
 
+# A file command beside the name .venv, or a redirect into it. Running what is in it (python, ruff, pip) stays allowed, and so
+# does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
+VENV_WORD = re.compile(r"(?<![\w.-])\.venv(?![\w.-])", re.I)
+FILE_COMMAND = re.compile(r"(?<![\w./-])(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip)(?=\s)")
+VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
     rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"

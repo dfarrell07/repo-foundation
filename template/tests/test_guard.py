@@ -63,6 +63,19 @@ class GuardCase(unittest.TestCase):
 
 
 class Files(GuardCase):
+    def test_the_venv_is_not_written_even_through_a_link_that_leaves_the_project(self):
+        (self.root / ".venv" / "bin").mkdir(parents=True)
+        (self.root / ".venv" / "bin" / "python3").symlink_to(sys.executable)
+        for path in (".venv/lib/python3.12/site-packages/x.pth", ".venv/bin/python3"):
+            self.assert_blocked("Write", {"file_path": str(self.root / path)})
+        for command in ("ln -sf /usr/bin/true .venv/bin/python3", "cp notes/a.md .venv/bin/python3", "rm .venv/bin/python3",
+                        "echo x > .venv/x.pth", "rm -rf .venv"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_denied_places_for_every_file_tool(self):
         for tool in ("Read", "Write", "Edit", "NotebookEdit"):
             for path in (
