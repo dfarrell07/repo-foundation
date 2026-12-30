@@ -14,6 +14,8 @@ To do, only where it applies:
   it), and `identity-*.txt` in the config folder (nothing reads it now). On every computer that seals, install `age` 1.3.0
   and `age-plugin-yubikey` 0.6.0 or newer before the next seal.
 - A list of keys with a comment of your own: a person takes the comment out and runs `make approve`. That needs no new seal.
+- A check or test of the project's own that reads a list of keys has to take the line `# removed <owner> <kind> <fingerprint>`, which
+  `make remove-key` leaves there, or goes: the engine checks these lists.
 - `policy.toml`: agents merge pull requests of the GitHub accounts in `[repo] github` only. Empty or missing, it is the account that the
   repository belongs to; where a second person opens pull requests, a person names both: `github = ["ada", "bob"]`.
 - `AGENTS.md`: drop any list of files that waits for an owner from the project's part, and what the shared rules already say. Make its own
