@@ -31,6 +31,7 @@ lint: ## {% if with_engine %}ruff check on tools and tests, {% endif %}shellchec
 {% if with_engine %}	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
 	$(PY) -m ruff check tools $(wildcard tests)
 {% endif %}	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
+	elif [ -n "$(CI)" ]; then echo "lint: shellcheck is not installed and CI is set" >&2; exit 1; \
 	else echo "lint: shellcheck is not installed, skipped here{% if with_engine %} (CI runs it){% endif %}"; fi
 
 {% if with_engine %}check: ## the engine's checks and the project's own
@@ -41,7 +42,7 @@ test: ## the project's own tests, in tests/ (the engine's run in repo-foundation
 	$(if $(shell find tests -name 'test*.py' 2>/dev/null),$(PY) -m unittest discover -s tests,@echo "test: no tests in tests/, nothing was tested")
 
 # In CI a missing tool is an error: a broken tool install must not turn the job green.
-lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (own CI job); a missing tool is skipped unless CI or LINT_EXTRA_REQUIRE is set
+lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (CI runs it); a missing tool is skipped unless CI or LINT_EXTRA_REQUIRE is set
 	@req="$(or $(LINT_EXTRA_REQUIRE),$(CI))"; \
 	miss() { if [ -n "$$req" ]; then echo "lint-extra: $$1 is not installed and CI or LINT_EXTRA_REQUIRE is set" >&2; exit 1; fi; \
 	  echo "lint-extra: $$1 is not installed, skipped (CI runs it)"; }; \
@@ -64,7 +65,7 @@ scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in 
 	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
 
 # Needs copier (requirements-drift.txt): CI installs it from the hash-locked file. A local run uses the venv's copier.
-drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI job drift-rerender)
+drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI runs it)
 	$(RUN) tools.foundation drift-rerender
 
 foundation-update: ## [V=vX.Y.Z]  take a release into this clean working tree (owner; it usually comes as a pull request)

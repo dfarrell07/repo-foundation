@@ -50,7 +50,10 @@ The engine is shorter. What a project can notice:
   `make drift` (Python takes a folder `scan/` for `scan.py`), `.foundation-paths` cannot move a workflow or the
   engine's `__init__.py` (remove such a line before the update), and no package in `.venv` runs code of
   its own when a sealing command starts.
-- CI checks the shared files, the tracked paths, the sealed bundles and the commits with the engine alone, before anything the project owns runs.
+- CI is one job, `All Checks Pass`: `Gate`, `Lint extra` and `Drift re-render` are steps of it, so drop these names where a ruleset requires
+  them. The engine alone checks the shared files, the agent settings, the tracked paths, the sealed bundles, the commits and the pinned
+  template first; then the project's packages are installed, and lint and its tests run, for at most 30 minutes. `age`, which only the
+  engine's tests needed, is not installed there any more. `make lint` fails in CI when `shellcheck` is missing.
 - `launch.py` finds only the `tools` folder of the repository, no other file at its top (a project that imports one from there moves it under
   `tools/`), and no longer runs `tools/__init__.py`. Code that starts Python processes with `multiprocessing` needs the `fork` method there. A tracked `.venv/` is refused. make never rebuilds the `Makefile` from a `Makefile.sh`.
 

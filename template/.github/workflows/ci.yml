@@ -11,11 +11,13 @@ concurrency:  # a newer run of a pull request cancels the older one; a push to m
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
+# One job: a job waits for a runner and sets it up longer than most of these checks take. First the engine alone judges the change; from the
+# install of the project's requirements on, code that the change controls runs on this machine, so no check of the engine may come after it.
 jobs:
-  gate:
-    name: Gate
+  checks:
+    name: All Checks Pass
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30  # for the project's own tests; the rest takes about two
     permissions:
       contents: read
     steps:
@@ -28,9 +30,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      - name: Install age for the sealed-bundle tests
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq age shellcheck
-      - name: Check the shared files, the tracked paths and the sealed bundles (before anything of the project runs)
+      - name: Check the shared files, the agent settings, the tracked paths and the sealed bundles
         run: |
           sh .githooks/manifest check
           python -I -P tools/foundation/launch.py tools.foundation check
@@ -39,32 +39,15 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python -I -P tools/foundation/launch.py tools.foundation scan-range "$BASE" "$HEAD_SHA"
-      - name: Install and run the gate
+      - name: Render the template at the pinned commit and compare the shared files
+        run: |
+          python -m venv "$RUNNER_TEMP/copier"
+          "$RUNNER_TEMP/copier/bin/pip" install --quiet --only-binary=:all: --require-hashes -r requirements-drift.txt
+          "$RUNNER_TEMP/copier/bin/python" -I -P tools/foundation/launch.py tools.foundation drift-rerender
+      - name: Install the project's hash-pinned requirements
         run: |
           python -m venv .venv
           .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt -r requirements-lint.txt
-          make gate
-
-  lint-extra:
-    name: Lint extra
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Check out the repository with its history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install zizmor from the hash-pinned requirements
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-lint.txt
       - name: Install actionlint 1.7.12 and gitleaks 8.30.1 (sha256 from each release's checksums file)
         run: |
           bin="$RUNNER_TEMP/bin"
@@ -81,42 +64,5 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - name: Run actionlint, zizmor and gitleaks
         run: make lint-extra
-
-  drift-rerender:
-    name: Drift re-render
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0  # origin/main must exist: the template source is compared with the reviewed branch
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install copier from the hash-pinned requirements
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-drift.txt
-      - name: Render the template at the pinned commit and compare the shared files
-        run: .venv/bin/python -I -P tools/foundation/launch.py tools.foundation drift-rerender
-
-  all-checks-pass:
-    name: All Checks Pass
-    if: always()
-    needs: [gate, lint-extra, drift-rerender]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Fail unless every job succeeded
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for result in $RESULTS; do
-            [ "$result" = success ] || { echo "a required job finished as: $result" >&2; exit 1; }
-          done
+      - name: Run the gate (the checks again, lint, then the project's tests)
+        run: make gate

@@ -256,11 +256,8 @@ class Render(unittest.TestCase):
         self.assertNotIn("copier update --trust", agents)  # the guard refuses it
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("name: All Checks Pass", ci)
-        self.assertIn("needs: [gate, lint-extra, drift-rerender]", ci)
-        self.assertIn("if: always()", ci)
         self.assertIn("cancel-in-progress: true", ci)
         self.assertIn("github.event_name == 'pull_request' && github.ref || github.sha }}\n", ci)  # a push to main is never cancelled
-        self.assertIn("make lint-extra", ci)
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
         for needle in ("schedule:", "workflow_dispatch:", "pip-audit", "macos-latest", "make gate"):
             self.assertIn(needle, monthly)
@@ -281,6 +278,8 @@ class Render(unittest.TestCase):
             self.assertIn(needle, checks)
         self.assertIn("gate: drift check lint test", (dest / "foundation.mk").read_text())  # the project Makefile carries no gate recipe
         self.assertNotIn("ruff", (dest / "Makefile").read_text())
+        self.assertIn("requirements-drift.txt", managed)
+        self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
         for pinned in ("requirements-lint.txt", "requirements-audit.txt"):
             text = (dest / pinned).read_text()
             self.assertIn("--hash=sha256:", text)
@@ -314,6 +313,15 @@ class Render(unittest.TestCase):
         bad.write_text("import os\n")
         self.assertNotEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode, 0)
         bad.unlink()
+        empty = self.tmp / "tools-only"  # a PATH without shellcheck
+        empty.mkdir()
+        for tool in ("sh", "git", "make"):
+            (empty / tool).symlink_to(shutil.which(tool))
+        for ci, code in (("", 0), ("true", 2)):
+            done = subprocess.run([shutil.which("make"), "lint", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, check=False,
+                                  env={**os.environ, "PATH": str(empty), "CI": ci})
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertIn("shellcheck is not installed", done.stdout + done.stderr)
         env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": "", "LINT_EXTRA_REQUIRE": ""}
         done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -760,13 +768,21 @@ class Render(unittest.TestCase):
         self.assertIn("line 1", done.stderr)
         self.assertEqual(self.commit(work, "Docs: a clean message").returncode, 0)
 
-    def test_ci_runs_the_range_scan_on_full_history(self):
+    def test_ci_is_one_job_in_which_the_engine_judges_before_anything_of_the_project_runs(self):
         dest = self.copy("demo", project_name="demo")
-        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        # the engine alone, and before `make gate` or an install runs anything of the project
-        order = [ci.index(x) for x in ("manifest check", "launch.py tools.foundation check", "launch.py tools.foundation scan-range", "pip install", "make gate")]
+        (job,) = yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"].values()
+        self.assertEqual(job["name"], "All Checks Pass")  # the required check of every project
+        self.assertGreaterEqual(job["timeout-minutes"], 30)
+        self.assertEqual([step["uses"].split("@")[0] for step in job["steps"] if "uses" in step], ["actions/checkout", "actions/setup-python"])
+        # the scan reads the history, the comparison of the template source needs origin/main
+        self.assertEqual(job["steps"][0]["with"], {"persist-credentials": False, "fetch-depth": 0})
+        for step in job["steps"]:
+            self.assertFalse({"if", "continue-on-error"} & set(step), step["name"])
+        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        engine = ("sh .githooks/manifest check", "launch.py tools.foundation check", "launch.py tools.foundation scan-range",
+                  "requirements-drift.txt", "launch.py tools.foundation drift-rerender")
+        order = [commands.index(x) for x in (*engine, "requirements-dev.txt -r requirements-lint.txt", "make lint-extra", "make gate")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("fetch-depth: 0", ci.split("lint-extra:")[0])
 
     def test_a_planted_standard_module_is_never_imported_by_make_or_the_hooks(self):
         dest = self.hook_project()
@@ -938,9 +954,6 @@ class Render(unittest.TestCase):
         for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
             self.assertRegex(monthly, rf"pip-audit [^\n]*--disable-pip -r {re.escape(pinned)} \|\|")  # alone: two files may differ in a pin
         self.assertIn("fetch-depth: 0", monthly.split("  gate-macos:", 1)[1])  # make check reads the history of a bundle whose keys changed
-        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        job = ci.split("  drift-rerender:", 1)[1].split("\n  all-checks-pass:", 1)[0]
-        self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
 
     def test_drift_rerender_refuses_a_local_template_source(self):
         dest = self.copy("demo", project_name="demo")
@@ -1093,15 +1106,6 @@ class Render(unittest.TestCase):
                     plan = subprocess.run(["make", "-n", target, "B=human", *([] if typed is None else [f"{name}={typed}"])], cwd=dest, env=env,
                                           capture_output=True, text=True, check=True).stdout
                     self.assertEqual(f"--{name.lower()}" in plan, given, plan)
-
-    def test_ci_runs_the_rerender_job_and_the_aggregate_needs_it(self):
-        dest = self.copy("demo", project_name="demo")
-        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("drift-rerender:", ci)
-        self.assertIn("launch.py tools.foundation drift-rerender", ci)
-        self.assertRegex(ci, r"needs: \[[^\]]*drift-rerender[^\]]*\]")
-        self.assertIn("requirements-drift.txt", (dest / ".foundation-managed").read_text())
-        self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
 
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
