@@ -35,8 +35,9 @@ PATH_FIELD = {
     "LSP": "filePath",
 }
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)  # a Codex apply_patch header
 SEARCH_TOOLS = {"Glob", "Grep"}
-SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
+SHELL_TOOLS = {"Bash", "Monitor", "PowerShell", "exec_command"}  # exec_command: Codex
 # An unrecognised tool is named for writing by a piece of its name, the server's too (`mcp__text-editor__open`), or by a word of its last
 # part, and for reading by the first word there (`mcp__fs__read_file`, `git_diff`, `directory_tree`). With neither it counts as writing.
 WRITING_PIECE = re.compile(r"writ|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)
@@ -74,7 +75,7 @@ MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",),
+SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",),
                   (".venv",))  # untracked, yet its python runs the hooks and the key commands
 
 
@@ -266,11 +267,11 @@ COPIER = re.compile(  # skips the downgrade check
 GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
-    r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
+    r"(?<![\w.-])\.(?:claude|codex|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
     r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
+SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation)", re.I)  # later words are relative to it
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
@@ -936,11 +937,19 @@ def decide(event, root=ROOT):
         raise ValueError("the event has no tool_name and tool_input")
     if tool in ("WebFetch", "WebSearch"):
         return check_outbound(tool, tool_input, None, root)
-    known = tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS
-    if not known:
+    # an unlisted tool that carries a command (Codex has several) is a shell too
+    typed = next((key for key in ("command", "cmd", "chars") if isinstance(tool_input.get(key), str)), None)
+    patched = tool == "apply_patch" or (tool in WRITE_TOOLS and str(tool_input.get("command", "")).startswith("*** Begin Patch"))
+    known = patched or tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS
+    if not known and not typed:
         return check_unrecognised(tool, tool_input, cwd, root)
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
+    if patched:  # the files are named in the patch's header lines
+        files = PATCH_FILE.findall(text_field(tool_input, "command" if "command" in tool_input else "input"))
+        if not files:
+            return "the patch names no file"
+        return next(filter(None, (check_path(path, cwd, True, root) for path in files)), None)
     if tool in PATH_FIELD:
         return check_path(text_field(tool_input, PATH_FIELD[tool]), cwd, tool in WRITE_TOOLS, root)
     if tool in SEARCH_TOOLS:
@@ -956,7 +965,7 @@ def decide(event, root=ROOT):
         base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
-    command = text_field(tool_input, "command")
+    command = text_field(tool_input, "command" if tool in ("Bash", "Monitor", "PowerShell") else typed or "command")
     text = command if tool == "PowerShell" else said(command)
     wrapped = WRAPPED_POWERSHELL if tool == "PowerShell" else WRAPPED
     readings = [(command, text)]
