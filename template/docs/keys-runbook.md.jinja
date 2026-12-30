@@ -125,6 +125,18 @@ hand edits that a release needs.
 
 At v0.5.0 to v0.5.6, `make install` leaves the tree dirty (it makes two files executable): `git restore .githooks/manifest .githooks/pyfind`.
 
+## A new owner joins
+
+The name and the keys go to `main` in one change: a listed owner without a primary key in every bundle fails `make check`, and CI.
+
+1. On a branch, add the name (lowercase letters) to `policy.toml` `[keys] owners`.
+2. For each {{ unit_word }}, the new owner enrolls their primary and then their spare: `make add-yubikey {{ unit_word | upper }}=<unit id>
+   OWNER=<name> KIND=primary`, then `KIND=spare`. `make check` names every {{ unit_word }} still without their key.
+3. Commit `policy.toml` and the `.recipients` files, and get them merged to `main`, then pull.
+4. For each {{ unit_word }}, someone who could already open it checks the new keys' fingerprints with the new owner, runs `make approve
+   {{ unit_word | upper }}=<unit id>`, then `make unlock`, `make seal` and `make lock` for each bundle. Only then can the new keys open it.
+5. The other computers run `make approve` after pulling, again after checking the keys.
+
 ## An owner leaves
 
 Have every sealed edit merged to `main` first: until this change is on `main`, `make seal` refuses.
