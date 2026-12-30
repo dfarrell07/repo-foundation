@@ -88,6 +88,7 @@ CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 WORDS_PARTS = (".config", "foundation", "scan-words")  # the private words of a person, for every project on this computer
 STORE_WHY = "the approval store, identity files and private words are for a person"
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
+MACOS_PRIVATE = re.compile(rf"^/private/(?=(?:{'|'.join(sorted(MACOS_SYSTEM))})(?:/|$))")
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
@@ -223,7 +224,7 @@ def specific(part):
 def check_pattern(text):
     """A glob or search pattern is not a path: refuse one whose parts name a denied folder, key file or the config dir."""
     flat = fold(text).replace("\\", "/")
-    flat = re.sub(rf"^/private/(?=(?:{'|'.join(MACOS_SYSTEM)})(?:/|$))", "/", flat)  # /private/var/folders/...: macOS system folders
+    flat = MACOS_PRIVATE.sub("/", flat)
     if CONFIG_WORD.search(flat):
         return STORE_WHY
     for part in re.split(r"[/{},]", flat):
@@ -359,6 +360,8 @@ def names_denied_folder(text):
             continue  # a quoted word without a slash is a pattern or prose, not a path
         if plain_system_path(word):
             continue  # /tmp/x/private/y, /private/var/folders/...
+        if "{" not in word and ".." not in word:
+            word = MACOS_PRIVATE.sub("/", word)  # one with a glob or a variable
         if DENIED_DIRS & {part.casefold() for part in re.split(r"[/\\=,:{}\s()$`]", word)}:
             return True
     return False

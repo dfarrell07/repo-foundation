@@ -343,6 +343,10 @@ class Files(GuardCase):
                 self.assertIsNotNone(self.path_why("Read", path))
         for name in guard.MACOS_SYSTEM:
             self.assertIsNone(guard.check_pattern(f"/private/{name}/x/*"))
+        for command in ("ls /private/tmp/x/*.md", 'cat "/private/tmp/$X/a.md"', "cat /private/var/folders/ab/T/*.log"):
+            self.assert_allowed("Bash", {"command": command})
+        for command in ("ls /private/tmp/x/*/private/a", "ls /private/tmp/../x/*.md", "ls /private/tmp/{x,../..}/*", "ls /private/varx/*", "ls /private/*"):
+            self.assert_blocked("Bash", {"command": command})
             self.assertIsNotNone(guard.check_pattern(f"/private/{name}x/*"), name)
 
     def test_the_guard_and_the_settings_are_not_written_by_an_agent(self):
