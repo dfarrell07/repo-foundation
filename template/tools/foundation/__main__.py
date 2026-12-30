@@ -61,8 +61,8 @@ def check_all(root):
                 if seal.missing_history(ROOT):
                     said = seal.NO_HISTORY
                 else:
-                    said = ("changed but is not sealed to the current recipients: make approve, make unlock, make seal (after a merge: "
-                            "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where they refuse "
+                    said = ("changed but is not sealed to the current recipients: make reseal (after a merge: "
+                            "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where that refuses "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
                             f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")
@@ -198,7 +198,7 @@ def add_and_say_next(unit, entries):
     if missing:
         said = "The list is not complete, so do not approve or commit it yet. " + "; ".join(missing)
     elif seal.paths(unit, "human")[0].exists():
-        said = f"Next: make approve, then for each of {', '.join(names)}: make unlock, make seal (re-wraps the data), make lock. Commit."
+        said = "Next, once every list has its new keys: make reseal, which shows them for approval and seals the data again. Commit."
     else:
         said = f"Next: make approve, put the files into {unit.name}/unlocked/human/, make seal, make lock. Commit."
     print(seal.typed(said, unit))
@@ -282,10 +282,8 @@ def cmd_remove_owner(args):
         raise seal.SealError("not confirmed; nothing removed")
     for unit, bundle, who, kind, key in seal.remove_owner(ROOT, args.name):
         print(f"REMOVED {unit}/{bundle}: {seal.shown(who, kind, key)}")
-    print(f"{args.name} is out of policy.toml owners. Next: commit that change and have it merged to main, then, for each")
-    print(f"{seal.UNIT_WORD}:")
-    print("make approve, make unlock, make seal (re-wraps the data to the remaining keys), make lock. Anything they could read")
-    print("before is still readable to them in old clones and backups:")
+    print(f"{args.name} is out of policy.toml owners. Next: commit that change, have it merged to main, pull, make reseal, commit.")
+    print("Anything they could read before is still readable to them in old clones and backups:")
     print("rotate what the data holds (see docs/keys-runbook.md, section 'An owner leaves').")
 
 
@@ -297,8 +295,8 @@ def cmd_remove_key(args):
         raise seal.SealError("not confirmed; nothing removed")
     for place, who, kind, found, note in seal.remove_key(ROOT, key, owners()):
         print(f"REMOVED {place}: {seal.shown(who, kind, found)}  ({note})")
-    print("Next: make approve, make unlock (with a key that is still listed), make seal (re-wraps the data), make lock, commit the")
-    print("changed .recipients, .age and .sealed-to files, then make backup and retire the older backups. Rotate what the key could read.")
+    print("Next: make reseal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
+    print("older backups. Change what the key could read.")
     others = seal.other_lists(ROOT, key)
     if others:
         print("Other checkouts on this computer have the same key. Another checkout of this project: git pull. Another project, once the "
@@ -306,7 +304,7 @@ def cmd_remove_key(args):
         source = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0]
         for root in dict.fromkeys(unit.parents[1] for unit in others):
             steps = [seal.typed(f"make add-keys FROM={source}", unit) for unit in others if unit.parents[1] == root]
-            print(f"  in {root}: {', '.join(steps)}, make remove-key KEY={key[-8:]}, then seal again")
+            print(f"  in {root}: {', '.join(steps)}, make remove-key KEY={key[-8:]}, make reseal")
 
 
 def cmd_recovery_key(args):
@@ -327,12 +325,16 @@ def cmd_recovery_key(args):
     print(f"The paper decrypts back to the key: {seal.shown('offline', 'recovery', pub)}")
     add_and_say_next(d, [("offline", "recovery", pub)])
     if [kind for _, kind, _ in human_keys(d)].count("recovery") > 1:
-        print("The old paper opens the data until you then make remove-key KEY=<the old recovery key> and seal again.")
+        print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make reseal.")
 
 
 def cmd_approve(args):
     need_person()
-    d = unit_dir(ROOT, args.unit)
+    approve_unit(unit_dir(ROOT, args.unit))
+
+
+def approve_unit(d):
+    """Show what changed in the lists of one unit since the last approval on this computer, and record the person's yes."""
     raws = {name: seal.read_recipients(d, name) for name in seal.BUNDLES if seal.paths(d, name)[1].exists()}  # read once
     for name, raw in raws.items():  # check all before asking; what is recorded is what was shown
         problems = seal.check_recipients(name, seal.parse_recipients(raw.decode(errors="replace")), owners())
@@ -371,6 +373,26 @@ def cmd_check(args):
 
 def cmd_seal(args):
     print("sealed" if seal.seal(unit_dir(ROOT, args.unit), args.bundle, owners(), args.force) else "unchanged")
+
+
+def cmd_reseal(args):
+    """Seal every bundle again whose list of keys changed, one touch each."""
+    need_person()
+    units = [unit_dir(ROOT, args.unit)] if args.unit else sorted((ROOT / seal.units_dir(ROOT)).glob("*/"))
+    waiting = [(d, name) for d in units for name in seal.BUNDLES if seal.reseal_pending(d, name) or seal.reseal_interrupted(d, name)]
+    for d, name in waiting:
+        seal.refuse_to_open(d, name)  # before any question
+    for d in dict.fromkeys(d for d, _ in waiting):
+        if not all(seal.approved(d, name) for unit, name in waiting if unit == d):
+            print(f"{seal.UNIT_WORD} {d.name}:")
+            approve_unit(d)
+    for d, name in waiting:
+        try:
+            entries = seal.reseal(d, name, os.environ.get(seal.IDENTITY_ENV) or None, owners())
+        except seal.SealError as e:
+            raise seal.SealError(f"{d.name}/{name}: {e}") from e
+        print(f"{d.name}/{name}: sealed again, to {seal.named(entries)}")
+    print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now." if waiting else "nothing to do: each bundle is sealed to its list")
 
 
 def cmd_unlock(args):
@@ -428,6 +450,7 @@ def main(argv=None):
     command("recovery-key", cmd_recovery_key)
     command("approve", cmd_approve)
     command("add-inventory", cmd_add_inventory)
+    command("reseal", cmd_reseal)
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0

@@ -151,6 +151,15 @@ def reseal_pending(unit, name):
     return len(recorded) == 2 and recorded[1] == file_sha(age_path) and recorded[0] != recipients_hash(rec)
 
 
+def reseal_interrupted(unit, name):
+    """True when `make reseal` was cut short: its marker names the ciphertext that is there, and there is no working copy to seal."""
+    try:
+        _, old, new, _ = sealing_marker(unit, name).read_text().split(":")
+    except (OSError, ValueError):
+        return False
+    return not paths(unit, name)[2].exists() and file_sha(paths(unit, name)[0]) in (old, new) and not sidecar_current(unit, name)
+
+
 def _blob(repo, commit, rel):
     """The object id of a file at a commit, "" when there is none."""
     return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{rel}").stdout.strip()
@@ -295,14 +304,14 @@ def bundle_warnings(unit, name):
     old paper still opens it)."""
     rec = paths(unit, name)[1]
     pending = [f"{Path(unit).name}/{name}: the recipients changed but {name}.age is still sealed to the old keys, so a removed key "
-               "still opens it: make approve, make unlock, make seal"] if reseal_pending(unit, name) else []
+               "still opens it: make reseal"] if reseal_pending(unit, name) else []
     try:
         entries = parse_recipients(rec.read_text()) if rec.exists() else []
     except (OSError, SealError):
         return pending
     if [kind for _, kind, _ in entries].count("recovery") > 1:
         return [*pending, f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
-                "(make remove-key, then seal again; docs/keys-runbook.md)"]
+                "(make remove-key, make reseal; docs/keys-runbook.md)"]
     return pending
 
 
@@ -369,7 +378,9 @@ def check_bundle(unit, name, owners):
     if age.exists():
         data = age.read_bytes()
         if not sidecar_current(unit, name) and sealing_marker(unit, name).exists():
-            if interrupted_seal(unit, name):
+            if reseal_interrupted(unit, name):
+                problems.append(f"{where}: a previous reseal was interrupted: make reseal")
+            elif interrupted_seal(unit, name):
                 problems.append(f"{where}: a previous seal was interrupted (the working copy still holds the content): re-seal: make seal")
             else:
                 why = "the ciphertext or the working copy is not the one it recorded"
@@ -919,14 +930,7 @@ def seal(unit, name, owners, force=False):
     The check that the ciphertext is unchanged is made just before the write, not atomically with it: a small window
     remains in which a pull can still be overwritten (the lock only stops other seal/unlock/lock runs).
     It is rewritten when the content changed, when the recipients differ from those the ciphertext was sealed to (a key
-    added or removed), or when the ciphertext on disk is not the one the working copy came from.
-
-    Write order and crash states: the marker `sealed/.<name>.sealing` (old and new ciphertext sha and the working copy's digest,
-    untracked) is written, the stamp is removed, then the ciphertext, the sidecar and the stamp are each replaced atomically, and
-    the marker is removed last. A missing stamp alone never licenses overwriting a ciphertext. After a crash the marker is present and
-    a plain re-seal is allowed while the ciphertext on disk is the old or the new one and the working copy is the content
-    that seal was sealing (a ciphertext that arrived by a pull, or a working copy made by hand, is refused without FORCE); the gate reports
-    "a previous seal was interrupted"."""
+    added or removed), or when the ciphertext on disk is not the one the working copy came from."""
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_symlinks(unit, plain)
     refuse_unmerged(unit, name)
@@ -935,15 +939,8 @@ def seal(unit, name, owners, force=False):
         raise SealError(f"nothing to seal: {plain} does not exist (make unlock, or create the folder)")
     if not rec.exists():
         raise SealError(f"no {rec.name}: add keys first (make add-yubikey, or make add-keys FROM=... for keys that another list has)")
-    raw = rec.read_bytes()  # read once: what is checked, found approved and sealed to are these same bytes
-    parsed = parse_recipients(raw.decode(errors="replace"))
-    problems = check_recipients(name, parsed, owners) + removed_keys(unit, parsed)
-    if problems:
-        raise SealError("; ".join(problems))
-    if not approved(unit, name, raw):
-        raise SealError(f"{rec.name} was not approved on this computer: make approve shows its keys")
+    raw, entries = approved_list(unit, name, owners)
     files = read_tree(plain)
-    side = sidecar(unit, name)
     before = file_sha(age_path)  # verified here; the write below is refused if the file is no longer this
     came_from = stamp.exists() and stamp.read_text().strip().endswith(":" + before)
     interrupted = not stamp.exists() and interrupted_seal(unit, name, files)  # only the marker proves a crash mid-seal
@@ -962,10 +959,35 @@ def seal(unit, name, owners, force=False):
     if age_path.exists() and sidecar_current(unit, name) and in_step(stamp, files, age_path):
         sealing_marker(unit, name).unlink(missing_ok=True)
         return False
-    cipher = age([arg for _, _, key in parsed for arg in ("-r", key)], pack(files))
-    refuse_oversized(unit, name, cipher)
-    age_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_from_backup(plain.parent)
+    _write_sealed(unit, name, raw, entries, files, before)
+    return True
+
+
+def approved_list(unit, name, owners):
+    """(bytes, entries) of a list that may be sealed to. Read once: what is checked, found approved and sealed to are these same bytes."""
+    raw = read_recipients(unit, name)
+    entries = parse_recipients(raw.decode(errors="replace"))
+    problems = check_recipients(name, entries, owners) + removed_keys(unit, entries)
+    if problems:
+        raise SealError("; ".join(problems))
+    if not approved(unit, name, raw):
+        raise SealError(f"{name}.recipients was not approved on this computer: make approve shows its keys")
+    return raw, entries
+
+
+def _write_sealed(unit, name, raw, entries, files, before):
+    """Seal `files` to the list `raw` in place of the ciphertext with the sha256 `before`.
+
+    Write order and crash states: the marker `sealed/.<name>.sealing` (old and new ciphertext sha and the digest of the files,
+    untracked) is written, the stamp is removed, then the ciphertext, the sidecar and the stamp (of a working copy, if there is one) are
+    each replaced atomically, and the marker is removed last. A missing stamp alone never licenses overwriting a ciphertext. After a crash
+    the marker is present and a plain re-seal is allowed while the ciphertext on disk is the old or the new one and the working copy is the
+    content that seal was sealing (a ciphertext that arrived by a pull, or a working copy made by hand, is refused without FORCE), and
+    another reseal where there is no working copy; the gate reports which one was interrupted."""
+    age_path, _, plain, stamp = paths(unit, name)
+    cipher = age([arg for _, _, key in entries for arg in ("-r", key)], pack(files))
+    refuse_oversized(unit, name, cipher)
     marker = sealing_marker(unit, name)
     atomic_write(marker, f"pending:{before}:{hashlib.sha256(cipher).hexdigest()}:{digest(files)}".encode())
     if file_sha(age_path) != before:  # a pull or another process replaced it while age ran
@@ -974,10 +996,43 @@ def seal(unit, name, owners, force=False):
                         "make lock DISCARD=1, make unlock, re-apply them, then seal")
     stamp.unlink(missing_ok=True)
     atomic_write(age_path, cipher, 0o644)
-    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {file_sha(age_path)}\n".encode(), 0o644)
-    write_stamp(stamp, files, age_path)
+    atomic_write(sidecar(unit, name), f"{hashlib.sha256(raw).hexdigest()} {file_sha(age_path)}\n".encode(), 0o644)
+    if plain.exists():
+        write_stamp(stamp, files, age_path)
     marker.unlink(missing_ok=True)
-    return True
+
+
+@locked
+def reseal(unit, name, identity, owners):
+    """Seal a bundle whose list of keys changed to that list, and return its entries. The files are decrypted in memory and never written.
+    A working copy without edits is sealed as it is; one with edits is for `seal`."""
+    age_path, _, plain, stamp = paths(unit, name)
+    refuse_to_open(unit, name)
+    raw, entries = approved_list(unit, name, owners)
+    cipher = age_path.read_bytes()
+    if plain.exists():
+        files = read_tree(plain)
+        if not in_step(stamp, files, age_path):
+            raise SealError(f"{name} has changes that are not sealed: make seal, make lock")
+    else:
+        files = decrypted(unit, name, cipher, identity)
+    _write_sealed(unit, name, raw, entries, files, hashlib.sha256(cipher).hexdigest())
+    return entries
+
+
+def refuse_to_open(unit, name):
+    """What holds before a bundle is decrypted. The look for agent programs prevents accidents; it is no isolation."""
+    age_path, _, plain, _ = paths(unit, name)
+    refuse_symlinks(unit, plain)
+    refuse_unmerged(unit, name)
+    refuse_unreviewed_engine(unit)
+    if not age_path.exists():
+        raise SealError(f"{age_path.name} does not exist")
+    if os.environ.get("CLAUDECODE"):
+        raise SealError(f"{name} data stays locked under an agent session (CLAUDECODE is set); unlock from a plain terminal")
+    running = agents_running()
+    if running:
+        raise SealError(f"{name} data stays locked while agent programs run ({', '.join(running)}); stop them first")
 
 
 def decrypted(unit, name, cipher, identity):
@@ -1000,16 +1055,7 @@ def unlock(unit, name, identity, owners):
     """Decrypt the bundle into unlocked/<name>/ with the YubiKey that is plugged in (`identity` None), or with an identity file (the
     paper's key). Refused while an agent program runs."""
     age_path, rec, plain, stamp = paths(unit, name)
-    refuse_symlinks(unit, plain)
-    refuse_unmerged(unit, name)
-    refuse_unreviewed_engine(unit)
-    if not age_path.exists():
-        raise SealError(f"{age_path.name} does not exist")
-    if os.environ.get("CLAUDECODE"):
-        raise SealError(f"{name} data stays locked under an agent session (CLAUDECODE is set); unlock from a plain terminal")
-    running = agents_running()
-    if running:
-        raise SealError(f"{name} data stays locked while agent programs run ({', '.join(running)}); stop them first")
+    refuse_to_open(unit, name)
     if not approved(unit, name):
         raise SealError(f"{rec.name} changed or was never approved on this computer: make approve shows its keys")
     if plain.exists():

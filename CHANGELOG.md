@@ -56,7 +56,7 @@ Newly allowed:
   The owner of all projects decided this for all of them. A pull request from anybody but an owner's account, its agents or Dependabot is
   not merged.
 - While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass. The removed key opens the old text until
-  `make seal`.
+  `make reseal`.
 - The commit that removes a leaked key can be pushed. A merge that brings a published key into a branch is still refused: rebase instead.
 - The guard no longer refuses text that a plain command only carries: a commit message, a search pattern, a page (`.md`, `.txt`, `.rst`)
   written with a heredoc. Nor ordinary work in a worktree under `.claude/worktrees/`. What `gh` publishes may hold the bare word `private`,
@@ -108,6 +108,8 @@ Sealing:
   word. `make backup` also refuses when a `.age` file is missing, empty or not the one that was sealed. `make seal` and `make unlock` refuse
   when a branch deleted an engine file that `main` still has.
 - `make seal` refuses, before it writes anything, a bundle that would be larger than `[files] max_mib` lets into a commit.
+- `make reseal` seals every bundle whose list of keys changed again, with one touch each: it asks for the approval of a list where it is
+  missing, opens the data in memory only, and refuses while a working copy has edits. It replaces approve, unlock, seal and lock by hand.
 - `make lock` warns while the sealed file is in no commit: it is then the only copy.
 
 Keys:

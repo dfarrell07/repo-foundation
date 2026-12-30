@@ -7,7 +7,7 @@ PY ?= $(or $(wildcard $(VENV)),$(wildcard $(dir $(shell git rev-parse --path-for
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal reseal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -87,6 +87,9 @@ typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
 
 seal: ## UNIT= [B=human] [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
 	$(F) seal "$(B)" $(if $(call typed,FORCE),--force)
+
+reseal: ## [UNIT=]  after a change of keys: seal every bundle again whose list changed (person, with a key of the old list; opens them in memory only)
+	$(F) reseal
 
 unlock: ## UNIT= [B=human]  decrypt a bundle (human, inventory: only with no agent programs running; needs the key)
 	$(F) unlock "$(B)"
