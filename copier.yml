@@ -12,11 +12,12 @@ _exclude:
   - requirements-audit.in  # only this repository compiles the shared pins
   - requirements-drift.in
   - requirements-lint.in
-  - "{% if sealed is defined and not sealed %}docs/keys-runbook.md{% endif %}"  # an update renders the old release with this list too
+  - "{% if not sealed %}docs/keys-runbook.md{% endif %}"
 
-# Files the project owns: written once, never overwritten by `copier update`. A leading / : only at the top, not in any folder.
+# Files the project owns: a copy into a repository that has them, or a `copier update` by hand, leaves them alone. A leading / : only at the
+# top, not in any folder.
 _skip_if_exists:
-  - /foundation.manifest  # the task below writes it; merging the old lines back in conflicts
+  - /foundation.manifest  # the task below writes it
   - /AGENTS.md
   - /README.md
   - /policy.toml
@@ -30,7 +31,7 @@ _skip_if_exists:
   - /.claude/settings.json
   - "/tools/{{ package }}"
 
-# After a copy or an update, rewrite the drift manifest of the shared files.
+# After a copy, write the drift manifest of the shared files. (scripts/updating.py skips this and runs it itself.)
 _tasks:
   - sh .githooks/manifest update
 

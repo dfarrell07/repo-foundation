@@ -14,7 +14,7 @@ from pathlib import Path
 
 import first_move
 from new_project import given
-from update_projects import AS_COMMIT, LONGEST, UpdateError, answers_of, api, bullets, drift, newest_pull, run, sealed_off, take
+from update_projects import AS_COMMIT, LONGEST, UpdateError, answers_of, api, bullets, drift, newest_pull, run, sealed_off, updating
 
 BRANCH = "change-answers"
 LOOSENS = {  # question: whether going from one answer to another lets somebody do or read more (docs/security.md, Limits)
@@ -35,7 +35,7 @@ def change(root, repo, old, wanted):
     if first_move.is_due(old):
         raise UpdateError(f"{name} is at {old['_commit']}: it takes a newer release first (make update-projects)")
     holds = any(root.glob(f"{units}/*/sealed/*.age"))
-    done, _, names = take(root, old["_commit"], [f"{key}={value}" for key, value in wanted.items()])
+    done = updating.update(root, old["_commit"], [f"{key}={value}" for key, value in wanted.items()])
     new = drift.read_answers(root)
     if unknown := wanted.keys() - new.keys():
         raise UpdateError(f"the template does not ask {name} for {', '.join(sorted(unknown))}")
@@ -52,7 +52,7 @@ def change(root, repo, old, wanted):
             + bullets("To fix before merging, by taking the release's version:", done.problems)
             + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
                       [f"the project's edit of {rel} was dropped" for rel in done.dropped])
-            + bullets("Correct these files, they name what goes:", names)
+            + bullets("Correct these files, they name what goes:", done.names)
             + bullets("Changed only where the project has no lines of its own. Put in by hand what is missing of what follows "
                       "(policy.toml: a person does):",
                       done.kept)

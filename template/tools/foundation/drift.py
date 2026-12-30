@@ -127,15 +127,16 @@ def check_release(root):
 COPIER = [sys.executable, "-P", "-m", "copier"]  # -P: not a copier.py or yaml.py at the top of the repository
 
 
-def fresh_render(root, fresh):
-    """Render the template at the commit now named in .copier-answers.yml, with tasks skipped, into the new folder `fresh`; returns it."""
+def fresh_render(root, fresh, ref=None, changed=()):
+    """Render the template with the answers in .copier-answers.yml, at the commit named there or at `ref`, with tasks skipped, into the new
+    folder `fresh`; returns it. An update also gives other answers (`changed`: `question=answer`)."""
     answers = read_answers(root)
-    src, commit = answers.get("_src_path"), answers.get("_commit")
+    src, commit = answers.get("_src_path"), ref or answers.get("_commit")
     if not src or not commit:
         raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
     check_source(src, commit)
     cmd = [*COPIER, "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
-           "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
+           "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), *(f"-d{a}" for a in changed), src, str(fresh)]
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=600)
     except subprocess.TimeoutExpired:

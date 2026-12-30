@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools
 
 import first_move  # noqa: E402
 import updating  # noqa: E402
-from foundation import drift, owned  # noqa: E402
+from foundation import drift  # noqa: E402
 
 TEMPLATE = drift.template()
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
@@ -138,56 +138,23 @@ def bullets(title, items):
     return "\n".join([title, *(f"- {i}" for i in items), "", ""]) if items else ""
 
 
-def gone(root, old, new, more):
-    """Where the project's own files name a file or a make target that the release no longer has, or a thing of `more` ({pattern: name}).
-    `old`, `new`: the template rendered at the pinned and at the new release."""
-    def files(base):
-        return {str(path.relative_to(base)) for path in base.rglob("*") if path.is_file()}
-
-    def targets(*bases):
-        texts = [path.read_text() for base in bases for path in (base / "Makefile", base / "foundation.mk") if path.is_file()]
-        return {name for text in texts for name in re.findall(r"^([a-z][a-z-]*):(?!=)", text, re.MULTILINE)}
-
-    lost = {rel: rel for rel in files(old) - files(new) if not (root / rel).exists()}
-    tracked = run("git", "ls-files", "-z", cwd=root).stdout.split("\0")
-    names = {Path(rel).name for rel in tracked if (root / rel).is_file()}
-    lost |= {Path(rel).name: rel for rel in lost if rel.endswith(".md") and Path(rel).name not in names}  # a link inside the same folder
-    wanted = {re.escape(name): rel for name, rel in lost.items()} | more
-    wanted |= {rf"(?:make |[a-z-]+\|){name}|{name}(?=\|[a-z])": f"make {name}"  # also in `make seal|unlock`, which may be wrapped
-               for name in targets(old) - targets(new, root)}
-    wanted = [(re.compile(rf"(?<![\w-])(?:{pattern})(?![\w-])"), what) for pattern, what in wanted.items()]
-    # decisions are history, and the shared deny rules in the settings name what a project without sealed data lacks
-    shared = {*drift.listed(new, ".foundation-managed"), ".copier-answers.yml", "docs/decisions.md", owned.SETTINGS}
-    found = {}
-    for rel in tracked:
-        if rel in shared or not (root / rel).is_file() or (root / rel).is_symlink():
-            continue
-        for n, line in enumerate((root / rel).read_text(errors="replace").splitlines(), 1):
-            for pattern, what in wanted:
-                if pattern.search(line):
-                    found.setdefault((rel, what), {})[str(n)] = True
-    return [f"{rel} names `{what}` (line {', '.join(lines)})" for (rel, what), lines in sorted(found.items())]
-
-
-def description(answers, release, commit, touched, changelog, done, moved, names):
+def description(answers, release, commit, touched, changelog, done):
     what = f"From {answers['_commit']} to {release} of the shared template"
     if release == answers["_commit"]:
         what = f"Somebody edited shared files here; this puts back those of {release}, the release that this project has"
     text = (f"{what}, opened by `make update-projects` in repo-foundation {AS_COMMIT.format(commit)}. While that is the branch's last "
-            "commit, the next release's pull request replaces this one.")
-    if answers.get("with_engine") != "false":
-        text += " CI compares every shared file with the release."
+            "commit, the next release's pull request replaces this one. CI compares every shared file with the release.")
     return (text + "\n\nLoosens: no, since what a release loosens was settled in repo-foundation\n\n"  # AGENTS.md, rule 3
             + bullets("To fix before merging, by taking the release's version:", done.problems)
             + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
                       [f"the project's edit of {rel} was dropped" for rel in done.dropped])
             + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in touched])
-            + bullets("This release no longer has what these files of the project name; correct them here:", names)
-            + bullets("Moved once, since this release shares more; look it over and trim it here or later:", moved)
+            + bullets("This release no longer has what these files of the project name; correct them here:", done.names)
+            + bullets("Moved once, since this release shares more; look it over and trim it here or later:", done.moved)
             + bullets("Files of the project that took the release's change:", done.taken)
             + bullets("Files of the project that changed the same lines: its lines stay, which works (the release's change is at the end):",
                       done.kept)
-            + (f"The changelog{first_move.LEFT_OUT if first_move.is_due(answers) else ''}:\n\n{changelog}" if changelog else "")
+            + (f"The changelog:\n\n{changelog}" if changelog else "")
             + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:LONGEST]
 
 
@@ -233,18 +200,6 @@ def has(template, pinned, release):
     return not run("git", "merge-base", "--is-ancestor", release, pinned, cwd=template, check=False).returncode
 
 
-def take(root, release, changed=()):
-    """Update the clone at `root`: what updating.update says, what the one move of an old project leaves to look over, and which of its
-    files name what is gone."""
-    moved, names, more = [], [], first_move.GONE if first_move.is_due(drift.read_answers(root)) else {}
-
-    def carry_over(*folders):
-        done = first_move.carry_over(*folders, moved)
-        names.extend(gone(*folders, more))
-        return done
-    return updating.update(root, release, carry_over, changed), moved, names
-
-
 def offer(root, repo, answers, template, release, pull, dry_run):
     """Open the pull request that brings the clone at `root` to this release, or make the open one again where it no longer merges: what
     was done, in a line, or None."""
@@ -264,7 +219,7 @@ def offer(root, repo, answers, template, release, pull, dry_run):
     over = merged and merged["head"]["sha"] == tip
     base = "" if pull or over else run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
     run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
-    done, moved, names = take(root, release)
+    done = updating.update(root, release)
     if dry_run:
         would = "refresh the" if pull else "open a"
         return f"would {would} pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
@@ -279,7 +234,7 @@ def offer(root, repo, answers, template, release, pull, dry_run):
     changelog = notes(template, pinned, release)
     if first_move.is_due(answers):
         changelog = first_move.to_do(changelog)
-    body = description(answers, release, commit, touched, changelog, done, moved, names)
+    body = description(answers, release, commit, touched, changelog, done)
     push = ["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"]  # refused if the branch holds somebody's work
     if pull:  # the text first, naming both commits: a run that stops in between leaves a pull request that the next one still knows
         was = pull["head"]["sha"]

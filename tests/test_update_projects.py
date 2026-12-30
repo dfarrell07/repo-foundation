@@ -456,7 +456,8 @@ class UpdateProjects(unittest.TestCase):
                          "- docs/own.md names `make remove-owner` (line 4)")
         self.assertNotIn("no longer has", clean)
         looked = moved.split("Moved once")[1].split("\n\n")[0]
-        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
+        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
+        self.assertIn("- the project's edit of SECURITY.md was dropped\n", moved)
         self.assertNotIn("stay as they are", moved)  # policy.toml lost the shared patterns, and only its other lines are the old ones
         self.assertIn("own for help", looked)
         for repo, sealed in ((old, "true"), (plain, "true"), (lite, "false")):  # sealed as before, or for the first time a checked project
@@ -599,6 +600,7 @@ class UpdateProjects(unittest.TestCase):
                 self.assertIn(old, (work / name).read_text())
                 (work / name).write_text((work / name).read_text().replace(old, new, 1))
             (work / "docs" / "older.md").unlink()
+            (work / "docs" / "newer.md").write_text("the project's own page of that name\n")
         managed = self.tpl / "template" / ".foundation-managed.jinja"
         before = managed.read_text()
         self.release("v0.0.2", {"docs/old.md": "one", "docs/older.md": "one", ".foundation-managed.jinja": "docs/old.md\ndocs/older.md"})
@@ -606,12 +608,12 @@ class UpdateProjects(unittest.TestCase):
         for name in ("old.md", "older.md"):
             (self.tpl / "template" / "docs" / name).unlink()
         managed.write_text(before)
-        self.release("v0.0.3", {})
+        self.release("v0.0.3", {"docs/newer.md": "three", ".foundation-managed.jinja": "docs/newer.md"})
         self.run_script(code=1)
         [pull] = self.pulls()
         dropped = pull["body"].split("what is needed of this.\n")[1].split("\n\n")[0]
         self.assertEqual(dropped.splitlines(), [f"- the project's edit of {name} was dropped" for name in (
-            "docs/old.md", "AGENTS.md (inside its shared block)", ".gitignore (inside its shared block)")])
+            "docs/newer.md", "docs/old.md", "AGENTS.md (inside its shared block)", ".gitignore (inside its shared block)")])
         self.assertNotIn("docs/old.md", sh(["git", "ls-tree", "-r", "--name-only", pull["head"]["ref"]], demo).stdout)
         self.assertNotIn("mine", self.show(demo, pull["head"]["ref"], ".gitignore"))
 

@@ -1,5 +1,6 @@
 """The one update that takes the template's text out of files that a project owned whole: until v0.5.8 every such file was a copy that the
-project had to keep up by hand. Delete this file, and its use in update_projects.py, when no project pins v0.5.8 or older."""
+project had to keep up by hand. When no project pins v0.5.8 or older, delete this file, its test and every line that names `first_move` or
+`with_engine` (updating.py, with `Update.moved` and `without`; update_projects.py; change_answers.py; project_settings.py; copier.yml)."""
 
 import difflib
 import functools
@@ -11,14 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
 
-import updating  # noqa: E402
 from foundation import drift, owned, policy  # noqa: E402
 
 FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^[ \t]*\[ *files *\][ \t]*(?:#.*)?\n(?:(?![ \t]*\[).*\n)*", re.MULTILINE)
 RULE = re.compile(r"^([a-z][a-z-]*):(?!=)((?:.*\\\n)*.*)\n((?:\t.*\n)+)", re.MULTILINE)
 
 GONE = {r"agent bundles?|agent\.(?:age|recipients)|B=agent": "agent bundle"}  # beside the files and make targets that are gone
-LEFT_OUT = ", only what is to do and what is newly allowed or refused (the rest is in CHANGELOG.md of repo-foundation)"
 
 
 def is_due(answers):
@@ -34,26 +33,17 @@ def to_do(changelog):
         title, *parts = re.split(r"\n{2,}", section.strip())
         parts = [part for part in parts if part.startswith(("To do", "Newly", "Security:"))]
         out += [title, *parts] if parts else []
-    return "\n\n".join(out)
+    return "\n\n".join(["(Only what is to do and what is newly allowed or refused; the rest is in CHANGELOG.md of repo-foundation.)", *out])
 
 
-def carry_over(root, old, new, notes):
-    """updating.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""
-    if owned.block(old / "AGENTS.md"):
-        return updating.carry_over(root, old, new)
+def prepare(root, old, new):
+    """Take the template's old text out of the project's files, and out of the same files in `old`, so that updating.carry_over finds only
+    what is the project's. What somebody should look over."""
+    notes = []
     move_back(root, notes)
     changed = {rel for rel in (*owned.BLOCKS, "policy.toml", "Makefile")
                if all((base / rel).is_file() for base in (root, old, new)) and not (root / rel).is_symlink()
                and (root / rel).read_text() != (old / rel).read_text()}
-    for rel in sorted(set(drift.listed(new, ".foundation-managed")) - set(drift.listed(old, ".foundation-managed"))):
-        mine, text = root / rel, (new / rel).read_bytes()
-        if mine.is_symlink() or not mine.is_file() or mine.read_bytes() != text:
-            mine.unlink(missing_ok=True)
-            mine.write_bytes(text)
-            notes.append(f"{rel}: the shared text replaced the project's own")
-    for name in ("requirements-audit.in", "requirements-lint.in"):
-        if (root / name).is_file() and (root / name).read_bytes() == (old / name).read_bytes():
-            (root / name).unlink()
     now_shared = owned.recipes((new / "foundation.mk").read_text())
     for rel in sorted(changed):
         mine, was, now = (base / rel for base in (root, old, new))
@@ -61,12 +51,11 @@ def carry_over(root, old, new, notes):
         text, before = own(*(path.read_text() for path in (mine, was, now)), notes)
         mine.write_text(text)
         was.write_text(before)
-    taken, kept = updating.carry_over(root, old, new)
-    return sorted({*taken, *changed} - set(kept)), kept
+    return notes
 
 
 def move_back(root, notes):
-    """`.foundation-paths` let a project keep a shared file elsewhere. updating.restore writes it where every project has it."""
+    """`.foundation-paths` let a project keep a shared file elsewhere. The update writes it where every project has it."""
     for line in drift.listed(root, ".foundation-paths"):
         rel, *to = line.split("#")[0].split()[:2]
         if to and root.resolve() in (root / to[0]).resolve().parents:
