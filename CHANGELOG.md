@@ -47,7 +47,7 @@ Newly allowed:
 - `make unlock` no longer takes a program in a folder such as `claude-flow/` for an agent.
 - The guard no longer refuses text that a plain command only carries (a commit message, a search pattern, a page written with a heredoc or
   `echo`), nor work in a worktree under `.claude/worktrees/`, `pytest --cov=tools`, `git config --get core.hooksPath` and
-  `git clean -e private`, nor a `find ... -exec sed`, `rsync` or `tar` that leaves `.venv` out. A text for `gh` may hold the bare word
+  `git clean -e private`, `pytest -k private`, `wget --no-verbose`, `git restore tools/foundation`, nor a `find ... -exec sed`, `rsync` or `tar` that leaves `.venv` out. A text for `gh` may hold the bare word
   `private` and `unlocked/human/`, but no other sealed folder, key file or config folder.
 
 Newly refused by the gate, the commit hook and CI:

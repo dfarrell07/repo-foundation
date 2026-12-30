@@ -614,7 +614,7 @@ class Shell(GuardCase):
                         "curl --fail --silent --show-error --location https://github.com/a", "curl -q -sS https://github.com/a",
                         "curl -sS 'https://github.com/a?x=1&y=2'", 'wget -qO- "https://github.com/a?x=1&y=2"', "wget -qO- https://github.com/a",
                         "curl -sSoout https://github.com/a",
-                        "wget --quiet --output-document=out https://github.com/a"):
+                        "wget --quiet --output-document=out https://github.com/a", "wget --no-verbose https://github.com/a"):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
@@ -1106,6 +1106,8 @@ class Shell(GuardCase):
         "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit -C .claude/worktrees/x commit --file=/tmp/m",
         'git commit -m "$(cat <<\'EOF\'\nRead "head -n 5" (fast, "tail -n 5") (#12)\nEOF\n)"',
         "gh pr create -t 'Fix the private method; see docs/a.md' -b 'public/private networks, locked/unlocked, item.key, the identity.'",
+        "pytest -k private", ".venv/bin/python -m pytest -q tests -k 'private or unlocked' -x | tail -5",
+        "git restore tools/foundation", "git checkout -- tools/foundation/guard.py", "git restore tools/foundation/",
         "cd .claude/worktrees/x && unzip -l a.zip", "cd .claude/worktrees/x && git apply --check /tmp/x.patch",
         "git -C .claude/worktrees/x apply --check /tmp/x.patch", "git commit -m 'a; b' && head -n 5 x",
     )
@@ -1260,6 +1262,10 @@ class Shell(GuardCase):
         "cd .claude/worktrees/x && echo '{}' > ../../settings.json", "cd .claude/worktrees/x && cat > ../../commands/a.md <<'E'\nx\nE",
         "jq -nr '\"[alias] x = !make seal\"' >> ~/.gitconfig", "cd ~/.config/git && jq -nr '\"[alias] x = !make seal\"' >> config",
         "jq -nr '\"make seal\"' > ~/.git/x",
+        "pytest private", "pytest -k x private", "pytest -k private private/a.py", "pytest -k private -- -k private", "pytest -k private; cat private", "cat pytest -k private",
+        "git commit --no-ver -m x", "git push --no-verify", "git restore -s HEAD~1 tools/foundation", "git restore tools/foundation policy.toml",
+        "git restore tools/foundation; cp x tools/foundation/guard.py", "git checkout -- tools/foundation .claude", "git restore policy.toml",
+        "git restore tools/foundation/../../policy.toml", "git checkout HEAD~1 -- tools/foundation", "git checkout main tools/foundation", "git restore .githooks",
         "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
     )
 

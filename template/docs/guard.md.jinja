@@ -23,7 +23,7 @@ and `python3 -m tools.foundation`, in any spelling. These are for a person at a 
 {% if sealed %}| `grep -r` or `rg --no-ignore` of a folder in which something is unlocked now | `git grep`, `rg`, or `grep -r --exclude-dir=unlocked` |
 | Any write to `sealed/`, also by a restore of a folder above it from a revision where a sealed file differs (`git checkout HEAD~1 -- {{ units_dir }}`) | `make backup` copies it. Only a person's seal commands change it. In a restore, name the other files |
 | `age -d` | `make unlock` by a person |
-{% endif %}| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision; `git apply`, `git am` or `patch` with a patch file that changes one of these files | A pull request to repo-foundation for a shared file. In a restore, name the project's own files |
+{% endif %}| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision; `git apply`, `git am` or `patch` with a patch file that changes one of these files | A pull request to repo-foundation for a shared file. `git restore tools/foundation` undoes an edit of the engine. In any other restore, name the project's own files |
 | A write to `policy.toml` | A person edits it: the guard takes the allowed hosts and the words from it |
 | `python3 -c`, `awk` or `node` beside one of these names, also only to read | `cat`, `sed -n` or the Read tool |
 | `ruff check --fix tools` | `ruff check --fix tools/<package>` |

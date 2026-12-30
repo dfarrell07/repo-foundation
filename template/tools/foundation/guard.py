@@ -516,7 +516,7 @@ FILE_COMMAND = re.compile(
 VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
-    rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
+    rf"(?<![\w-])--no-v(?!erb)[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )
@@ -598,7 +598,9 @@ GH_FILE = re.compile(r"gh (?:.* )?(?:-F|--(?:body|notes)-file)[ =]", re.S)
 READER = re.compile(  # commands with a name that can write, which here only read their arguments
     r"(?:\S*/)?python3?(?: -[IP])* (?:-m (?:ruff check|mypy|compileall)(?: (?:-q|[\w./][\w./-]*))*"
     r"|tools/foundation/launch\.py tools\.(?:foundation check|(?!(?i:foundation))\w+ (?:check|report)))"
-    r"|cp(?: -[ap]+)? [\w./][\w./-]* /tmp/[\w-]+\.(?:py|toml|json|mk|md|txt|bak)")
+    r"|cp(?: -[ap]+)? [\w./][\w./-]* /tmp/[\w-]+\.(?:py|toml|json|mk|md|txt|bak)"
+    r"|git (?:restore|checkout --) tools/foundation(?:/[\w./-]*)?")  # undoes an edit, as `git restore .` does
+PYTEST = re.compile(r"(?:(?:\S*/)?python3?(?: -[IP])* -m |(?:\S*/)?)pytest (?!.*(?<= )-- ).*", re.S)
 NESTED = re.compile(rf"(?:~/|/)?(?:(?!(?:{NAME})/)[\w.-]+/)*\.claude/(?:worktrees|projects)/[\w-][\w.-]*(?=(?:/[^*?]*)?$)", re.I)
 IN_GIT = re.compile(r"(?!--exclude-dir=\.git$)(?:^|.*[/=])\.git(?:/(?!\*)|$)", re.I | re.S)  # its files hold messages and settings
 SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re.I)  # a redirect out of the folder or into such settings
@@ -636,8 +638,11 @@ def plain_commands(command):
 
 def spelled_out(words, copies):
     """The words as written, but for a worktree and the name of a program that only reads."""
-    if READER.fullmatch(" ".join(value for _, value in words)):
+    line = " ".join(value for _, value in words)
+    if READER.fullmatch(line):
         words = [("read", "read"), *words[1:]]
+    if PYTEST.fullmatch(line):  # the words that pick tests by their names
+        words = [("x", "x") if before[1] == "-k" else word for before, word in zip([("", ""), *words], words, strict=False)]
     if copies:
         return [raw for raw, _ in words]
     return [NESTED.sub(".", raw) if len(raw) < 1000 and NESTED.match(raw) else raw for raw, _ in words]  # a longer word is no path
