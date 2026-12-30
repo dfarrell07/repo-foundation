@@ -68,6 +68,11 @@ class Render(unittest.TestCase):
 
     def test_engine_project_passes_its_own_gate(self):
         dest = self.copy("demo", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "Add the foundation"], dest)
+        sh(["git", "clone", "-q", "--bare", str(dest), str(self.tmp / "origin.git")], self.tmp)
+        sh(["git", "remote", "add", "origin", str(self.tmp / "origin.git")], dest)
+        sh(["git", "fetch", "-q", "origin"], dest)  # as in every checkout of a real project, the gate finds an origin/main
         (self.tmp / "real").mkdir()
         (self.tmp / "link").symlink_to("real")
         with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp / "link")}):  # as on macOS
@@ -144,7 +149,7 @@ class Render(unittest.TestCase):
         self.assertIn('".gitattributes"', text)
         self.assertIn('"requirements*.in"', text)
         self.assertIn("owners = []", text)
-        sh(["make", "gate", f"PY={sys.executable}"], dest)
+        sh(["make", "check", f"PY={sys.executable}"], dest)
 
     def test_owners_come_from_a_question(self):
         dest = self.copy("demo", project_name="demo", owners="alpha, beta")

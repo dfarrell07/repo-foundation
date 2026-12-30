@@ -1734,7 +1734,7 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         self.with_inventory()
         self.spare_for("alpha")  # added to human only
-        found = [p for p in cli.check_all(self.tmp) if "differ" in p]
+        found = [p for p in cli.check_all(self.tmp) if "its keys differ" in p]
         self.assertEqual(len(found), 1)
         self.assertIn("x/inventory: its keys differ from the human bundle's", found[0])
 
