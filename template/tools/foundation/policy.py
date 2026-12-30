@@ -107,11 +107,15 @@ def shadows_makefile(path):
     return name.lower() == "gnumakefile" or name == "makefile"
 
 
+def max_bytes(files_policy):
+    return int(files_policy["max_mib"]) * 1024 * 1024
+
+
 def violations(paths, files_policy, root=None):
     """Problems for these repo-relative paths: not allowed, denied, or over the size cap. Case-insensitive globs."""
     allow = [a.lower() for a in files_policy["allow"]]
     deny = [d.lower() for d in files_policy["deny"]]
-    cap = int(files_policy["max_mib"]) * 1024 * 1024
+    cap = max_bytes(files_policy)
     out = []
     for p in paths:
         low = p.lower()

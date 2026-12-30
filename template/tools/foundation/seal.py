@@ -24,6 +24,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from . import policy
 from .guard import CONFIG_ENV, ENV_PREFIX, PROJECT, load_policy
 
 BUNDLES = ("human", "inventory")
@@ -904,6 +905,14 @@ def locked(fn):
     return run
 
 
+def refuse_oversized(unit, name, cipher):
+    """No commit would take it, and after `make lock` it would be the only copy."""
+    limit = policy.max_bytes(policy.load(Path(unit).parents[1] / "policy.toml")["files"])
+    if len(cipher) > limit:
+        raise SealError(f"{name}.age would have {len(cipher) / 2**20:.2f} MiB, and policy.toml [files] max_mib lets {limit // 2**20} MiB "
+                        f"into a commit; nothing was sealed. Move files to another {UNIT_WORD}, one for each year or topic, and seal both")
+
+
 @locked
 def seal(unit, name, owners, force=False):
     """Seal unlocked/<name>/ to the bundle's recipients. Needs no secret. Returns True when the ciphertext was written.
@@ -954,6 +963,7 @@ def seal(unit, name, owners, force=False):
         sealing_marker(unit, name).unlink(missing_ok=True)
         return False
     cipher = age([arg for _, _, key in parsed for arg in ("-r", key)], pack(files))
+    refuse_oversized(unit, name, cipher)
     age_path.parent.mkdir(parents=True, exist_ok=True)
     exclude_from_backup(plain.parent)
     marker = sealing_marker(unit, name)

@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import drift, history, seal  # noqa: E402
+from tools.foundation import drift, history, policy, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name (policy.toml [repo] units_dir)
@@ -747,6 +747,25 @@ class Bundles(unittest.TestCase):
         (self.human() / "more.yml").write_text("x")
         with mock.patch.object(seal, "MAX_FILES", 1), self.assertRaisesRegex(seal.SealError, "more than 1 files"):
             seal.seal(self.house, "human", OWNERS)
+
+    def test_a_bundle_that_no_commit_would_take_is_not_sealed(self):
+        """The limit is the one of the commit hook: with the plain copy locked away, a refused ciphertext would be the only copy."""
+        text = (self.tmp / "policy.toml").read_text()
+        (self.tmp / "policy.toml").write_text(text + "\n[files]\nmax_mib = 1\n")
+        files, rel = policy.load(self.tmp / "policy.toml")["files"], f"{UNITS}/x/sealed/human.age"
+        self.make("x" * (2**20 - 20 * 1024))
+        self.assertTrue(seal.seal(self.house, "human", OWNERS))
+        self.assertEqual(policy.violations([rel], files, self.tmp), [])
+        (self.human() / "scan.pdf").write_bytes(b"x" * 20 * 1024)
+        before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
+        with self.assertRaisesRegex(seal.SealError, r"human.age would have 1.01 MiB.*max_mib lets 1 MiB into a commit.*for each year or topic"):
+            seal.seal(self.house, "human", OWNERS)
+        self.assertEqual({p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}, before)
+        with self.assertRaisesRegex(seal.SealError, "changes that are not sealed"):
+            seal.lock(self.house, "human")
+        (self.tmp / "policy.toml").write_text(text)
+        self.assertTrue(seal.seal(self.house, "human", OWNERS))
+        self.assertEqual(policy.violations([rel], files, self.tmp), [f"{rel}: larger than 1 MiB"])
 
     def test_symlinked_unlocked_folder_is_refused_by_seal_and_lock(self):
         self.make()

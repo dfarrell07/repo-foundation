@@ -107,6 +107,7 @@ Sealing:
 - `make seal`, `make check`, `make backup` and `make verify-backup` refuse when a folder cannot be read; before, they left it out without a
   word. `make backup` also refuses when a `.age` file is missing, empty or not the one that was sealed. `make seal` and `make unlock` refuse
   when a branch deleted an engine file that `main` still has.
+- `make seal` refuses, before it writes anything, a bundle that would be larger than `[files] max_mib` lets into a commit.
 - `make lock` warns while the sealed file is in no commit: it is then the only copy.
 
 Keys:
