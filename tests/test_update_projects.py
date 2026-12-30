@@ -69,6 +69,9 @@ if rest == "pulls":
     done(new)
 number = int(rest.split("/")[1])
 one = next(p for p in mine if p["number"] == number)
+if not body:
+    merge = ["git", "-C", str(state / name), "merge-tree", "--write-tree", one["base"], one["head"]["ref"]]
+    done({{**one, "mergeable": subprocess.run(merge, capture_output=True).returncode == 0}})
 one.update(body)
 done(one)
 '''
@@ -144,11 +147,12 @@ class UpdateProjects(unittest.TestCase):
     def show(self, bare, ref, path):
         return sh(["git", "show", f"{ref}:{path}"], bare).stdout
 
-    def change_by_hand(self, bare, branch, *options):
+    def change_by_hand(self, bare, branch, *options, path="by-hand.md"):
         """Somebody's commit on a branch."""
         work = Path(tempfile.mkdtemp(dir=self.tmp))
         sh(["git", "clone", "-q", "-b", branch, str(bare), str(work / "w")], self.tmp)
-        (work / "w" / "by-hand.md").write_text("mine\n")
+        with open(work / "w" / path, "a") as f:
+            f.write("# mine\n")
         sh(["git", "add", "-A"], work / "w")
         subprocess.run(["git", "commit", "-qm", "By hand", *options], cwd=work / "w", env={**os.environ, **self.env}, check=True)
         sh(["git", "push", "-q", "--force", "origin", branch], work / "w")
@@ -237,6 +241,30 @@ class UpdateProjects(unittest.TestCase):
         (self.state / "pulls.json").write_text(json.dumps(pulls))
         self.assertEqual(self.run_script(), "")  # closed by an owner: not opened again
         self.assertEqual(len(self.pulls()), 3)
+
+    def test_an_untouched_pull_request_is_made_again_only_when_it_no_longer_merges(self):
+        demo = self.project("demo")
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# two", "Makefile.jinja": "# two"})
+        self.run_script()
+        first = sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout.strip()
+        self.change_by_hand(demo, "main")
+        self.assertEqual(self.run_script(), "")  # it merges: its CI and its review do not start again
+        self.change_by_hand(demo, "main", path="Makefile")  # in the way of the update
+        self.assertIn("would refresh", self.run_script("--dry-run"))
+        self.assertIn("me/demo: refreshed https://", self.run_script())
+        [pull] = self.pulls()
+        tip = sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout.strip()
+        self.assertEqual(sh(["git", "rev-parse", f"{tip}^"], demo).stdout, sh(["git", "rev-parse", "main"], demo).stdout)
+        self.assertTrue(f"as commit {tip}" in pull["body"] and f"as commit {first}" in pull["body"], pull["body"])
+        self.assertIn("mine", self.show(demo, tip, "Makefile"))
+        self.assertEqual(self.run_script(), "")
+
+        sh(["git", "update-ref", "refs/heads/foundation-v0.0.2", first], demo)  # the run stopped before the push
+        self.assertIn("refreshed", self.run_script())
+        self.assertEqual(sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout.strip(), tip)
+        self.change_by_hand(demo, "foundation-v0.0.2", path="Makefile")
+        self.change_by_hand(demo, "main", path="Makefile")
+        self.assertEqual(self.run_script(), "")  # somebody works on it
 
     def test_a_project_of_an_old_release_moves_once_and_later_releases_need_no_hand(self):
         if subprocess.run(["git", "rev-parse", "-q", "--verify", "v0.5.8"], cwd=ROOT, capture_output=True, check=False).returncode:

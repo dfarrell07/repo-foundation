@@ -61,8 +61,9 @@ such rules for a private repository; there it only says so.
 
 `make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a
 pull request with the newest release in each one that lacks it. It merges nothing: the project's agents review and merge it like any other
-change, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one replaces a pull
-request that is still open, unless somebody changed its branch. A release without its own section in CHANGELOG.md is sent to nobody.
+change, and CI there compares every shared file with the release. While nobody changed its branch, a pull request that no longer merges is
+made again on the project's main branch, and the next release's pull request replaces it. Closing one skips that release. A release without
+its own section in CHANGELOG.md is sent to nobody.
 
 It works in fresh clones in a temporary folder and runs none of the projects' code. It needs `gh`, signed in with the `repo` and `workflow`
 scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone of its own, at the newest release, so that a merge here runs

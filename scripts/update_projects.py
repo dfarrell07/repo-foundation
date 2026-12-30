@@ -7,8 +7,9 @@ template, so a new project needs no entry anywhere. For each one behind the newe
 folder, updates it there as `make foundation-update` would, and pushes a branch foundation-vX.Y.Z with a pull request. Projects with the
 GitHub topic foundation-first come first: the others get the release once all of those have merged it, so a pull request closed there
 stops it everywhere. It merges nothing, touches no checkout on this machine and runs no code of the project. While nobody changed the
-branch, the next release's pull request replaces this one. A pull request that was closed is not opened again. It prints only what it did
-or could not do. The same update always gives the same commit, so a run that stopped anywhere is finished by the next one.
+branch, it is made again when it no longer merges, and the next release's pull request replaces it. A pull request that was closed is not
+opened again. It prints only what it did or could not do. The same update always gives the same commit, so a run that stopped anywhere is
+finished by the next one.
 """
 
 import argparse
@@ -31,6 +32,7 @@ RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 BRANCH = "foundation-"
 FIRST = "foundation-first"  # the GitHub topic of a project that tries each release before the others get it
 AS_COMMIT = "as commit {}"  # in the text of a pull request: while its branch is still there, nobody changed it
+WAS_COMMIT = "It replaced the one " + AS_COMMIT + ", which no longer merged."
 
 
 class UpdateError(Exception):
@@ -138,17 +140,22 @@ def description(answers, release, commit, touched, changelog, done, moved):
             + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:60000]
 
 
+def untouched(pull):
+    """Whether the branch of a pull request is still at the commit that this script pushed."""
+    return AS_COMMIT.format(pull["head"]["sha"]) in (pull["body"] or "")
+
+
 def older_pulls(name, release):
     """The number of each open pull request of an older release, and whether its branch is still at the commit that this script pushed."""
     for pull in api(f"repos/{name}/pulls?state=open&per_page=100"):
         tag = version(pull["head"]["ref"].removeprefix(BRANCH))
         if tag and tag < version(release):
-            yield pull["number"], AS_COMMIT.format(pull["head"]["sha"]) in (pull["body"] or "")
+            yield pull["number"], untouched(pull)
 
 
 def close_older(name, release):
-    for number, untouched in older_pulls(name, release):
-        if untouched:
+    for number, unchanged in older_pulls(name, release):
+        if unchanged:
             api(f"repos/{name}/pulls/{number}", "--method", "PATCH", fields={"state": "closed"})
 
 
@@ -166,30 +173,40 @@ def take(root, release):
 def update(repo, answers, template, release, dry_run):
     """One project that lacks the release: what was done, in a line, or None."""
     name, branch, pinned = repo["full_name"], BRANCH + release, answers.get("_commit", "")
-    if pulls := api(f"repos/{name}/pulls?state=all&head={repo['owner']['login']}:{branch}"):
-        if pulls[0]["state"] != "open":
+    pull = next(iter(api(f"repos/{name}/pulls?state=all&head={repo['owner']['login']}:{branch}")), None)
+    if pull:
+        if pull["state"] != "open":
             return f"its pull request for {release} is closed, so no other project gets this release" if FIRST in repo["topics"] else None
         if not dry_run:
             close_older(name, release)  # in case the run that opened it did not get this far
-        return None
+        # one that merges stays as it is: a new commit would start its CI and its review again. (null: GitHub is still working it out)
+        if not untouched(pull) or api(f"repos/{name}/pulls/{pull['number']}")["mergeable"] is not False:
+            return None
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "project"
         run("git", "clone", "--quiet", repo["clone_url"], str(root))
         # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
-        base = run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
+        base = "" if pull else run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
         run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
         done, moved = take(root, release)
         if dry_run:
-            return f"would open a pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
+            would = "refresh the" if pull else "open a"
+            return f"would {would} pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
         title = f"Chore: take repo-foundation {release}"
         when = run("git", "log", "-1", "--format=%cI", cwd=root).stdout.strip()  # a clock would make another commit each time
         os.environ.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
         run("git", "add", "--all", "--force", cwd=root)
         run("git", "commit", "--quiet", "--signoff", "-m", title, cwd=root)
-        run("git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=root)  # refused if the branch holds somebody's work
         commit = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
-        touched = [number for number, untouched in older_pulls(name, release) if not untouched]
+        touched = [number for number, unchanged in older_pulls(name, release) if not unchanged]
         body = description(answers, release, commit, touched, notes(template, pinned, release), done, moved)
+        push = ["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"]  # refused if the branch holds somebody's work
+        if pull:  # the text first, naming both commits: a run that stops in between leaves a pull request that the next one still knows
+            was = pull["head"]["sha"]
+            api(f"repos/{name}/pulls/{pull['number']}", "--method", "PATCH", fields={"body": f"{body}\n\n{WAS_COMMIT.format(was)}"})
+            run(*push, f"--force-with-lease=refs/heads/{branch}:{was}", cwd=root)
+            return f"refreshed {pull['html_url']}"
+        run(*push, cwd=root)
         made = api(f"repos/{name}/pulls", fields={"title": title, "head": branch, "base": repo["default_branch"], "body": body})
     close_older(name, release)
     return f"opened {made['html_url']}"
