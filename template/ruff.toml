@@ -1,5 +1,5 @@
 # Shared with repo-foundation (hashed in foundation.manifest). `make lint` runs `ruff check` on tools/ and tests/.
-# `ruff format --check` is not run: it would rewrite most of the shared files, which keep their own wrapping style.
+# No check runs `ruff format`. It leaves out the engine, which keeps its own wrapping and may not differ from the manifest.
 line-length = 140
 target-version = "py312"
 
@@ -11,3 +11,6 @@ ignore = ["S603", "S607"]
 [lint.per-file-ignores]
 # Tests assert, write to temporary files and keep long fixture lines.
 "tests/**" = ["S", "E501", "E402"]
+
+[format]
+exclude = ["tools/foundation/**"]

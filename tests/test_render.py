@@ -181,6 +181,14 @@ class Render(unittest.TestCase):
     def test_the_engine_tests_pass_the_lint_of_a_project(self):
         sh([sys.executable, "-m", "ruff", "check", "--no-cache", "--config", "template/ruff.toml", "tests"], ROOT)
 
+    def test_ruff_format_leaves_the_engine_alone(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "demo" / "mine.py").write_text("x = {  'a':1 }\n")
+        for words in ((), ("tools",)):
+            sh([sys.executable, "-m", "ruff", "format", "--no-cache", *words], dest)
+        self.assertEqual((dest / "tools" / "demo" / "mine.py").read_text(), 'x = {"a": 1}\n')
+        sh(["make", "drift"], dest)
+
     def test_unit_dir_is_a_question_and_the_project_passes_with_it(self):
         default = self.copy("demo", project_name="demo")
         self.assertIn('units_dir = "units"', (default / "policy.toml").read_text())
