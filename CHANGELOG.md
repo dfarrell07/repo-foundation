@@ -5,7 +5,8 @@ newest first. A release that changed no shared file says so, and needs no diff r
 
 ## Next release
 
-Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating").
+Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating"): first in the projects with the
+GitHub topic `foundation-first`, in the others once those have merged it.
 
 A release no longer needs an edit by hand. This one comes as a pull request, not with `make foundation-update`: only the script splits the
 files, and it lists there what it took out and somebody should look over.
@@ -45,6 +46,7 @@ The engine is shorter. What a project can notice:
 - Agents merge pull requests after a review panel and green CI, whatever files they touch, updates of this template included. An owner merges
   only what lets agents do something that is refused today, protects sealed data or keys less, or changes who can open them; with the engine, every
   pull request says so in a line `Loosens: ...` (`docs/security.md`, Limits). The owner of all projects decided this for all of them. Drop any list of files that waits for an owner from the project's part of `AGENTS.md`.
+- `AGENTS.md`, rule 4: a pull request from anybody but an owner's account, its agents or Dependabot is not merged; an owner is told.
 - CI refuses a pull request that moves `_commit` in `.copier-answers.yml` to anything but a newer release of the template.
 - A file or folder in `tools/foundation/` that is not the template's fails
   `make drift` (Python takes a folder `scan/` for `scan.py`), `.foundation-paths` cannot move a workflow or the

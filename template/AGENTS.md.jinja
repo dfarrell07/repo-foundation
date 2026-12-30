@@ -17,7 +17,8 @@ Repository `{{ project_name }}`: {% if with_engine %}sensitive data lives only i
    write the change, each in a session of its own, on different models where possible, on the final diff. An owner merges only what lets agents do
    something that is refused today (not a harmless command refused by mistake){% if with_engine %}, protects sealed data or keys less, or changes who can open them; every pull request says
    `Loosens: no` or `Loosens: yes` and what (`docs/security.md`, Limits){% endif %}. Pull requests from
-   Dependabot and the update script are yours to review and merge too. Never commit a permission mode.
+   Dependabot and the update script are yours to review and merge too. A pull request from anybody but an owner's account, its
+   agents or Dependabot is not merged: tell an owner. Never commit a permission mode.
 5. **Decide yourself** what a panel can settle, and keep going. An owner is needed for a password or a hardware key, a public post or
    a signature in their name, a deletion that cannot be undone, and what rule 4 leaves to them.
 6. **Knowledge lives in git:** decisions in `docs/decisions.md`, not agent memory.
