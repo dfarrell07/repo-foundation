@@ -252,7 +252,13 @@ class Render(unittest.TestCase):
         sh(["make", "install-git"], dest)
         (dest / ".git" / "info").mkdir(exist_ok=True)
         (dest / ".git" / "info" / "scan-words").write_text("a private word\n")
-        self.assertNotRegex(said(), "install-git|on this computer")
+        self.assertNotRegex(said(), "install-git|on this computer|ignores")
+        for name in ("2025/originals/w2.pdf", "private/a/b.md", ".venv/lib/private/x.py", "notes/private.md"):
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            (dest / name).write_text("x")
+        self.assertRegex(said(), r"warning: git ignores 2 file\(s\) ")
+        self.assertNotIn("w2", said())
+        self.assertNotIn("ignores", said(CI="true"))
 
     def test_pre_commit_hook_runs_the_projects_own_package(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app")

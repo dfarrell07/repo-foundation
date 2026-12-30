@@ -30,9 +30,9 @@ To do, only where it applies:
 An update puts back a shared file that a project edited and says "the project's edit of X was dropped". `make foundation-update V=<the
 release that the project has>` does only this.
 
-On each computer `make check` warns while the git hooks are not installed, or while a project with sealed data finds no
-`scan-words`. `make update-projects` compares the shared files on each project's `main` with their release every time it runs, and opens a pull
-request that puts an edited one back.
+On each computer `make check` warns while the git hooks are not installed, or while a project with sealed data finds no `scan-words`, and says
+how many files in folders named `private` or `originals` are ignored by Git, so in no commit. `make update-projects` compares the shared files on
+each project's `main` with their release every time it runs, and opens a pull request that puts an edited one back.
 
 What moved:
 - `AGENTS.md`, `.gitignore` and `.gitattributes` hold a marked block that an update rewrites and CI compares; the rest is the project's. A
