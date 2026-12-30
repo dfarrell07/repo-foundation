@@ -41,7 +41,7 @@ if path == "user":
 if path == "user/repos":
     name = "me/" + body["name"]
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(state / name)], check=True)
-    new = {{**body, "full_name": name, "clone_url": str(state / name)}}
+    new = {{**body, "full_name": name, "clone_url": str(state / name), "default_branch": "main"}}
     (state / "repos.json").write_text(json.dumps([*repos, new]))
     if (state / "lose").exists():
         sys.exit("gh: Bad Gateway (HTTP 502)")
@@ -66,6 +66,20 @@ if rest.startswith(("rulesets", "actions/")):
     known[key] = body
     (state / "settings.json").write_text(json.dumps(known))
     sys.exit()  # nothing to print, as for HTTP 204
+if rest.startswith("rules/branches/main"):
+    known = json.loads((state / "settings.json").read_text())
+    done([rule for key, value in known.items() if key.startswith(name + "/rulesets/") for rule in value["rules"]])
+if rest == "branches/main/protection/required_status_checks":
+    known = json.loads((state / "settings.json").read_text())
+    done(known[name + "/protection"]) if name + "/protection" in known else sys.exit("gh: Branch not protected (HTTP 404)")
+if rest.startswith("contents/.github/workflows"):
+    path, ref = rest.removeprefix("contents/").split("?ref=")
+    git = ["git", "-C", str(state / name)]
+    if path.endswith("workflows"):
+        there = subprocess.run([*git, "ls-tree", "--name-only", ref, path + "/"], capture_output=True, text=True).stdout.split()
+        done([{{"name": Path(file).name, "path": file}} for file in there])
+    shown = subprocess.run([*git, "show", ref + ":" + path], capture_output=True)
+    done({{"content": base64.encodebytes(shown.stdout).decode()}})
 if rest == "contents/.copier-answers.yml":
     if name == "me/forbidden":
         sys.exit("gh: Forbidden (HTTP 403)")
@@ -133,12 +147,15 @@ class UpdateProjects(unittest.TestCase):
         self.listed(name, work, bare, **flags)
         return bare
 
-    def other(self, name, answers, **flags):
-        """A repository `me/<name>` with nothing but an answers file."""
+    def other(self, name, answers, jobs="", **flags):
+        """A repository `me/<name>` with nothing but an answers file, and a workflow with these jobs."""
         work = self.tmp / name
         work.mkdir()
         git_init(work)
         (work / ".copier-answers.yml").write_text(answers)
+        if jobs:
+            (work / ".github" / "workflows").mkdir(parents=True)
+            (work / ".github" / "workflows" / "ci.yml").write_text(f"jobs:\n{jobs}")
         self.listed(name, work, self.state / "me" / name, **flags)
 
     def listed(self, name, work, bare, **flags):
@@ -188,12 +205,12 @@ class UpdateProjects(unittest.TestCase):
     def show(self, bare, ref, path):
         return sh(["git", "show", f"{ref}:{path}"], bare).stdout
 
-    def change_by_hand(self, bare, branch, *options, path="by-hand.md"):
+    def change_by_hand(self, bare, branch, *options, path="by-hand.md", text="# mine\n"):
         """Somebody's commit on a branch."""
         work = Path(tempfile.mkdtemp(dir=self.tmp))
         sh(["git", "clone", "-q", "-b", branch, str(bare), str(work / "w")], self.tmp)
         with open(work / "w" / path, "a") as f:
-            f.write("# mine\n")
+            f.write(text)
         sh(["git", "add", "-A"], work / "w")
         subprocess.run(["git", "commit", "-qm", "By hand", *options], cwd=work / "w", env={**os.environ, **self.env}, check=True)
         sh(["git", "push", "-q", "--force", "origin", branch], work / "w")
@@ -776,8 +793,9 @@ class UpdateProjects(unittest.TestCase):
         (self.state / "settings.json").write_text("{}")
         self.env["FOUNDATION_DRIFT_SOURCE"] = "https://github.com/me/foundation"
         answers = "_src_path: gh:me/foundation\n_commit: v0.0.1\nwith_engine: {}\n"
-        self.other("foundation", "")
-        self.other("demo", answers.format("true"))
+        jobs = "  checks:\n    name: All Checks Pass\n"
+        self.other("foundation", "", jobs)
+        self.other("demo", answers.format("true"), jobs + "  other:\n    strategy: {}\n    name: Try ${{ matrix.x }}\n  plain: {}\n")
         self.other("hooks-only", answers.format("false"))
         self.other("private", answers.format("true"), private=True)
         self.other("unrelated", "")
@@ -836,6 +854,23 @@ class UpdateProjects(unittest.TestCase):
         checks.reverse()
         self.assertEqual({k: flat(v) if "rules" in v else v for k, v in now.items()},
                          {k: flat(v) if "rules" in v else v for k, v in strict.items()})
+
+        rules = settings()
+        key = next(key for key in rules if key.startswith("me/demo/rulesets/99"))
+        rules[key]["rules"] = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": name, "integration_id": 15368} for name in ("Gate", "Try 1 (2)", "plain")]
+            + [{"context": "Scan of another app", "integration_id": 7}]}}]
+        rules["me/demo/protection"] = {"checks": [{"context": "Lint extra", "app_id": None}, {"context": "All Checks Pass", "app_id": 15368}]}
+        (self.state / "settings.json").write_text(json.dumps(rules))
+        for args in ((), ("--apply",)):  # to take a rule away is for a person
+            self.assertRegex(run(*args, code=1), "me/demo: a rule requires 'Gate', 'Lint extra', which no workflow here reports")
+        sh(["git", "branch", "foundation-v0.0.2", "main"], self.state / "me" / "demo")
+        self.change_by_hand(self.state / "me" / "demo", "foundation-v0.0.2", path=".github/workflows/ci.yml",
+                            text="  gate:\n    name: Gate\n  lint:\n    name: Lint extra\n")
+        head = {"ref": "foundation-v0.0.2", "repo": {"full_name": "me/demo"}}
+        (self.state / "pulls.json").write_text(json.dumps([{"repo": "me/demo", "number": 1, "state": "open", "merged_at": None, "head": head,
+                                                            "created_at": "2026-01-01T00:00:00Z"}]))
+        self.assertNotIn("me/demo", run())  # the update brings them
 
 
 class FirstMove(unittest.TestCase):

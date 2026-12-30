@@ -8,15 +8,20 @@ deleted or force-pushed. No approval is asked for: agents share the owner's acco
 their own. A release tag of the template cannot be moved or deleted, because the projects pin it. In a public repository no workflow runs
 for a pull request from outside before an owner allows it. Pushing other branches, as Dependabot and the update script do, stays free.
 The rules are in rulesets of this script's own, "foundation: main" and "foundation: releases". It lowers no value in them that somebody
-raised and touches no other ruleset; GitHub asks for all that any of them asks for. A free account has no such rules for a private
-repository: that is said and is no failure.
+raised and touches no other ruleset; GitHub asks for all that any of them asks for. So it names a check that some rule requires and no
+workflow of the project reports, which blocks every merge; where an update is open, its workflows count. A free account has no such rules
+for a private repository: that is said and is no failure.
 """
 
 import argparse
+import base64
 import json
+import re
 import sys
 
-from update_projects import TEMPLATE, UpdateError, answers_of, api, repositories
+import yaml
+
+from update_projects import TEMPLATE, UpdateError, answers_of, api, open_pulls, repositories
 
 GITHUB_ACTIONS = 15368  # the id of the app: a status of the same name from anything else does not count
 OUTSIDERS = {"approval_policy": "all_external_contributors"}
@@ -81,6 +86,32 @@ def differences(repo, template, with_ci):
             yield f"ruleset {want['name']}: " + "; ".join(said), (own, "PUT", {key: new[key] for key in want})
 
 
+def reported(name, ref):
+    """What the workflows at `ref` call their checks, as patterns: of a matrix, a called workflow or an expression only GitHub knows all."""
+    for file in api(f"repos/{name}/contents/.github/workflows?ref={ref}") or []:
+        if file["name"].endswith((".yml", ".yaml")):
+            text = base64.b64decode(api(f"repos/{name}/contents/{file['path']}?ref={ref}")["content"]).decode()
+            for key, job in (yaml.safe_load(text).get("jobs") or {}).items():
+                open_end = "( .*)?" if "uses" in job or "strategy" in job else ""
+                yield ".*".join(map(re.escape, re.split(r"\$\{\{.*?\}\}", str(job.get("name", key))))) + open_end
+
+
+def blocking(repo):
+    """The checks from GitHub Actions, or from nobody named, that some rule or branch protection requires and no workflow reports."""
+    name, branch = repo["full_name"], repo["default_branch"]
+    rules = api(f"repos/{name}/rules/branches/{branch}?per_page=100")
+    wanted = {(check["context"], check.get("integration_id")) for rule in rules if rule["type"] == "required_status_checks"
+              for check in rule["parameters"]["required_status_checks"]}
+    protection = api(f"repos/{name}/branches/{branch}/protection/required_status_checks") or {}
+    wanted |= {(check["context"], check["app_id"]) for check in protection.get("checks", [])}
+    wanted = {context for context, app in wanted if app in (None, -1, GITHUB_ACTIONS)}
+    if not wanted:
+        return []
+    update = max((pull for _, pull in open_pulls(name)), key=lambda pull: pull["created_at"], default=None)
+    names = [*reported(name, update["head"]["ref"] if update else branch)]
+    return sorted(context for context in wanted if not any(re.fullmatch(pattern, context) for pattern in names))
+
+
 def settle(repo, template, with_ci, apply):
     """Print what one repository lacks, and add it if asked to. Whether something is still missing."""
     name = repo["full_name"]
@@ -91,7 +122,10 @@ def settle(repo, template, with_ci, apply):
                 api(path, "--method", method, fields=fields)
             missing = not apply
             print(f"{name}: {what}{' (set now)' if apply else ''}")
-        return missing
+        if blocked := blocking(repo):
+            print(f"{name}: a rule requires {', '.join(map(repr, blocked))}, which no workflow here reports. Unless something else does, "
+                  "nothing can merge: take it out of the ruleset or branch protection in GitHub's settings (`All Checks Pass` is enough)")
+        return missing or bool(blocked)
     except UpdateError as e:
         if "Upgrade to GitHub Pro" not in str(e):
             raise
