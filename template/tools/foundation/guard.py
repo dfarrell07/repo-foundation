@@ -481,10 +481,11 @@ def writes_self(text, inside=False):
 # does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
 VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
 VENV_DIR = re.compile(rf"(?<![\w.-])(?:cd|pushd)\s{TO_NEXT_CD}(?<![\w.-])\.venv(?![\w.-])", re.I)
-# Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers.
+# Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers. `*+`: a wrapper is read
+# in one way only, since each of a long line of `timeout -k env` has two. A Python before 3.11 does not know it, but never gets here.
 AS_COMMAND = (r"(?:^|[({`!]|(?<![\w-])-[a-z]{0,3}c\s+[\"']"
               r"|(?<![\w-])(?=(?:sudo|env|command|then|do|-exec|-execdir|xargs)\s))\s*(?:(?:\w+=\S*|sudo(?:\s+-\S+)*|env|command|time|timeout(?:\s+-\S+)*\s+\S+"
-              r"|nice|nohup|if|then|do|else|while|!|-exec(?:dir)?|xargs(?:\s+-\S+(?:\s+(?:\d+|\{\}))?)*)\s+)*(?:[\w./-]{0,200}/)?")
+              r"|nice|nohup|if|then|do|else|while|!|-exec(?:dir)?|xargs(?:\s+-\S+(?:\s+(?:\d+|\{\}))?)*)\s+)*+(?:[\w./-]{0,200}/)?")
 FILE_COMMAND = re.compile(
     r"(?:(?<![\w./=-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=[\s<>]|$)"
     # words that are also everyday arguments (`pytest -k patch`): only as the command

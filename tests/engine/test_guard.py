@@ -996,6 +996,13 @@ class Shell(GuardCase):
             self.assert_allowed("Bash", {"command": f"cat > docs/x.md <<'EOF'\n{body}\nEOF"})
             self.assertLess(time.monotonic() - start, 3)
 
+    def test_a_row_of_wrappers_is_read_in_a_moment(self):
+        for wrapper in ("timeout -k env ", "sudo -exec ", "xargs -exec "):  # each can be taken in two ways
+            start = time.monotonic()
+            self.assert_allowed("Bash", {"command": f"{wrapper * 27}ls .venv"})
+            self.assertLess(time.monotonic() - start, 3, wrapper)
+            self.assert_blocked("Bash", {"command": f"{wrapper * 27}patch .venv/x"})
+
     # Plain commands: a message, a pattern, a worktree or a checker is taken for what it is (docs/guard.md)
     PLAIN = (
         "cd .claude/worktrees/x && rm -rf build", "cd .claude/worktrees/x && python3 -m unittest",
@@ -1545,7 +1552,9 @@ class Events(GuardCase):
     def test_with_an_old_python_a_newer_one_judges_the_call(self):
         ast.parse(GUARD.read_text(), feature_version=(3, 9))  # the old one reads the whole file first
         # what Apple's Python has: an older version, and no tomllib
-        old = ("import runpy, sys; sys.version_info = (3, 9); sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
+        old = ("import fnmatch, glob, json, re, runpy, shlex, shutil, subprocess, sys, urllib.parse; "
+               "re.compile = None; "  # it does not know every pattern of the guard
+               "sys.version_info = (3, 9); sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
                "runpy.run_path(sys.argv[0], run_name='__main__')")
         with tempfile.TemporaryDirectory() as tmp:
             engine = Path(tmp, "p/tools/foundation")
