@@ -470,6 +470,51 @@ class Bundles(unittest.TestCase):
         self.assertIn("missing from the backup", str(caught.exception))
         self.assertIn(gone, str(caught.exception))
 
+    def test_a_backup_refuses_a_ciphertext_that_is_a_link_to_plaintext(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        age_file = self.house / "sealed" / "human.age"
+        age_file.unlink()
+        age_file.symlink_to(self.human() / "codes.yml")
+        dest = self.tmp.parent / ("bk-link-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+        self.assertFalse(any(p.is_file() and b"only copy" in p.read_bytes() for p in dest.rglob("*")) if dest.exists() else False)
+
+    def test_a_backup_refuses_a_ciphertext_without_the_age_header(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        (self.house / "sealed" / "human.age").write_bytes(b"plain text")
+        dest = self.tmp.parent / ("bk-plain-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+
+    def test_a_backup_refuses_a_linked_sealed_folder(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        real = self.tmp / "elsewhere"
+        (self.house / "sealed").rename(real)
+        (self.house / "sealed").symlink_to(real)
+        dest = self.tmp.parent / ("bk-dir-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+
+    def test_a_backup_does_not_follow_a_linked_folder_in_its_destination(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        dest, outside = self.tmp.parent / ("bk-out-" + self.tmp.name), self.tmp.parent / ("outside-" + self.tmp.name)
+        for d in (dest / UNITS, outside):
+            d.mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        (dest / UNITS / "x").symlink_to(outside)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_a_backup_holds_the_ciphertext_recipients_and_sealed_to_files_and_nothing_else(self):
         self.make("the codes")
         seal.seal(self.house, "human", OWNERS)
