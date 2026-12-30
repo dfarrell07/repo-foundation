@@ -930,7 +930,7 @@ def find_names(args, piped):
                 parts.append(now)
                 now = limit
             elif word in ("-name", "-iname", "-path", "-ipath"):
-                name = [f"*/{next(words, '').removeprefix('./').casefold()}"]
+                name = [f"*/{next(words, '').removeprefix('./').lstrip('/').casefold()}"]
                 now = now or ([] if negated else name)
             elif word == "(":
                 inner = group(now)
@@ -959,7 +959,7 @@ def clears(command, cwd, known):
         closed = segment.rstrip().endswith(")") and "(" not in segment  # a subshell ends, and its `cd` with it
         text = HERE.sub(lambda _: here, segment).replace(TOP, checkout_of(here, known) or here)  # noqa: B023  (used at once)
         text = re.sub(r"^[\s(]*(?:\w+=\"?\$\()?", "", REDIRECT.sub(" ", text))
-        text = re.sub(r"(?<!\\)[) ]+$", "", text)
+        text = re.sub(r"(?:(?<=\\[) ])|(?<![\\) ]))[) ]+$", "", text)
         try:
             words = shlex.split(text, comments=True)
         except ValueError:  # an open quote
@@ -1007,8 +1007,9 @@ def check_clears(command, cwd, root):
 
     def reached(target, path, names):
         shown = f"/{os.path.relpath(path, os.path.dirname(target))}/".casefold()
-        steps = [shown[:i] for i, char in enumerate(shown) if i and char == "/"]
-        return contains(target, path) and (not names or any(fnmatch.fnmatchcase(step, name) for step in steps for name in names))
+        steps = [[text[:i] for i, char in enumerate(text) if i and char == "/"] for text in (shown, f"{path}/".casefold())]
+        return contains(target, path) and (not names or any(  # a pattern with folders (`-path`) may start above the target
+            fnmatch.fnmatchcase(step, name) for name in names for step in itertools.chain(*steps[:1 + ("/" in name[2:])])))
 
     for states, paths, kept, names in clears(command, os.path.realpath(cwd), known):
         for target in paths:

@@ -1369,6 +1369,7 @@ class CleanUps(unittest.TestCase):
             "find houses -type f -print0 -name '*.pyc' | xargs -0 rm -f", "find houses -type f -delete -name '*.pyc' -delete",
             "find houses -type f -exec rm {} + -name '*.pyc' -exec echo {} +",
             r"find houses -type f -printf '%p\n' -o -name '*.pyc' -print | xargs rm",
+            "find houses/h -path 'houses/h/*/human/*' -delete", 'find $PWD/houses -type f -path "$PWD/houses/h/*" -delete',
             "git clean -fdx", "git clean -d --force -x", "git clean -fdX", "git clean -fdx houses", "git clean -fdx -e build", "git -C . clean -fdx",
             "git clean -fdx && make install", "cd houses && git clean -fdx", "(cd ../free && ls); git clean -fdx", "cd ../free; cd -; git clean -fdx",
             "git -C $(pwd) clean -fdx", 'cd docs && cd "$(git rev-parse --show-toplevel)" && git clean -fdx', "out=$(git clean -fdx 2>&1)",
