@@ -136,7 +136,7 @@ def description(answers, release, commit, touched, changelog, done, moved):
             + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in touched])
             + bullets("Moved once, since this release shares more; look it over and trim it here or later:", moved)
             + bullets("Files of the project that took the release's change:", done.taken)
-            + bullets("Files of the project that changed the same lines and stay as they are, which works (that change is at the end):",
+            + bullets("Files of the project that changed the same lines: its lines stay, which works (the release's are at the end):",
                       done.kept)
             + "The changelog (what older sections say to merge by hand is done):\n\n" + changelog
             + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:60000]

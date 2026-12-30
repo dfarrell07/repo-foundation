@@ -76,6 +76,7 @@ def own_lists(mine, old, new, notes):
     if tomllib.loads(text) != {**data, "files": lists}:
         notes.append("policy.toml: [files] still repeats the shared lists of tools/foundation/policy.py; an owner may cut them")
         return mine, old
+    notes.append("policy.toml: [files] keeps the project's own patterns; those of every project are in tools/foundation/policy.py")
     return text, FILES.sub(lambda _: empty, old, count=1)
 
 

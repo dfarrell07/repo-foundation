@@ -202,7 +202,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("# new", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
         policy = self.show(demo, "foundation-v0.0.2", "policy.toml")
         self.assertTrue("# mine" in policy and "# new" in policy, "both changes to a file of the project's own merge")
-        taken, kept = pull["body"].split("took the release's change:")[1].split("stay as they are")
+        taken, kept = pull["body"].split("took the release's change:")[1].split("changed the same lines")
         # a lock file is taken whole or not at all, and nothing is written through a symlink out of the clone
         self.assertIn("- Makefile\n- .github/dependabot.yml\n- requirements-dev.txt\n", kept)
         self.assertIn("- AGENTS.md: its shared block differs", pull["body"].split("To fix before merging")[1].split("\n\n")[0])
@@ -306,7 +306,8 @@ class UpdateProjects(unittest.TestCase):
         self.run_script()
         [moved, clean, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
         looked = moved.split("Moved once")[1].split("\n\n")[0]
-        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile"])
+        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
+        self.assertNotIn("stay as they are", moved)  # policy.toml lost the shared patterns, and only its other lines are the old ones
         self.assertIn("own for help", looked)
         for repo, sealed in ((old, "true"), (plain, "true"), (lite, "false")):  # sealed as before, or for the first time a checked project
             said = self.show(repo, "foundation-v0.6.0", ".copier-answers.yml")
@@ -316,7 +317,7 @@ class UpdateProjects(unittest.TestCase):
             sh(["git", "clone", "-q", "-b", "foundation-v0.6.0", str(repo), str(work)], self.tmp)
             sh(["make", "gate", f"PY={sys.executable}"], work)
         self.assertNotIn("Moved once", clean)
-        self.assertNotIn("stay as they are", clean)
+        self.assertNotIn("changed the same lines", clean)
         for name in ("policy.toml", "Makefile", "AGENTS.md", ".gitignore", ".claude/settings.json"):
             self.assertEqual(self.show(plain, "foundation-v0.6.0", name), self.fresh("plain", "v0.6.0", name), name)
         self.assertNotIn("requirements-lint.in", sh(["git", "ls-tree", "--name-only", "foundation-v0.6.0"], old).stdout.split())
