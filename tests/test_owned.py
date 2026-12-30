@@ -21,7 +21,7 @@ class Owned(unittest.TestCase):
         snapshot_template(Path(folder.name) / "tpl")
         cls.dest.mkdir()
         git_init(cls.dest)
-        sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=demo", str(Path(folder.name) / "tpl"), str(cls.dest)], cls.dest)
+        sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=demo", "-d", "sealed=true", str(Path(folder.name) / "tpl"), str(cls.dest)], cls.dest)
         for name in ("owned", "guard"):
             spec = importlib.util.spec_from_file_location(name, cls.dest / "tools" / "foundation" / f"{name}.py")
             setattr(cls, name, importlib.util.module_from_spec(spec))

@@ -1149,9 +1149,9 @@ def check_unrecognised(tool, tool_input, cwd, root):
             if not kind or item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
-                paths.append(item)
-                if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
-                    file = FILE_URI.sub("", item)
+                file = FILE_URI.sub("", item)
+                paths.append(file)
+                if file != item:  # an address: also decoded, with and without what may be a query or a fragment
                     paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")

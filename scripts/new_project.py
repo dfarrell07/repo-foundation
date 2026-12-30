@@ -56,6 +56,8 @@ def main(words):
     name, public, owner = answers.pop("NAME", ""), answers.pop("PUBLIC", "") == "1", answers.pop("OWNER", None)
     if not re.fullmatch(r"[a-z][a-z0-9-]*", name):
         sys.exit(__doc__)
+    if public and answers.setdefault("private_files", "false") != "false":
+        sys.exit("new-project: private_files says that the repository must stay private, so not with PUBLIC=1")
     for variable in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):  # the answers are no variables of the project's make
         os.environ.pop(variable, None)
     root = FOLDER / name

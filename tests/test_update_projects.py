@@ -616,16 +616,16 @@ class UpdateProjects(unittest.TestCase):
 
         self.assertIn("make new-project NAME=car", make("NAME=../car", code=2))
         self.assertIn("does not ask for colour", make("NAME=car", "colour=red", code=2))
-        self.assertIn("notes.xyz: not allowed", make("NAME=car", "unit_word=trip", code=2))
+        self.assertIn("notes.xyz: not allowed", make("NAME=car", "sealed=true", "unit_word=trip", code=2))
         self.assertEqual(names(), [])
         (self.tpl / "template" / "notes.xyz").unlink()
         self.release("v0.0.3", {})
         (self.state / "lose").touch()
-        self.assertIn("HTTP 502", make("NAME=car", "unit_word=trip", "owners=ada, bob", code=2))  # created, but the answer was lost
+        self.assertIn("HTTP 502", make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", "owners=ada, bob", code=2))  # created, but the answer was lost
         (self.state / "lose").unlink()
         self.assertEqual(names(), ["me/car"])
 
-        said = make("NAME=car", "unit_word=trip", "owners=ada, bob")
+        said = make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", "owners=ada, bob")
         self.assertIn("me/car is ready, in", said)
         self.assertIn('"First setup"', said)
         self.assertTrue(json.loads((self.state / "repos.json").read_text())[0]["private"])
