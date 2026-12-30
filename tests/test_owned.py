@@ -41,7 +41,7 @@ class Owned(unittest.TestCase):
     def test_the_shared_settings_refuse_what_the_guard_refuses(self):
         settings = json.loads(self.shared)
         places = ("/units/*/unlocked/**", "**/unlocked/**", "/private/**", "/originals/**", *(f"**/{name}" for name in self.guard.KEY_NAMES),
-                  "~/.config/demo/**")
+                  "~/.config/demo/**", "~/.config/foundation/**")
         rules = {f"{tool}({place})" for tool in ("Read", "Edit") for place in places} | {"Edit(/units/*/sealed/**)"}
         for path in map("/".join, self.guard.SELF_PROTECTED):
             if path != "makefile":  # where case does not count, that is the project's Makefile

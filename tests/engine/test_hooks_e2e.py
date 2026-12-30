@@ -175,6 +175,35 @@ class CommitHook(HookCase):
         self.refused(self.a, "guard.py")
 
 
+class PrivateWords(HookCase):
+    """The words that a person keeps on this computer, in the files that a commit publishes."""
+
+    def words(self, text, file="home/.config/foundation/scan-words"):
+        (self.tmp / file).parent.mkdir(parents=True, exist_ok=True)
+        (self.tmp / file).write_text(text)
+
+    def test_a_private_word_in_a_file_or_its_name_is_refused_and_never_shown(self):
+        self.words("# not this\nElm Street\nzebrafoo\n")
+        self.words("Żółw\n", "a/.git/info/scan-words")  # that of the clone counts too
+        for rel, text in (("a.md", "one\ntwo elm_street\n# on Elm\n#  Street\n"), ("zebrafoo-notes.md", "x\n"), ("b.md", "zebrafoos, Z\u0307o\u0301\u0142w\n"),
+                          ("photo.md", b"\0\x01zebrafoo\x02" + b"\0by the Zebrafoo\0")):
+            self.a.write(rel, text)
+        self.a.write("fine.md", "zebrafoot, an elm in the street\n- Elm\n- Street\nnot this\n")
+        self.a.ok("add", "-A")
+        done = self.refused(self.a, "a.md:2: a private word", "a.md:3: a private word", "***-notes.md: the file name holds a private word",
+                            "b.md:1: a private word", "photo.md:1: a private word")
+        self.assertNotRegex(done.stderr.lower(), "zebrafoo|elm|fine.md")
+
+    def test_without_a_list_as_in_ci_and_where_the_files_are_private_the_words_may_stand_in_files(self):
+        self.a.write("a.md", "zebrafoo\n")
+        self.a.ok("add", "-A")
+        self.assertEqual(self.a.check().returncode, 0)
+        self.words("zebrafoo\n")
+        self.assertIn("a.md:1: a private word", self.a.check().stderr)
+        self.a.write("tools/foundation/project.toml", "sealed = true\nprivate_files = true\n")
+        self.assertNotIn("a private word", self.a.check().stderr)
+
+
 class BackstopWhenTheHookIsSkipped(HookCase):
     """`--no-verify` is the person's choice, but the next gate (CI, `make check`) must still fail on the pushed tree."""
 

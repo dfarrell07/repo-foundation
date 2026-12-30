@@ -6,11 +6,14 @@ Two parts that share this module:
 - `scan_message(raw, words, root)`: the scan of a commit message, which is published with the history: by the commit-msg hook and, as
   `published`, by the push and CI scan. It refuses a secret-shaped value on any line, and a sealed word on the kept lines (a path
   into a folder of unsealed data (by shape), the approval store, a path to an identity or key file, a word from policy.toml `[scan]
-  words` or the untracked .git/info/scan-words). Findings name the kind and the line, never the matched text.
+  words` or an untracked list of this computer, guard.words_files). Findings name the kind and the line, never the matched text.
+- `word_files(root, paths, words)`: the words of these untracked lists in the tracked files, for `make check` and the commit hook.
 Standard library only."""
 
+import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 
 from .guard import (  # noqa: F401  (WORD_*: a project may use them)
@@ -67,6 +70,51 @@ def secret_files(root):
             out += [(p, kind) for kind in secret_kinds(path.read_bytes().decode("latin-1"))]
         except OSError:
             continue
+    return out
+
+
+# Between the words of a phrase in a file: at most one line break, and the next line may go on as a comment or a quote, not as a list item
+GAP = r"(?:[-_.]|[^\S\n])*(?:\n(?:[#>]|[^\S\n])*)?"
+
+
+def one_form(text):
+    """An accented letter may be stored as one character or as two (file names on macOS): compare both as one."""
+    return unicodedata.normalize("NFC", text)
+
+
+def word_files(root, paths, words):
+    """Problems for the repo-relative `paths`, read under `root`: a name or a text that holds one of the words, which is never repeated."""
+    patterns = []
+    for word in sorted(words, key=len, reverse=True):  # longest first, so that masking a name leaves no half of a phrase
+        if parts := [part for part in re.split(r"[-_\s.]+", one_form(word)) if part]:
+            patterns.append(([part.casefold() for part in parts],
+                             re.compile(WORD_LEFT + GAP.join(map(re.escape, parts)) + WORD_RIGHT, re.I)))
+    out = []
+    for path in sorted(paths) if patterns else ():
+        name = shown = one_form(path)
+        for _, pattern in patterns:
+            shown = pattern.sub("***", shown)
+        if shown != name:
+            out.append(f"{shown}: the file name holds a private word")
+        file = Path(root) / path
+        if path.lower().endswith(".age"):
+            continue  # ciphertext: a short word is there by chance
+        try:
+            raw = os.fsencode(os.readlink(file)) if file.is_symlink() else file.read_bytes() if file.is_file() else b""
+        except OSError as err:
+            out.append(f"{shown}: cannot be read ({err.strerror})")
+            continue
+        if b"\0" in raw:  # a photo or a PDF: only the text in it, for the same reason
+            raw = b"\n".join(re.findall(rb"[ -~]{8,}", raw))
+        text = one_form(raw.decode(errors="replace"))
+        folded, lines = text.casefold(), set()
+        for parts, pattern in patterns:
+            if all(part in folded for part in parts):  # a tenth of the time of the pattern
+                line, seen = 1, 0
+                for hit in pattern.finditer(text):
+                    line, seen = line + text.count("\n", seen, hit.start()), hit.start()
+                    lines.add(line)
+        out += [f"{shown}:{line}: a private word" for line in sorted(lines)]
     return out
 
 

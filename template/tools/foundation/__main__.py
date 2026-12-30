@@ -89,8 +89,8 @@ def setup_warnings(root):
     hooks = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath"], capture_output=True, text=True, check=False)
     if hooks.stdout.strip() != ".githooks":
         yield "this checkout does not run the git hooks, so no commit or push is scanned: make install-git"
-    if not guard.words_file(root).is_file() and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
-        yield (f"no {guard.words_file(root)} on this computer: no scan looks for your private words "
+    if not any(file.is_file() for file in guard.words_files(root)) and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
+        yield (f"no {guard.words_files(root)[0]} on this computer: no scan looks for your private words "
                "(docs/keys-runbook.md, section 'A new computer')")
 
 
@@ -446,7 +446,10 @@ def cmd_check(args):
     """What must hold whatever the project's own check does (`make check`, the commit hook and CI run this one first)."""
     root = Path(args.content_root or ROOT).resolve()
     files = policy.load(root / "policy.toml")["files"]
-    problems = policy.violations(policy.tracked(ROOT), files, root) + owned.settings_problems(root) + check_all(root)
+    tracked = policy.tracked(ROOT)
+    problems = policy.violations(tracked, files, root) + owned.settings_problems(root) + check_all(root)
+    if not policy.answers()["private_files"]:  # CI has no list of words: this protects what leaves a computer that has one
+        problems += scan.word_files(root, tracked, guard.words_kept_here(ROOT))
     if not policy.violations(["any/file.unlisted"], files):
         problems.append("policy.toml: [files] allow lets every file in: name the kinds that belong here")
     warnings = warn_all(root)

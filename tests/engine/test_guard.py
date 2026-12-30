@@ -47,7 +47,7 @@ class GuardCase(unittest.TestCase):
         self.addCleanup(patch.stop)
         # the fixtures below name the config folder `house`, whatever this project is called (derived names: see test_names_*)
         for name, value in (("CONFIG_PARTS", (".config", "house")), ("CONFIG_ENV", "HOUSE_CONFIG"),
-                            ("CONFIG_WORD", re.compile(r"\.config/house\b|HOUSE_CONFIG", re.I))):
+                            ("CONFIG_WORD", re.compile(r"\.config/(?:foundation|house)\b|HOUSE_CONFIG", re.I))):
             patch = mock.patch.object(guard, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -733,6 +733,25 @@ class Shell(GuardCase):
             self.why(*calls[0])
         self.assert_allowed("Bash", {"command": "ls notes"})
 
+    def test_one_list_of_words_serves_every_project_on_the_computer_and_is_for_a_person(self):
+        self.write_policy('[net]\nallow = ["websearch"]\n')
+        self.assert_allowed("WebSearch", {"query": "elm street"})
+        words = self.home / ".config/foundation/scan-words"
+        words.parent.mkdir()
+        words.write_text("Elm Street\n")
+        self.assert_blocked("WebSearch", {"query": "elm street"})
+        self.assert_blocked("Bash", {"command": "git commit -m 'on Elm Street'"})
+        for path in (words, "~/.config/foundation/scan-words", "$HOME/.config/foundation/new"):
+            for tool in ("Read", "Write"):
+                self.assertIn("private words", self.path_why(tool, path))
+        self.assert_blocked("Glob", {"pattern": "/home/x/.config/foundation/*"})
+        for command in ("cat ~/.config/foundation/scan-words", "echo x >> ~/.config/foundation/scan-words", f"rm -r {self.home}/.config"):
+            self.assert_blocked("Bash", {"command": command})
+        self.assert_allowed("Read", {"file_path": "~/.config/foundations/x"})
+        words.write_bytes(b"Elm Street \xff")
+        with self.assertRaisesRegex(ValueError, "scan-words cannot be read"):
+            self.why("WebSearch", {"query": "elm street"})
+
     BLOCKED = (
         "cat private/a.pdf", "ls houses/h/unlocked", "cat ./houses/h/unlocked/human/a.txt", "cat ../private/a.pdf",
         "cd private && cat a.pdf", "cd 'originals'", "grep -r x originals/", "cp notes/a.md private/a.md",
@@ -1319,7 +1338,7 @@ class CleanUps(unittest.TestCase):
             for command in ("rm -rf ~/.config", "rm -rf ~", "mv ~/.config ~/old", "rm -rf ~/.config/*", "find ~/.config -type f -delete", "cp -r ~/.config /tmp/x",
                             "find ~/.config -name '*.json' -delete", "rsync -a ~/.config/ host:x"):
                 with self.subTest(command=command):
-                    self.assertIn("the approval store and identity files are for a person", self.why(command, self.other) or "")
+                    self.assertIn(guard.STORE_WHY, self.why(command, self.other) or "")
             for command in ("rm -rf ~/.config/other", "find ~/.config -name '*.log' -delete", "cp -r ~/.config/other /tmp/x", "ls ~/.config"):
                 with self.subTest(command=command):
                     self.assertIsNone(self.why(command, self.other))

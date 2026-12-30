@@ -30,8 +30,8 @@ To do, only where it applies:
 An update puts back a shared file that a project edited and says "the project's edit of X was dropped". `make foundation-update V=<the
 release that the project has>` does only this.
 
-On each computer `make check` warns while the git hooks are not installed, or while `.git/info/scan-words` is missing in a project with sealed
-data. `make update-projects` compares the shared files on each project's `main` with their release every time it runs, and opens a pull
+On each computer `make check` warns while the git hooks are not installed, or while a project with sealed data finds no
+`scan-words`. `make update-projects` compares the shared files on each project's `main` with their release every time it runs, and opens a pull
 request that puts an edited one back.
 
 What moved:
@@ -82,6 +82,8 @@ Newly refused by the gate, the commit hook and CI:
 - Whatever `policy.toml` allows: a path in `unlocked/`, `private/` or `originals/`, a file named `identity*`, `*.pem` or `*.key`, a tracked
   `.venv/`, and an `allow` list that lets every file in.
 - A file or folder in `tools/foundation/` that is not the template's.
+- A private word in the name or the text of a tracked file, on a computer that has a list of them, unless `private_files` is true. One list now
+  serves every project there: `~/.config/foundation/scan-words`. The one in `.git/info/` still counts for its clone.
 - A private key block or an AWS, GitHub or Slack token in a tracked file. The scan of a push and of CI looks for them in every diff too.
 - In `sealed/`: a list of keys with a comment that the tool does not write, and an `.age` or `.sealed-to` file that carries text beside what
   it does. A project's own check of the same can go.
@@ -125,7 +127,7 @@ Newly refused by the guard:
 - `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits for the required one only): `gh pr checks --watch`, then `gh pr merge`.
 - `curl -o`, `tar`, `chown` and the like beside a path in `sealed/`, and a commit message in double quotes with a `$` that names `copier update` or an alias:
   put it in a file.
-- The words in `.git/info/scan-words`, in a web request, a commit message, a branch name and a text for `gh`.
+- The words in `scan-words`, in a web request, a commit message, a branch name and a text for `gh`.
 
 Sealing:
 - Only a typed `FORCE=1` or `DISCARD=1` counts: not `FORCE=0`, nor a variable of the shell. After `unlocked/<name>/` was deleted by hand and

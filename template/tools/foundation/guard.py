@@ -83,6 +83,8 @@ PRIVATE_FILES = files_stay_private(Path(__file__).with_name("project.toml"))
 PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
+WORDS_PARTS = (".config", "foundation", "scan-words")  # the private words of a person, for every project on this computer
+STORE_WHY = "the approval store, identity files and private words are for a person"
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
@@ -123,7 +125,7 @@ if fold("A") == "A":  # make reads makefile before Makefile: where the two names
 
 
 def config_dirs():
-    found = [os.path.join(os.path.expanduser("~"), *CONFIG_PARTS)]
+    found = [os.path.join(os.path.expanduser("~"), *parts) for parts in (CONFIG_PARTS, WORDS_PARTS[:-1])]
     if os.environ.get(CONFIG_ENV):
         found.append(os.path.abspath(os.path.expanduser(os.environ[CONFIG_ENV])))
     return [fold(os.path.normpath(p)) for p in found] + [fold(os.path.realpath(p)) for p in found]
@@ -166,7 +168,7 @@ def refusal(form, roots, write):
     appear, so another checkout or worktree of this project is as protected as this one."""
     for cfg in config_dirs():
         if form == cfg or form.startswith(cfg + os.sep):
-            return "the approval store and identity files are for a person"
+            return STORE_WHY
     if key_name(os.path.basename(form)):
         return "identity and key files are for a person"
     parts = path_parts(form)
@@ -220,8 +222,8 @@ def check_pattern(text):
     """A glob or search pattern is not a path: refuse one whose parts name a denied folder, key file or the config dir."""
     flat = fold(text).replace("\\", "/")
     flat = re.sub(rf"^/private/(?={'|'.join(MACOS_SYSTEM)}(?:/|$))", "/", flat)  # /private/var/folders/...: macOS system folders
-    if "/".join(CONFIG_PARTS) in flat:
-        return "the approval store and identity files are for a person"
+    if CONFIG_WORD.search(flat):
+        return STORE_WHY
     for part in re.split(r"[/{},]", flat):
         if part.strip("*") and specific(part) and any(fnmatch.fnmatchcase(name, part) for name in DENIED_DIRS):
             return "unlocked, private and original data are for a person"
@@ -293,7 +295,7 @@ NOT_PLAIN = re.compile(r"[{}*?\[$~`\\'\"]")  # a word with one of these may name
 SEGMENT_END = re.compile(r";|&&|\|\||(?<!>)\||\n|(?<![>&])&(?![>&])")  # ; && || | newline and a lone &
 CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
-CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
+CONFIG_WORD = re.compile(rf"\.config/(?:foundation|{re.escape(PROJECT)})\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
     r"(?<![\w-])g?make(?![\w-])(?:(?!(?<![\w-])g?make(?![\w-]))[^;&|\n])*?(?<=[\s'\"])"  # up to the next `make`: linear on a long line
     r"(?:seal|reseal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|add-keys|recovery-key|remove-key|remove-owner|foundation-update)"
@@ -744,7 +746,7 @@ def check_text(text):
     if COPIER.search(text):
         return "an update of the shared files comes as a pull request from repo-foundation"
     if CONFIG_WORD.search(text):
-        return f"the approval store and identity files are for a person ({hint(text, DATA_HINTS)})"
+        return f"{STORE_WHY} ({hint(text, DATA_HINTS)})"
     if KEY_WORD.search(text):
         return f"identity and key files are for a person ({hint(text, DATA_HINTS)})"
     if CD_WORD.search(text) or names_denied_folder(text):
@@ -911,7 +913,7 @@ def check_clears(command, cwd, root):
             inside, whole = checkout_of(target, known), states in (None, COPIED)
             for store in filter(os.path.isdir, config_dirs()) if whole else ():
                 if any(reached(target, path, names) for path in (store, *glob.glob(f"{glob.escape(store)}/*"))):
-                    return f"this would take {store} along: the approval store and identity files are for a person. Name only what is to go"
+                    return f"this would take {store} along: {STORE_WHY}. Name only what is to go"
             if states is None and inside and target != inside and not names and (why := refusal(fold(target), protected, True)):
                 return why
             for checkout in {inside, *(folder for folder in known if whole and contains(target, folder))} - {None}:
@@ -953,23 +955,26 @@ def protected_words(policy):
     return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
 
 
-def words_file(root):
-    """.git/info/scan-words; in a worktree `.git` is a file, and the info folder is that of the main checkout."""
-    return Path(root) / (git_says(root, "rev-parse", "--git-common-dir").strip() or ".git") / "info" / "scan-words"
+def words_files(root):
+    """The list of this computer, and that of the clone: in a worktree `.git` is a file, and its info folder the main checkout's."""
+    clone = Path(root) / (git_says(root, "rev-parse", "--git-common-dir").strip() or ".git")
+    return Path(os.path.expanduser("~"), *WORDS_PARTS), clone / "info" / "scan-words"
 
 
 def words_kept_here(root):
     """The words that a person keeps out of the published policy.toml. A file that cannot be read raises, which blocks the call."""
-    try:
-        lines = words_file(root).read_text().splitlines()
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        raise ValueError(".git/info/scan-words cannot be read as text") from None
+    lines = []
+    for file in words_files(root):
+        try:
+            lines += file.read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            raise ValueError(f"{file} cannot be read as text") from None
     return [line.strip() for line in lines if not line.startswith("#")]
 
 
-HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or .git/info/scan-words)"
+HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or scan-words on this computer)"
 
 
 def host_allowed(host, policy):
