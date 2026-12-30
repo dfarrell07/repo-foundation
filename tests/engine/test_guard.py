@@ -344,10 +344,12 @@ class Files(GuardCase):
         for name in guard.MACOS_SYSTEM:
             self.assertIsNone(guard.check_pattern(f"/private/{name}/x/*"))
         for command in ("ls /private/tmp/x/*.md", 'cat "/private/tmp/$X/a.md"', "cat /private/var/folders/ab/T/*.log",
-                        "tar xf a.tgz -C/private/tmp/x", "patch -d/private/tmp/x -i a.patch", "du --exclude-from=/private/tmp/x"):
+                        "tar xf a.tgz -C/private/tmp/x", "patch -d/private/tmp/x -i a.patch", "du --exclude-from=/private/tmp/x",
+                        "TMPDIR=/private/var/folders/ab/T make test", "env OUT=/private/tmp/x make test", "export TMPDIR=/private/tmp/x"):
             self.assert_allowed("Bash", {"command": command})
         for command in ("ls /private/tmp/x/*/private/a", "ls /private/tmp/../x/*.md", "ls /private/tmp/{x,../..}/*", "ls /private/varx/*", "ls /private/*",
-                        "tar xf a.tgz -C/private/x", "tar xf a.tgz -Cprivate/tmp/x", "tar cf /tmp/a.tar -Cprivate .", "tar xf a.tgz -C/private/tmp/x/private/a"):
+                        "tar xf a.tgz -C/private/x", "tar xf a.tgz -Cprivate/tmp/x", "tar cf /tmp/a.tar -Cprivate .", "tar xf a.tgz -C/private/tmp/x/private/a",
+                        "X=/private/a make test", "X=/private/tmp/x/private/a make test", "X=/private/tmp/../a make test", "X=private/tmp/a make test"):
             self.assert_blocked("Bash", {"command": command})
             self.assertIsNotNone(guard.check_pattern(f"/private/{name}x/*"), name)
 
