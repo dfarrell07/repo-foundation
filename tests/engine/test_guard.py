@@ -934,6 +934,19 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
 
+    def test_a_session_that_stands_in_a_protected_folder_writes_nothing_there(self):
+        """The shell of a session stays where an earlier call went with `cd`."""
+        for folder in (".claude", "tools/foundation", ".githooks", "houses/h/sealed"):
+            cwd = self.root / folder
+            cwd.mkdir(parents=True, exist_ok=True)
+            for command in ("echo '{}' > settings.json", "sed -i s/a/b/ policy.py", "cp /tmp/x human.age", "rm owned.py"):
+                with self.subTest(cwd=folder, command=command):
+                    self.assert_blocked("Bash", {"command": command}, cwd)
+            for command in ("ls", "cat policy.py 2>/dev/null", "git status", "cd ../.. && make check"):
+                with self.subTest(cwd=folder, command=command):
+                    self.assert_allowed("Bash", {"command": command}, cwd)
+        self.assert_allowed("Bash", {"command": "echo x > a.md && rm a.md"}, self.root / "notes")
+
     def test_a_long_command_is_read_in_a_moment(self):
         for body in ("Run git status, then git push. make it so.\n" * 2500, "make a git w/ report age x " * 4000):
             start = time.monotonic()

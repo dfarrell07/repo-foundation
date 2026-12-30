@@ -119,6 +119,7 @@ Newly refused by the guard (`docs/guard.md` has the whole table, with what to do
 - Writes into `.venv` and to Git's own settings, hooks and `scan-words`; to sealed or protected files by a pattern, by `curl -o`, `git am` or a
   patch, or through Codex's `apply_patch` and `exec_command`. A tool that the guard does not know counts as writing unless its name says that it
   reads (`mcp__fs__copy` writes).
+- The same by a bare name (`echo > settings.json`) in a session that went into the protected folder before.
 - The same through `sh -c '...'`, `eval`, a command wrapped over two lines, a `file:` address, or behind a quoted `;`, `|` or `&`.
 - `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits for the required one only): `gh pr checks --watch`, then `gh pr merge`.
 - Where `private_files` is true: what makes the repository public or adds a reader.

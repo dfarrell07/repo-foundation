@@ -445,10 +445,11 @@ def glob_names_engine(segment):
                for words in shell_words(segment) for w in words)
 
 
-def writes_self(text):
+def writes_self(text, inside=False):
     """The part of a command that writes to the guard or `.claude/`, or None: a redirect into it, or a writing command in a segment that
-    names it (or that follows a `cd` into it). Reading it (cat, sed -n, git diff, running the guard on an event) is fine."""
-    inside = in_venv = False
+    names it (or that follows a `cd` into it, or runs `inside` it). Reading it is fine: cat, sed -n, git diff, running the guard on an
+    event."""
+    in_venv = False
     for segment in SEGMENT_END.split(text):
         inside = inside or bool(SELF_DIR.search(segment))
         in_venv = in_venv or bool(VENV_DIR.search(segment))
@@ -710,9 +711,10 @@ def without_quoted_ends(command):
     return QUOTED.sub(plainer, MESSAGE_DOC.sub(lambda m: "''" if PAIRED.fullmatch(m["text"]) else m[0], command))
 
 
-def check_command(command):
-    """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word."""
-    return next(filter(None, map(check_text, dict.fromkeys((command, without_quoted_ends(command))))), None)
+def check_command(command, inside=None):
+    """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word. `inside`: why nothing may be
+    written in the folder where it runs."""
+    return next(filter(None, (check_text(text, inside) for text in dict.fromkeys((command, without_quoted_ends(command))))), None)
 
 
 SHELL = re.compile(r"(?:\S*/)?(?:(?:ba|z|da|k)?sh|(eval))")
@@ -732,7 +734,7 @@ def given_to_shells(command, depth=0):
     return [text for word in given for text in (word, *given_to_shells(word, depth + 1))]
 
 
-def check_text(text):
+def check_text(text, inside=None):
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
     if SKIP_HOOKS.search(SHOWS_HOOKS.sub("", text)) or GIT_ALIAS.search(text) or any(
@@ -753,8 +755,8 @@ def check_text(text):
         return f"the command names unlocked, private or original data, which is for a person ({hint(text, DATA_HINTS)})"
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
         return "sealed bundles change only through the seal commands, run by a person (to copy them: `make backup`; to read one: `cat`)"
-    found = writes_self(text)
-    return f"{SELF_WHY}: {hint(found, SELF_HINTS)}" if found else None
+    found = writes_self(text, bool(inside))
+    return f"{inside or SELF_WHY}: {hint(found, SELF_HINTS)}" if found else None
 
 
 # --- what a clean-up takes with it ------------------------------------------------------------------------------------
@@ -1306,8 +1308,9 @@ def decide(event, root=ROOT):
     if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
         readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
     readings += [(given, said(given)) for _, text in readings for given in given_to_shells(text)]
+    inside = None if fold(os.path.normpath(cwd)) in roots_of(root) else check_path("x", cwd, True, root)  # an earlier `cd` stays
     for whole, text in readings:
-        found = check_command(text)
+        found = check_command(text, inside)
         if found and re.search(r"<<\s*['\"]?\w", text):
             found += HEREDOC_HINT
         found = (found or (check_clears(whole, cwd, root) if tool != "PowerShell" else None)
