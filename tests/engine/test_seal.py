@@ -2283,6 +2283,33 @@ class OneSetOfKeys(unittest.TestCase):
             self.assertNotIn(lost, [key for *_, key in cli.human_keys(unit)])
             self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)  # the spare is there already
 
+    def test_an_owner_who_leaves_one_project_stays_one_in_the_others(self):
+        """No mark calls the key lost, which every other list that has it would believe; `[keys] owners` keeps it out here."""
+        units = self.three_projects()
+        self.assertEqual({len(self.listed(unit)) for unit in units}, {4})
+        policy_file = self.one / "policy.toml"
+        policy_file.write_text(policy_file.read_text().replace("'alpha', 'beta'", "'alpha'"))
+        left = cli.human_keys(self.first)[3]
+        before = (self.first / "sealed" / "human.recipients").read_text()
+        said = self.step(cli.cmd_remove_key, self.first, left[2][-8:], key=left[2][-8:])
+        self.assertIn("REMOVED first/human: beta primary", said)
+        self.assertIn("beta may be an owner of other projects too", said)
+        self.assertNotRegex(said, "cd /|Other projects on this computer")
+        self.assertNotIn("# removed", (self.first / "sealed" / "human.recipients").read_text())
+        for unit in units[1:]:
+            self.assertEqual(cli.check_all(unit.parents[1]), [])
+        self.assertIn("nothing to approve", self.step(lambda _: cli.cmd_approve(types.SimpleNamespace(unit=None, all=False)), units[1]))
+        plug_in(self.tmp, "beta-primary")
+        self.assertIn("has no key of alpha that is not in this list already", self.take(self.first, units[1]))
+        self.assertIn("unknown owner beta", self.enroll(self.first, "beta"))
+        self.assertEqual(self.listed(self.first), [("offline", "recovery"), ("alpha", "primary"), ("alpha", "spare")])
+        (self.first / "sealed" / "human.recipients").write_text(before)  # by hand, or by a merge
+        self.assertIn("refused: human: unknown owner beta", self.step(cli.cmd_approve, self.first))
+        self.assertIn("first/human: human: unknown owner beta", cli.check_all(self.one))
+        plug_in(self.tmp, "beta-primary")
+        steps, said = self.type_for_all("remove-key", left[2][-8:], answers=[[left[2][-8:]], ["yes"]])
+        self.assertEqual(steps, ["one: reseal"], said)
+
     def test_a_key_that_a_list_of_the_checkout_marks_as_removed_is_not_sealed_to(self):
         self.first_unit()
         plug_in(self.tmp, "beta-primary")

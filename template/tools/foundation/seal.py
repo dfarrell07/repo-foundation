@@ -1402,24 +1402,24 @@ def keys_from(root, source):
 
 
 def find_key(root, given):
-    """(the key of this project that is `given` or ends with it, how people read it, the lists that have it)."""
+    """(the entry of this project's key that is `given` or ends with it, the lists that have it)."""
     listed = {}
     for unit, name, rec in key_lists(Path(root) / units_dir(root)):
         for owner, kind, key in parse_recipients(rec.read_text()):
-            listed.setdefault(key, (shown(owner, kind, key), []))[1].append(f"{unit.name}/{name}")
+            listed.setdefault(key, ((owner, kind, key), []))[1].append(f"{unit.name}/{name}")
     found = [key for key in listed if len(given) >= 8 and key.endswith(given)]
     if len(found) != 1:
         raise SealError("KEY= is a key of this project or its last 8 characters: "
-                        + ("\n  ".join(["", *(said for said, _ in listed.values())]) or "it has none"))
-    return found[0], *listed[found[0]]
+                        + ("\n  ".join(["", *(shown(*entry) for entry, _ in listed.values())]) or "it has none"))
+    return listed[found[0]]
 
 
 def remove_key(root, key, owners):
     """Take one key out of every list of the project, so losing one key never locks its owner out. Returns [("<unit>/<bundle>", owner, kind,
     key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
     without a spare, or for the only recovery key, the removal is refused until a replacement is in the list (enroll or make it
-    first, remove the old one after). Whoever is no longer in `owners` leaves, and needs none. Nothing is written unless every list ends
-    with no new problem."""
+    first, remove the old one after). Whoever is no longer in `owners` leaves, and needs none; no mark says that the key is lost, since it
+    may stay in use elsewhere, and `owners` keeps it out here. Nothing is written unless every list ends with no new problem."""
     if not RECIPIENT.fullmatch(key):
         raise SealError("not an age public key")
     files, removed, refused = [], [], []
@@ -1431,7 +1431,8 @@ def remove_key(root, key, owners):
             continue
         who, kind, _ = hit[0]
         rest = [e for e in entries if e[2] != key]
-        lines, note, wanted = [*_drop_key(text.splitlines(), key), removed_mark(*hit[0])], "removed", ""
+        mark = [removed_mark(*hit[0])] if kind == "recovery" or who in owners else []
+        lines, note, wanted = _drop_key(text.splitlines(), key) + mark, "removed", ""
         if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
             wanted = "that is the only recovery key of this list: add the new one first (make recovery-key"
         elif kind == "primary" and who in owners and not any(o == who and k == "primary" for o, k, _ in rest):

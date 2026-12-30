@@ -104,7 +104,7 @@ CI and the push hook refuse a change that deletes or moves a bundle which `main`
 
 1. Merge every sealed edit to `main` first. Take the name out of `[keys] owners` in `policy.toml`, `make remove-key KEY=<last 8 characters>`
    for each of their keys (without `KEY=` it lists the keys), commit, merge to `main`, pull (`make reseal` refuses before that).
-2. `make reseal`, commit. In each other project of theirs, the same.
+2. `make reseal`, commit. In each other project that they leave, the same: their key stays good where they are still an owner.
 3. They may have the paper and its passphrase: "Replace the paper", here and in every project that shares it.
 4. They keep old clones, and the old paper opens those: change what they could read.
 
