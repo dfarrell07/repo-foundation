@@ -19,7 +19,6 @@ _exclude:
   - "{% if not with_engine %}docs/security.md{% endif %}"
   - "{% if not with_engine %}docs/restore-drill.md{% endif %}"
   - "{% if not with_engine %}.claude{% endif %}"
-  - "{% if not with_engine %}foundation.mk{% endif %}"
   - "{% if not with_engine %}.github{% endif %}"
   - "{% if not with_engine %}.githooks/pre-commit{% endif %}"
   - "{% if not with_engine %}.githooks/commit-msg{% endif %}"
@@ -74,7 +73,7 @@ owners:
 
 with_engine:
   type: bool
-  help: "Install the sealed-bundle engine (tools/foundation) and the Python CI gate? (false: shared hook scripts only)"
+  help: "Install the sealed-bundle engine (tools/foundation) and the Python CI gate? (false: shared hook scripts and make targets only)"
   default: true
 
 unit_word:

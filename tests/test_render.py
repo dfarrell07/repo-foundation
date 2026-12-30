@@ -274,7 +274,7 @@ class Render(unittest.TestCase):
                      "policy.toml", "docs/security.md", "docs/restore-drill.md"):
             self.assertFalse((lite / name).exists(), name)
         self.assertTrue((lite / ".gitattributes").is_file())
-        make = (lite / "Makefile").read_text()
+        make = (lite / "foundation.mk").read_text()
         self.assertNotIn("ruff", make)
         self.assertNotIn("lint-extra", make)
         done = sh(["make", "lint"], lite)
@@ -479,7 +479,7 @@ class Render(unittest.TestCase):
 
     def test_lite_install_sets_the_hooks_path_only_when_the_project_has_a_hook(self):
         lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        recipe = (lite / "Makefile").read_text().split("\ninstall:", 1)[1].split("\n\n", 1)[0]
+        recipe = (lite / "foundation.mk").read_text().split("\ninstall:", 1)[1].split("\n\n", 1)[0]
         loop = next(line for line in recipe.splitlines() if "for h in" in line).strip().lstrip("@").replace("$$", "$")
         sh(["git", "config", "--unset", "core.hooksPath"], lite)
         sh(["sh", "-c", loop], lite)
@@ -1044,15 +1044,19 @@ class Render(unittest.TestCase):
         dest = self.copy("demo", project_name="demo")
         project = (dest / "Makefile").read_text()
         shared = (dest / "foundation.mk").read_text()
-        self.assertNotRegex(project, r"(?m)^drift:")
-        self.assertNotRegex(project, r"(?m)^gate:")
+        self.assertNotRegex(project, r"(?m)^[a-z-]+:")
         self.assertRegex(shared, r"(?m)^drift:.*\n\tsh \.githooks/manifest check")
         self.assertRegex(shared, r"(?m)^gate: drift check test lint")
         plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
         for step in ("manifest check", "ruff check", "unittest discover"):
             self.assertIn(step, plan)
+        self.assertIn("  install  ", sh(["make"], dest).stdout)  # help, whatever target the project puts first
+        (dest / "Makefile").write_text("own: ## mine\n\ntest: own\n\tpytest\n\n" + project)
+        plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
+        self.assertTrue("unittest discover" in plan and "pytest" not in plan, plan)  # the shared recipe, with the project's prerequisite
+        self.assertIn("  own  ", sh(["make"], dest).stdout)
         lite = self.copy("litedemo", project_name="litedemo", with_engine="false")
-        self.assertRegex((lite / "Makefile").read_text(), r"(?m)^gate: drift lint")
+        self.assertRegex((lite / "foundation.mk").read_text(), r"(?m)^gate: drift lint")
 
     def test_only_a_typed_1_makes_seal_and_lock_give_up_data(self):
         dest = self.copy("demo", project_name="demo")
@@ -1261,7 +1265,6 @@ class Render(unittest.TestCase):
     def test_without_engine_only_shared_hook_scripts(self):
         dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
         self.assertFalse((dest / "tools").exists())
-        self.assertFalse((dest / "foundation.mk").exists())
         self.assertIn("LITE_REPO", (dest / ".githooks" / "pyfind").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
