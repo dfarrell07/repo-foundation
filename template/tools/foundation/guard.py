@@ -18,6 +18,7 @@ Standard library only; run it as `python3 -I tools/foundation/guard.py < event.j
 
 import fnmatch
 import glob
+import itertools
 import json
 import os
 import re
@@ -637,61 +638,199 @@ def without_quoted_ends(command):
 
 
 FIND_REMOVES = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+FIND_WIDENS = {"!", "-not", "-o", "-or", "-prune"}  # with one of these a -name no longer narrows what find reaches
+SHELLS = {"sh", "bash", "zsh", "dash", "eval"}
+LIMIT = 50_000  # files or matches looked at for one command; more is refused, so the hook never stalls
+BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+QUOTED_BRACES = str.maketrans("{},", "\x01\x02\x03")  # a quoted brace expands nothing
+PLAIN_BRACES = str.maketrans("\x01\x02\x03", "{},")
+TOO_MANY = "this names too many files to check: name the folder or narrow the pattern"
+FIND_WHY = "this find would remove or change protected files (the guard, policy.toml, hooks, sealed or private data)"
 
 
-def braced(word, depth=4):
-    """The words a `{a,b}` in a word expands to (the word itself without one)."""
-    found = re.search(r"\{([^{}]*,[^{}]*)\}", word)
-    if not found or not depth:
-        return [word]
-    return [w for part in found[1].split(",") for w in braced(word[: found.start()] + part + word[found.end():], depth - 1)][:64]
+class Word:
+    """One word as the shell reads it: `text` with the quotes gone, `pattern` with every quoted glob character escaped."""
+
+    def __init__(self):
+        self.text, self.pattern, self.respelled, self.redirected = "", "", False, False
+
+    def add(self, chars, quoted):
+        self.text += chars
+        self.pattern += glob.escape(chars).translate(QUOTED_BRACES) if quoted else chars
+        self.respelled |= quoted
 
 
-def protected_files(base, root):
-    """What exists at or below `base` that an agent never writes."""
-    roots, found = roots_of(root), []
+def simple_commands(command):
+    """The words of each simple command: split at operators outside quotes, comments dropped, redirect targets marked."""
+    commands, words, word, quote, redirect, i = [], [], None, "", False, 0
+
+    def end_word():
+        nonlocal word, redirect
+        if word is not None:
+            word.redirected, redirect = redirect, False
+            words.append(word)
+        word = None
+
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and quote != "'" and i + 1 < len(command):
+            if command[i + 1] != "\n":
+                word = word or Word()
+                word.add(command[i + 1], True)
+            i += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                word.add(char, True)
+        elif char in "'\"":
+            quote, word = char, word or Word()
+            word.respelled = True
+        elif char == "#" and word is None:
+            i = command.find("\n", i) if "\n" in command[i:] else len(command)
+            continue
+        elif char in " \t\r":
+            end_word()
+        elif char == ">" or (char == "&" and command[i + 1 : i + 2] == ">"):
+            end_word()
+            redirect = True
+            while command[i + 1 : i + 2] in (">", "|", "&"):
+                i += 1
+        elif char == "<":
+            end_word()
+        elif char in ";&|\n()":
+            end_word()
+            commands.append(words)
+            words, redirect = [], False
+        else:
+            word = word or Word()
+            word.add(char, False)
+        i += 1
+    end_word()
+    return [c for c in [*commands, words] if c]
+
+
+def braced(pattern):
+    """The words the braces of a pattern expand to; a range, or more than 64 words, is read as `*`."""
+    pattern = re.sub(r"\{[^{},]*\.\.[^{},]*\}", "*", pattern)
+    out = [pattern]
+    while any(BRACES.search(w) for w in out):
+        found = [(w, BRACES.search(w)) for w in out]
+        out = [w[: m.start()] + part + w[m.end() :] if m else w for w, m in found for part in (m[1].split(",") if m else [""])]
+        if len(out) > 64:
+            while BRACES.search(pattern):
+                pattern = BRACES.sub("*", pattern)
+            return [pattern]
+    return out
+
+
+def expanded(word, cwd):
+    """(the paths a word names, whether they are glob matches), or (None, True) for too many of them."""
+    paths, globbed = [], False
+    for spelled in braced(word.pattern):
+        spelled = re.sub(r"\[\[:\w+:\]\]", "?", spelled.translate(PLAIN_BRACES)).replace("[^", "[!")
+        if spelled.startswith("~"):
+            spelled = os.path.expanduser(spelled)
+        matches = []
+        if GLOB_CHARS.search(spelled):
+            found = glob.iglob(os.path.join(glob.escape(cwd), spelled), recursive=True)  # `**` as with globstar
+            matches = list(itertools.islice(found, LIMIT + 1))
+            if len(matches) > LIMIT:
+                return None, True
+        globbed |= bool(matches)
+        paths += matches or [re.sub(r"\[([*?\[])\]", r"\1", spelled)]  # nothing matched: the word itself, unescaped
+    return paths, globbed
+
+
+def protected(path, roots):
+    return any(refusal(fold(form), roots, True) for form in (os.path.normpath(path), os.path.realpath(path)))
+
+
+def protected_files(base, roots):
+    """The files at or below `base` that an agent never writes; None when there are too many files to look at."""
+    found, seen = [], 0
     for top, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__")]
-        found += [p for p in (os.path.join(top, f) for f in files) if refusal(fold(os.path.realpath(p)), roots, True)]
+        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__", "node_modules")]
+        seen += len(files) + len(dirs)
+        if seen > LIMIT:
+            return None
+        found += [p for p in (os.path.join(top, f) for f in files) if protected(p, roots)]
     return found
 
 
-def find_removes(args, cwd, root):
-    """Refusal for a `find` that deletes or runs a command on a protected file. Only -name and -iname narrow what it reaches."""
-    if not FIND_REMOVES & set(args):
+def find_removes(args, cwd, roots):
+    """Refusal for a `find` (its arguments) that deletes, or runs a writing program on, a protected file."""
+    texts = [a.text for a in args]
+    runs = any(
+        t in FIND_REMOVES - {"-delete"} and i + 1 < len(texts)
+        and (SELF_WRITING.search(" ".join(texts[i + 1 :])) or texts[i + 1].rsplit("/", 1)[-1] in SHELLS)
+        for i, t in enumerate(texts)
+    )
+    folders_only = "-type" in texts[:-1] and texts[texts.index("-type") + 1] == "d"  # -delete takes no full folder
+    if not runs and ("-delete" not in texts or folders_only):
         return None
     starts = []
     for word in args:
-        if word.startswith(("-", "(", "!")):
+        if word.text in ("-H", "-L", "-P") and not starts:
+            continue
+        if word.text.startswith(("-", "(", "!")):
             break
         starts.append(word)
-    names = [fold(args[i + 1]) for i, w in enumerate(args[:-1]) if w in ("-name", "-iname")]
-    for start in starts or ["."]:
-        base = os.path.join(cwd, os.path.expanduser(start))
-        for path in protected_files(base, root):
-            if not names or any(fnmatch.fnmatchcase(fold(os.path.basename(path)), name) for name in names):
-                return "this find would remove or change protected files (the guard, policy.toml, hooks, sealed or private data)"
+    names = [] if FIND_WIDENS & set(texts) else [fold(texts[i + 1]) for i, t in enumerate(texts[:-1]) if t in ("-name", "-iname")]
+    for base in [p for w in starts for p in (expanded(w, cwd)[0] or ["."])] or ["."]:
+        base = os.path.join(cwd, base)
+        files = protected_files(base, roots)
+        if files is None:
+            return TOO_MANY
+        for path in files:
+            parts = [os.path.basename(os.path.abspath(base)), *os.path.relpath(path, base).split(os.sep)]
+            if not names or any(fnmatch.fnmatchcase(fold(part), name) for part in parts for name in names):
+                return FIND_WHY
+    return None
+
+
+def check_words(words, cwd, roots, root):
+    """Refusal for one simple command, judged by the files its words name."""
+    texts = [w.text for w in words]
+    program = next((t.rsplit("/", 1)[-1] for t in texts if not re.match(r"\w+=", t) and t not in ("sudo", "env", "command")), "")
+    for at, text in enumerate(texts):
+        if text.rsplit("/", 1)[-1] == "find" and (why := find_removes(words[at + 1 :], cwd, roots)):
+            return why
+    if program in SHELLS:  # the script of `sh -c` and `eval`
+        for text in texts[1:]:
+            if " " in text and (why := check_resolved(text, cwd, root)):
+                return why
+    writes = program != "git" and SELF_WRITING.search(SELF_RUN.sub("", " ".join(t for t in texts if not re.search(r"\s", t))))  # git pathspecs: restores_engine
+    for word in words:
+        if not (writes or word.redirected):
+            continue
+        values = [word]
+        if found := re.match(r"(?:of=|--?[\w-]+=)(?=.)", word.pattern):
+            values.append(value := Word())
+            value.text, value.pattern, value.respelled = word.text[found.end() :], word.pattern[found.end() :], word.respelled
+        for value in values:
+            paths, globbed = expanded(value, cwd)
+            if paths is None:
+                return TOO_MANY
+            if not (globbed or value.respelled or paths != [value.text]):
+                continue  # written plainly: the text patterns judge it
+            for path in filter(None, paths):
+                full = os.path.join(cwd, path)
+                if "\0" not in path and protected(full, roots):  # a name as it is: no `$VAR` in it is expanded
+                    return SELF_WHY
+                if "\0" not in path and os.path.isdir(full) and (below := protected_files(full, roots)) != []:
+                    return TOO_MANY if below is None else SELF_WHY
     return None
 
 
 def check_resolved(command, cwd, root):
-    """Refusal for a writing command judged by the files its words name: quotes removed, braces and globs expanded in `cwd`."""
-    for segment in SEGMENT_END.split(command):
-        words = shell_words(segment)
-        for at, word in enumerate(words):
-            if word.rsplit("/", 1)[-1] == "find" and (why := find_removes(words[at + 1:], cwd, root)):
-                return why
-        if next(git_calls(words), None) or not SELF_WRITING.search(SELF_RUN.sub("", segment)):  # git pathspecs: restores_engine
-            continue
-        for word in words:
-            for spelled in braced(word):
-                matches = glob.glob(os.path.join(glob.escape(cwd), spelled.replace("[^", "[!"))) if GLOB_CHARS.search(spelled) else []
-                for path in matches or ([spelled] if spelled != word or spelled not in segment else []):
-                    if why := check_path(path, cwd, True, root):
-                        return why
-                    if os.path.isdir(os.path.join(cwd, path)) and matches and protected_files(os.path.join(cwd, path), root):
-                        return SELF_WHY
-    return None
+    """Refusal for a writing command judged by the files its words name: quotes read, braces and globs expanded in `cwd`."""
+    commands = simple_commands(command)
+    if not commands:
+        return None
+    roots = roots_of(root) | {fold(p) for p in checkouts(root)}
+    return next(filter(None, (check_words(words, cwd, roots, root) for words in commands)), None)
 
 
 def check_command(command):
