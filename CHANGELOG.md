@@ -38,6 +38,7 @@ What moved:
   without it now gets the guard, the hooks, the scan and CI too, and `private_files`. The answers are in `tools/foundation/project.toml`.
 - `foundation.mk` has `help`, `install`, `check` and `test` too. The `Makefile`
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.
+- In a git worktree without a `.venv`, `make gate` and every other target but the sealing ones use the main checkout's.
 - `SECURITY.md`, `CLAUDE.md`, `requirements-lint.txt` and `requirements-audit.txt` are shared files. The two `.in` files are gone.
 - The engine's tests run in repo-foundation only, on Linux and macOS, and the update deletes them. The gate runs lint, then the project's
   own tests, and says so when there are none. The monthly workflow audits only `requirements-dev.txt`.

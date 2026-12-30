@@ -1001,6 +1001,20 @@ class Render(unittest.TestCase):
         self.assertNotIn("no .venv", done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_worktree_without_a_venv_uses_the_main_checkouts_but_never_to_open_or_seal_data(self):
+        dest = self.hook_project()
+        wt = dest / ".claude" / "worktrees" / "wt"
+        sh(["git", "worktree", "add", "-q", str(wt)], dest)
+        sh(["make", "gate"], wt)
+        for given, seals in (([], ".venv/bin/python"), ([f"PY={sys.executable}"], sys.executable)):
+            for target in ("seal", "unlock", "approve", "remove-key"):
+                self.assertTrue(sh(["make", "-n", target, "B=human", *given], wt).stdout.startswith(f"{seals} -I -P -S "), target)
+        (wt / ".venv" / "bin").mkdir(parents=True)
+        (wt / ".venv" / "bin" / "python").symlink_to(sys.executable)
+        self.assertTrue(sh(["make", "-n", "check"], wt).stdout.startswith(".venv/bin/python "))
+        env = {**os.environ, "PY": "/other/python"}  # as before
+        self.assertIn("/other/python", subprocess.run(["make", "-n", "seal"], cwd=wt, env=env, capture_output=True, text=True, check=True).stdout)
+
     def test_the_gate_recipes_live_in_the_managed_foundation_makefile(self):
         dest = self.copy("demo", project_name="demo")
         project = (dest / "Makefile").read_text()
