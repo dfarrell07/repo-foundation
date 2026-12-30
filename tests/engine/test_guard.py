@@ -1395,14 +1395,17 @@ class Events(GuardCase):
             engine = Path(tmp, "p/tools/foundation")
             engine.mkdir(parents=True)
             shutil.copy(GUARD, engine)
-            found = {"newer": (f'exec "{sys.executable}" "$@"\n', {"notes/a.md": 0, "private/a": 2}),
-                     "none": ("exit 1\n", {"notes/a.md": 2, "private/a": 2})}  # a name on PATH that starts nothing, as pyenv leaves
-            for name, (does, expected) in found.items():
-                (Path(tmp) / name).mkdir()
-                for version in ("3.14", "3.13", "3.12", "3.11"):
-                    shim = Path(tmp, name, f"python{version}")
-                    shim.write_text(f"#!/bin/sh\n{does}")
-                    shim.chmod(0o755)
+            starts = f'exec "{sys.executable}" "$@"\n'
+            found = {"newer": ("3.12", starts, {"notes/a.md": 0, "private/a": 2}), "newest": ("3.17", starts, {"notes/a.md": 0, "private/a": 2}),
+                     "none": ("3.12", "exit 1\n", {"notes/a.md": 2, "private/a": 2})}  # a name on PATH that starts nothing, as pyenv leaves
+
+            def shim(path, does):
+                path.parent.mkdir(parents=True)
+                path.write_text(f"#!/bin/sh\n{does}")
+                path.chmod(0o755)
+            shim(Path(tmp, "p/.venv/bin/python3"), "exit 0\n")  # what an installed package may write there lets every call pass: never asked
+            for name, (version, does, expected) in found.items():
+                shim(Path(tmp, name, f"python{version}"), does)
                 for path, status in expected.items():
                     event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": path}, "cwd": f"{tmp}/p"})
                     done = subprocess.run([sys.executable, "-I", "-c", old, str(engine / "guard.py")], input=event, capture_output=True, text=True,

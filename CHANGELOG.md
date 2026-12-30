@@ -41,7 +41,8 @@ What moved:
   out those that the template dropped, and adds no permission.
 - `docs/guard.md` is one table: what is refused, and what to do instead. It says plainly that a Codex session has no guard until a person
   adds `.codex/hooks.json` and trusts it there.
-- The guard goes on with a newer Python where `python3` is older than 3.11 (a Mac's Dock or launchd finds only Apple's). The hook entry stays.
+- The guard goes on with a newer Python from PATH or Homebrew, not the one in `.venv`, where `python3` is older than 3.11 (a Mac's Dock or
+  launchd finds only Apple's). The hook entry stays.
 - `tools/foundation/policy.py` has the allow and deny lists of every project. `[files]` in `policy.toml` only adds to them.
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read, in a
   repository that must stay private). A project with the engine becomes `sealed` without `private_files` and keeps its lists and rules. One

@@ -24,8 +24,8 @@ if __name__ == "__main__" and sys.version_info < (3, 11):  # from the Dock or la
     # no tomllib: go on with a newer one, before the event is read. So this file has to parse on Python 3.9.
     import shutil
     PLACES = f"{os.environ.get('PATH') or '/usr/bin'}:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
-    for name in (str(ROOT / ".venv/bin/python3"), "python3.14", "python3.13", "python3.12", "python3.11"):
-        newer = shutil.which(name, path=PLACES)
+    for minor in range(30, 10, -1):  # not the one in .venv: an installed package may have written there
+        newer = shutil.which(f"python3.{minor}", path=PLACES)
         if newer and subprocess.run([newer, "-ISc", "import tomllib"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
             os.execv(newer, [newer, "-I", "-S", *sys.argv])  # noqa: S606
     print("blocked: the guard needs Python 3.11 or later, and found none (docs/guard.md)", file=sys.stderr)

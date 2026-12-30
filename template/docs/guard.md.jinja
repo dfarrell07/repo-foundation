@@ -50,7 +50,8 @@ such a command a worktree under `.claude/worktrees/` is an ordinary folder too, 
 - Commands: the text, also of what `sh -c` and `eval` are given. For one that deletes, moves, stashes, resets or copies, the disk as well: it follows
   `cd`, `git -C`, globs, `{a,b}` and variables set in the same command. Only file names are read, never contents.
 - Git: when it is missing or slow, what depends on its answer is refused, and the refusal says so.
-- Python: with a `python3` older than 3.11, as Apple's, it goes on with the one in `.venv` or a newer one from PATH or Homebrew.
+- Python: with a `python3` older than 3.11, as Apple's, it goes on with a newer one from PATH or Homebrew, never with the one in `.venv`,
+  where any installed package can write.
 
 ## Limits
 
