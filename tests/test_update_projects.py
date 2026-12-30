@@ -755,6 +755,18 @@ class UpdateProjects(unittest.TestCase):
             self.assertIn(why, make("NAME=car", *words, code=2))
         self.assertIn("F401", make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", code=2))  # what the lint found
         self.assertEqual(names(), [])
+        broken = ("NAME=car", "sealed=true", "private_files=false", "unit_word=trip")
+        self.assertIn("F401", make(*broken, code=2))  # made anew
+        text = (car / "tools" / "car" / "bad.py").read_text()
+        (car / "tools" / "car" / "bad.py").write_text("")  # somebody mends it there
+        for _ in range(2):
+            self.assertIn("holds work that this command would delete (tools/car/bad.py)", make(*broken, code=2))
+            sh(["git", "add", "-A"], car)
+        (car / "tools" / "car" / "bad.py").write_text(text)
+        (car / "units" / "a" / "unlocked").mkdir(parents=True)
+        (car / "units" / "a" / "unlocked" / "b.md").write_text("x\n")  # ignored by git, so in no commit
+        self.assertIn("would delete (units/)", make(*broken, code=2))
+        subprocess.run(["rm", "-r", str(car / "units")], check=True)
         (self.tpl / "template" / "tools" / "{{ package }}" / "bad.py").unlink()
         self.release("v0.0.3", {})
         (self.state / "lose").touch()
@@ -765,6 +777,12 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual(names(), ["me/car"])
 
         self.assertIn("me/car exists on GitHub", make(*words[:-1], code=2))  # other answers are another project
+        repos = (self.state / "repos.json").read_text()
+        (self.state / "repos.json").write_text("[]")
+        sh(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "work", "--allow-empty", "--no-verify"], car)
+        self.assertIn("holds work that this command would delete (2 commits)", make(*words[:-1], code=2))
+        sh(["git", "reset", "-q", "--hard", "HEAD~1"], car)
+        (self.state / "repos.json").write_text(repos)
         subprocess.run(["rm", "-r", str(bare)], check=True)
         sh(["git", "clone", "-q", "--bare", str(self.tpl), str(bare)], self.tmp)
         self.assertIn("me/car holds something else than this new project", make(*words, code=2))
