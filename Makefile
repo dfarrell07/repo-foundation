@@ -13,8 +13,8 @@ new-project: ## make a project from the newest release, here and on GitHub: NAME
 rehearse: ## try the last commit, or a local tag, on every project before the tag is pushed: [V=v0.5.9] [REPO=owner/name]
 	.venv/bin/python scripts/rehearse.py "$(or $(V),HEAD)" $(if $(REPO),"$(REPO)")
 
-update-projects: ## open a pull request with the newest release in each project that lacks it: [NOW=1] [DRY_RUN=1]
-	.venv/bin/python scripts/update_projects.py $(if $(filter 1,$(NOW)),--now) $(if $(filter 1,$(DRY_RUN)),--dry-run)
+update-projects: ## open a pull request with the newest release in each project that lacks it: [DRY_RUN=1]
+	.venv/bin/python scripts/update_projects.py $(if $(filter 1,$(DRY_RUN)),--dry-run)
 
 change-answers: ## change what a project answered to the questions of copier.yml, by a pull request in it: NAME=car <question>=<answer>
 	.venv/bin/python scripts/change_answers.py $(MAKEOVERRIDES)

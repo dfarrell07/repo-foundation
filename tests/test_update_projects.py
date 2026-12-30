@@ -255,21 +255,16 @@ class UpdateProjects(unittest.TestCase):
         self.edit_pulls(state="closed")  # by a person who wants the edit
         self.assertNotIn("opened", self.run_script(code=1))
 
-    def test_a_project_gets_one_release_a_week_unless_it_mends_a_hole(self):
-        demo = self.project("demo")
-        said = []
-        for n, brings, days, args in ((2, "", 0, ()), (3, "", 0, ()), (3, "", 8, ()), (4, "Security:\n- a hole", 0, ()), (5, "", 0, ("--now",))):
-            if f"v0.0.{n}" not in sh(["git", "tag"], self.tpl).stdout.split():
-                self.release(f"v0.0.{n}", {"docs/runs.md": f"release {n}"}, f"\n{brings}\n")
-            self.opened(days)
-            self.run_script(*args)
-            said.append([p["head"]["ref"][-1] for p in self.pulls() if p["state"] == "open"])
-        self.assertEqual(said, [["2"], ["2"], ["3"], ["4"], ["5"]])
-        self.merge(demo, "foundation-v0.0.5")
-        self.edit_pulls(state="closed")
-        self.release("v0.0.6", {"docs/runs.md": "six"})
-        self.assertEqual(self.run_script(), "")
-        self.assertIn("opened", self.run_script("--now"))
+    def test_a_release_that_a_newer_one_mends_goes_no_further_than_the_first_projects(self):
+        self.project("demo")
+        one = self.project("one", topics=["foundation-first"])
+        for release in ("v0.0.2", "v0.0.3"):
+            self.release(release, {"docs/runs.md": release})
+            self.run_script()
+            self.assertEqual({p["repo"] for p in self.pulls()}, {"me/one"})
+            self.merge(one, f"foundation-{release}")
+        self.run_script()
+        self.assertEqual((self.pulls()[-1]["repo"], self.pulls()[-1]["head"]["ref"]), ("me/demo", "foundation-v0.0.3"))
 
     def test_a_project_behind_gets_one_pull_request_with_the_release_and_its_own_changes(self):
         def edit(work):
@@ -352,7 +347,7 @@ class UpdateProjects(unittest.TestCase):
         stranger = {"number": 3, "head": {"ref": "foundation-v0.0.10", "repo": {"full_name": "stranger/demo"}}, "owner": "stranger"}
         (self.state / "pulls.json").write_text(json.dumps([*pulls, {**pulls[1], **stranger}]))
         self.release("v0.0.11", {"tools/foundation/seal.py": "# eleven"})
-        self.run_script("--now")
+        self.run_script()
         self.assertEqual([p["state"] for p in self.pulls()], ["closed", "open", "open", "open"])
         self.assertIn("- #2\n\n", self.pulls()[3]["body"])
         pulls = self.pulls()
@@ -570,7 +565,7 @@ class UpdateProjects(unittest.TestCase):
             (self.tpl / "template" / "docs" / name).unlink()
         managed.write_text(before)
         self.release("v0.0.3", {})
-        self.run_script("--now", code=1)
+        self.run_script(code=1)
         [pull] = self.pulls()
         dropped = pull["body"].split("what is needed of this.\n")[1].split("\n\n")[0]
         self.assertEqual(dropped.splitlines(), [f"- the project's edit of {name} was dropped" for name in (
@@ -606,10 +601,10 @@ class UpdateProjects(unittest.TestCase):
                          [("me/one", "v0.0.3"), ("me/two", "v0.0.3"), ("me/demo", "v0.0.3")])
 
         self.release("v0.0.4", {"docs/runs.md": "four"})
-        self.run_script("--now")
+        self.run_script()
         self.assertEqual(self.pulls()[-1]["repo"], "me/two")
 
-    def test_while_a_release_waits_every_project_is_compared_and_gets_what_the_first_ones_have(self):
+    def test_while_a_release_waits_every_project_is_compared(self):
         def edit(work):
             (work / "ruff.toml").write_text("# mine\n")
         [one, _, edited] = [self.project("one", topics=["foundation-first"]), self.project("demo"), self.project("edited", edit)]
@@ -621,10 +616,8 @@ class UpdateProjects(unittest.TestCase):
                          [("me/one", "foundation-v0.0.2"), ("me/edited", "foundation-v0.0.1-repair")])
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], one)
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.1-repair"], edited)
-        self.release("v0.0.3", {"docs/runs.md": "three"})
         self.run_script()
-        self.assertEqual([(p["repo"], p["title"][-6:]) for p in self.pulls()[2:]],
-                         [("me/one", "v0.0.3"), ("me/demo", "v0.0.2"), ("me/edited", "v0.0.2")])
+        self.assertEqual([(p["repo"], p["title"][-6:]) for p in self.pulls()[2:]], [("me/demo", "v0.0.2"), ("me/edited", "v0.0.2")])
 
     def test_the_others_wait_too_when_a_first_project_cannot_be_read(self):
         self.repos.append({"full_name": "me/forbidden", "archived": False, "fork": False, "topics": ["foundation-first"]})

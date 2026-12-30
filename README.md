@@ -56,8 +56,10 @@ A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/r
 
 ## Releasing
 
+Every release costs a review in every project: collect the changes and make at most one a week, unless it closes a hole or mends the last one.
+
 1. A pull request renames "Next release" in CHANGELOG.md to `## vX.Y.Z (date)`. The projects' pull requests quote the section, so it says
-   what a project has to look at; the line `Security:` in it stands before a hole that the release closes.
+   what a project has to look at.
 2. On the merged `main`: `make test`, CI's macOS job green (not a required check, since GitHub may have no Mac for hours), and
    `git tag -a vX.Y.Z -m "<what it brings>"`, not pushed yet.
 3. `make rehearse V=vX.Y.Z` updates a throwaway clone of each project to that tag and runs its gate. It can push nothing. If something
@@ -72,8 +74,8 @@ it.
 
 `make update-projects`, on a timer, finds the account's repositories that name this template in `.copier-answers.yml`. In each it compares
 the shared files with their release, puts an edited one back by a pull request, and opens one with a newer release: first in the projects
-with the GitHub topic `foundation-first`, in the others once all of those have merged it. A project gets at most one release a week,
-unless its changelog has a line `Security:` or the run gets `NOW=1`. The project's agents review and merge it like any other change.
+with the GitHub topic `foundation-first`, in the others once all of those have merged it. The project's agents review and merge it like any
+other change.
 
 While nobody changed its branch, a pull request that no longer merges is made again, and the next release's replaces it. Closing one skips
 that release; closed in a first project, it goes to nobody else. The script prints only what it did, could not do or waits for, fails when

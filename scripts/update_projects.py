@@ -1,14 +1,13 @@
 """Open an update pull request in every project that was made from this template and lacks its newest release.
 
-    make update-projects [NOW=1] [DRY_RUN=1]
+    make update-projects [DRY_RUN=1]
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
 template, so a new project needs no entry anywhere. It works in a fresh clone of each in a temporary folder, touches no checkout on this
 machine, runs no code of the project and merges nothing. In each project it
 - compares the shared files with the release that the project names, and opens a pull request that puts back what somebody edited;
 - opens a pull request foundation-vX.Y.Z that does what `make foundation-update` would. The projects with the GitHub topic foundation-first
-  get the newest release, the others the newest that all of those have merged. A project gets one release a week, unless the changelog has
-  a line `Security:` for it or NOW=1 is given;
+  get it first, the others once all of those have merged it: a release that a newer one mends goes no further than the first ones;
 - makes that pull request again when it no longer merges, and closes it for the next release's, both only while nobody changed its branch.
   One that a person closed without a merge is not opened again, and one that is open for more than two days is named.
 It prints only what it did, could not do or waits for. The same update always gives the same commit, so a run that stopped anywhere is
@@ -222,25 +221,9 @@ def conflicts(name, number):
     return False
 
 
-def older_than(days, date):
-    return datetime.now(UTC) - datetime.fromisoformat(date) > timedelta(days=days)
-
-
 def has(template, pinned, release):
     """Whether the commit that a project names is this release or came after it."""
     return not run("git", "merge-base", "--is-ancestor", release, pinned, cwd=template, check=False).returncode
-
-
-def this_week(root, name, template, pinned, release):
-    """`release`, or, while the project got another one less than a week ago, the one whose pull request is still open, if any."""
-    opened = [(version(tag), tag, pull["created_at"]) for tag, pull in open_pulls(name) if version(tag) and not has(template, pinned, tag)]
-    if opened:
-        _, last, since = max(opened)
-    else:
-        last, since = None, run("git", "log", "-1", "--first-parent", "--format=%cI", "--", ".copier-answers.yml", cwd=root).stdout.strip()
-    if older_than(7, since) or re.search(r"^Security:", notes(template, last or pinned, release), re.MULTILINE):
-        return release
-    return last
 
 
 def take(root, release, changed=()):
@@ -302,30 +285,26 @@ def offer(root, repo, answers, template, release, pull, dry_run):
     return f"opened {made['html_url']}"
 
 
-def look_after(root, repo, answers, template, release, edited, args):
-    """One project, from its clone at `root`: what was done, in lines. `release` is the newest that it may have; `edited`: whether a shared
-    file on its main differs from the release there."""
+def look_after(root, repo, answers, template, release, edited, dry_run):
+    """One project, from its clone at `root`: what was done, in lines. `release`: the newest, or None while the first projects have it not;
+    `edited`: whether a shared file on its main differs from the release there."""
     pinned = answers["_commit"]
     if release and not has(template, pinned, release):
         pull = newest_pull(repo, BRANCH + release)
-        if not pull and not args.now:
-            release = this_week(root, repo["full_name"], template, pinned, release)
-            pull = release and newest_pull(repo, BRANCH + release)
-        if release and (not pull or pull["state"] == "open"):
-            yield offer(root, repo, answers, template, release, pull, args.dry_run)  # an edited file is the release's again after it, too
+        if not pull or pull["state"] == "open":
+            yield offer(root, repo, answers, template, release, pull, dry_run)  # an edited file is the release's again after it, too
             return
-        if release and FIRST in repo["topics"]:
+        if FIRST in repo["topics"]:
             yield f"its pull request for {release} is closed, so no other project gets this release"
     if edited and version(pinned):
         pull = newest_pull(repo, BRANCH + pinned + REPAIR)
         if not pull or pull["state"] == "open" or pull["merged_at"]:
-            yield offer(root, repo, answers, template, pinned, pull, args.dry_run)
+            yield offer(root, repo, answers, template, pinned, pull, dry_run)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="do everything but the push and the pull request")
-    parser.add_argument("--now", action="store_true", help="also bring a second release within a week")
     args = parser.parse_args(argv)
     found = failed = behind = opened = 0
     first = {}  # the commit that each project with the topic names; "" while it cannot be read, so the others wait
@@ -350,8 +329,7 @@ def main(argv=None):
                     if leads:
                         first[name] = pinned
                     behind += not leads and not has(template, pinned, tags[0])
-                    wanted = [] if leads else first.values()
-                    release = next((tag for tag in tags if all(has(template, pin, tag) for pin in wanted)), None)
+                    release = tags[0] if leads or all(has(template, pin, tags[0]) for pin in first.values()) else None
                     root = Path(tmp) / f"project-{n}"
                     run("git", "clone", "--quiet", repo["clone_url"], str(root))
                     # The project's own CI compares these files too, but with the engine and the workflow of the change itself.
@@ -359,11 +337,12 @@ def main(argv=None):
                     for problem in edited:
                         failed += 1
                         print(f"{name}: {problem}", file=sys.stderr)
-                    for done in filter(None, look_after(root, repo, answers, template, release, edited, args)):
+                    for done in filter(None, look_after(root, repo, answers, template, release, edited, args.dry_run)):
                         opened += done.startswith("opened")
                         print(f"{name}: {done}")
                     stale += [(f"{name}: {pull['html_url']} is open since {pull['created_at'][:10]}", leads and version(tag))
-                              for tag, pull in open_pulls(name) if older_than(2, pull["created_at"])]
+                              for tag, pull in open_pulls(name)
+                              if datetime.now(UTC) - datetime.fromisoformat(pull["created_at"]) > timedelta(days=2)]
                 except Exception as e:  # the others are still looked at
                     failed += 1
                     print(f"{name}: {type(e).__name__}: {e}", file=sys.stderr)
