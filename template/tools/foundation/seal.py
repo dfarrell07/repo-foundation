@@ -434,6 +434,12 @@ def check_sealed_folder(unit):
     return problems
 
 
+def stray_files(tracked, units):
+    """Problems for the tracked ciphertexts and lists of keys that lie where no command looks."""
+    return [f"{path}: only {units}/<{UNIT_WORD} id>/sealed/ holds such files, nobody checks the keys of one elsewhere" for path in tracked
+            if path.lower().endswith(SEALED_SUFFIXES) and not re.fullmatch(rf"{re.escape(units)}/[^/]+/sealed/[^/]+", path)]
+
+
 def check_bundle(unit, name, owners):
     """Problems for one bundle of one unit (empty when the bundle is not set up yet)."""
     age, rec, _, _ = paths(unit, name)

@@ -107,13 +107,19 @@ class Render(unittest.TestCase):
                     self.assertFalse(not sealed and re.search(r"YubiKey|recipients|make (?:un)?lock", text), page)
         self.assertEqual(*((self.tmp / f"demo-{sealed}-True" / ".claude" / "settings.json").read_text() for sealed in (True, False)))
 
-    def test_a_project_without_sealed_data_refuses_a_bundle(self):
-        """Nothing would watch over it there: no list of keys, no check that a change of keys reaches an owner."""
-        for sealed, code in (("true", 0), ("false", 2)):
+    def test_a_bundle_where_no_command_looks_is_refused(self):
+        """Nothing would watch over it there: its keys are checked nowhere, nor that a change of them reaches an owner."""
+        for sealed, why in (("true", "only units/<unit id>/sealed/ holds such files"), ("false", "denied by policy")):
             dest = self.copy(f"demo-{sealed}", project_name="demo", sealed=sealed)
-            (dest / "old.recipients").write_text("")
+            strays = ("old.recipients", "docs/a.age", "units/a/human.age", "units/a/sealed/old/human.age", "Units/a/sealed/human.AGE", "x.sealed-to")
+            for name in strays:
+                (dest / name).parent.mkdir(parents=True, exist_ok=True)
+                (dest / name).write_text("")
             sh(["git", "add", "-A"], dest)
-            self.assertEqual(sh(["make", "check", f"PY={sys.executable}"], dest, check=False).returncode, code)
+            done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual(done.returncode, 2)
+            for name in strays:
+                self.assertIn(f"{name}: {why}", done.stderr)
 
     def test_files_that_must_stay_private_are_pushed_only_to_a_private_repository(self):
         sys.path.insert(0, str(ROOT / "template" / "tools"))

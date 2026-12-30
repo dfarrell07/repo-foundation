@@ -419,6 +419,8 @@ def cmd_check(args):
     files = policy.load(root / "policy.toml")["files"]
     tracked = policy.tracked(ROOT)
     problems = policy.violations(tracked, files, root) + owned.settings_problems(root) + check_all(root)
+    if policy.answers()["sealed"]:  # elsewhere no such file may be tracked at all
+        problems += seal.stray_files(tracked, seal.units_dir(root))
     if not policy.answers()["private_files"]:  # CI has no list of words: this protects what leaves a computer that has one
         problems += scan.word_files(root, tracked, guard.words_kept_here(ROOT))
     if not policy.violations(["any/file.unlisted"], files):
