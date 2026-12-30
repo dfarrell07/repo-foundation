@@ -1,11 +1,13 @@
 """The agent guard (tools/foundation/guard.py): docs/guard.md says what is and is not enforced."""
 
+import ast
 import contextlib
 import io
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1247,6 +1249,31 @@ class Events(GuardCase):
         no = run(json.dumps({"tool_name": "Read", "tool_input": {"file_path": "private/x"}, "cwd": str(PROJECT)}))
         self.assertEqual(no.returncode, 2)
         self.assertEqual(run("{").returncode, 2)
+
+    def test_with_an_old_python_a_newer_one_judges_the_call(self):
+        ast.parse(GUARD.read_text(), feature_version=(3, 9))  # the old one reads the whole file first
+        # what Apple's Python has: an older version, and no tomllib
+        old = ("import runpy, sys; sys.version_info = (3, 9); sys.modules['tomllib'] = None; sys.argv = sys.argv[1:]; "
+               "runpy.run_path(sys.argv[0], run_name='__main__')")
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = Path(tmp, "p/tools/foundation")
+            engine.mkdir(parents=True)
+            shutil.copy(GUARD, engine)
+            found = {"newer": (f'exec "{sys.executable}" "$@"\n', {"notes/a.md": 0, "private/a": 2}),
+                     "none": ("exit 1\n", {"notes/a.md": 2, "private/a": 2})}  # a name on PATH that starts nothing, as pyenv leaves
+            for name, (does, expected) in found.items():
+                (Path(tmp) / name).mkdir()
+                for version in ("3.14", "3.13", "3.12", "3.11"):
+                    shim = Path(tmp, name, f"python{version}")
+                    shim.write_text(f"#!/bin/sh\n{does}")
+                    shim.chmod(0o755)
+                for path, status in expected.items():
+                    event = json.dumps({"tool_name": "Read", "tool_input": {"file_path": path}, "cwd": f"{tmp}/p"})
+                    done = subprocess.run([sys.executable, "-I", "-c", old, str(engine / "guard.py")], input=event, capture_output=True, text=True,
+                                          env={"PATH": f"{tmp}/{name}"}, timeout=30)
+                    with self.subTest(found=name, path=path):
+                        self.assertEqual(done.returncode, status, done.stderr)
+                        self.assertNotIn("Traceback", done.stderr)
 
 
 if __name__ == "__main__":

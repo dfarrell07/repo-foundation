@@ -33,6 +33,7 @@ What moved:
   project can no longer do without one of the three. In `AGENTS.md`, a stricter rule of the project holds.
 - `tools/foundation/settings.json` has the shared deny rules and the guard's hook. An update puts them into `.claude/settings.json`, takes
   out those that the template dropped, and adds no permission.
+- The guard goes on with a newer Python where `python3` is older than 3.11 (a Mac's Dock or launchd finds only Apple's). The hook entry stays.
 - `tools/foundation/policy.py` has the allow and deny lists of every project. `[files]` in `policy.toml` only adds to them.
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read, in a
   repository that must stay private). A project with the engine becomes `sealed` without `private_files` and keeps its lists and rules. One

@@ -26,11 +26,21 @@ import re
 import shlex
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__" and sys.version_info < (3, 11):  # noqa: UP036  (from the Dock or launchd, a Mac's PATH finds only Apple's Python)
+    # no tomllib: go on with a newer one, before the event is read. So this file has to parse on Python 3.9.
+    import shutil
+    PLACES = f"{os.environ.get('PATH') or '/usr/bin'}:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
+    for name in (str(ROOT / ".venv/bin/python3"), "python3.14", "python3.13", "python3.12", "python3.11"):
+        newer = shutil.which(name, path=PLACES)
+        if newer and subprocess.run([newer, "-ISc", "import tomllib"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
+            os.execv(newer, [newer, "-I", "-S", *sys.argv])  # noqa: S606
+    print("blocked: the guard needs Python 3.11 or later, and found none (docs/guard.md)", file=sys.stderr)
+    sys.exit(2)
+import tomllib  # noqa: E402
 
 PATH_FIELD = {
     "Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
