@@ -403,7 +403,9 @@ class Files(GuardCase):
                           (f"file://{self.root}/notes/server.key?x#y", "read"), (f"file://{self.root}/.claude/settings.json", "write"),
                           (f"file://{self.root}/policy%2Etoml", "write"), ("file:///$NOT_SET_ANYWHERE/x", "read"),
                           # a second `file:` is part of the name: a `..` after it must not hide the folder before it
-                          ("file:///private/var/file:/../../secret.txt", "read"), (f"file://{self.root}/priv%61te/file:/../secret.txt", "read")):
+                          ("file:///private/var/file:/../../secret.txt", "read"), (f"file://{self.root}/priv%61te/file:/../secret.txt", "read"),
+                          ("file:///private/var/folders/x/T/private/a", "read"), ("file:///private/x", "read"),
+                          ("file:///private/var/../../../policy.toml", "write")):
             with self.subTest(uri=uri):
                 self.assert_blocked(f"mcp__fs__{tool}", {"uri": uri})
         (self.root / "file:").symlink_to(".")  # the text is now a path that a tool can follow into the project

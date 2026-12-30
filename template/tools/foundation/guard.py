@@ -1306,8 +1306,9 @@ def check_unrecognised(tool, tool_input, cwd, root):
                 paths.append(file)
                 if file != item:  # an address: also decoded, with and without what may be a query or a fragment
                     paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
-                    # something here may have the name of its first part (`file:`): then a tool can follow the text as written
-                    if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.lexists(os.path.join(cwd, item.split("/", 1)[0])):
+                    # also as written where a tool could take that for a path: a `..` folds `file:` away, or something here is named so
+                    if ".." in item or (isinstance(cwd, str) and os.path.isabs(cwd)
+                                        and os.path.lexists(os.path.join(cwd, item.split("/", 1)[0]))):
                         paths.append(item)
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")
