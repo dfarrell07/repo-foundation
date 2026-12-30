@@ -60,16 +60,16 @@ such rules for a private repository; there it only says so.
 ## Updating
 
 `make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a
-pull request with the newest release in each one that lacks it. It merges nothing: the project's agents
-review and merge it like any other change, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one
-replaces a pull request that is still open, unless somebody changed its branch. A release without
-its own section in CHANGELOG.md is sent to nobody.
+pull request with the newest release in each one that lacks it. It merges nothing: the project's agents review and merge it like any other
+change, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one replaces a pull
+request that is still open, unless somebody changed its branch. A release without its own section in CHANGELOG.md is sent to nobody.
 
 It works in fresh clones in a temporary folder and runs none of the projects' code. It needs `gh`, signed in with the `repo` and `workflow`
-scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone of its own:
-`git pull -q --ff-only && make -s install update-projects`. It prints only what it did or could not do, and fails when a project could not be updated; the next run tries again. `DRY_RUN=1` opens
-nothing. It is not a workflow in each project: GitHub's token there may not change workflow files,
-and its pull requests start no CI.
+scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone of its own, at the newest release, so that a merge here runs
+nothing on that computer before it is released:
+`git fetch -q --tags && git checkout -q $(git describe --tags --abbrev=0 --match 'v*' origin/main) && make -s install update-projects`.
+It prints only what it did or could not do, and fails when a project could not be updated; the next run tries again. `DRY_RUN=1` opens
+nothing. It is not a workflow in each project: GitHub's token there may not change workflow files, and its pull requests start no CI.
 
 By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has. A project
 still at v0.5.8 or older takes the pull request instead: only the script knows how to split its files (`scripts/first_move.py`).
