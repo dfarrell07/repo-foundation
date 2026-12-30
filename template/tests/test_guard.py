@@ -143,6 +143,7 @@ class Spellings(GuardCase):
                 self.assert_allowed("Bash", {"command": command})
 
     def test_shifts_options_and_find_order_hide_nothing(self):
+        (self.root / "node_modules").mkdir(exist_ok=True)
         for command in (
             "x=$((1<<n))\nrm -f pol''icy.toml", "echo $((1 << 4))\nrm -f *.toml", "cat <<'E F'\nhi\nE F\nrm -f *.toml",
             "cat <<EOF\n$(rm -f *.toml)\nEOF", "source /dev/stdin <<EOF\nrm -f *.toml\nEOF", "mv -t /tmp/x hous*",
