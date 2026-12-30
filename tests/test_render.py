@@ -59,12 +59,12 @@ class Render(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def copy(self, name, **answers):
+    def copy(self, name, ref="v0.0.1", **answers):
         dest = self.tmp / name
         dest.mkdir()
         git_init(dest)
         args = [a for k, v in answers.items() for a in ("-d", f"{k}={v}")]
-        sh([*COPIER, "copy", "--trust", "--defaults", *args, str(self.tpl), str(dest)], dest)
+        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", ref, *args, str(self.tpl), str(dest)], dest)
         return dest
 
     def test_engine_project_passes_its_own_gate(self):
@@ -924,7 +924,7 @@ class Render(unittest.TestCase):
         self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
         # drift.py imports from its package: read the tuple from the source
         owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.DOTALL).group(1)
-        kept = re.findall(r"^  - (requirements\S+)$", (ROOT / "copier.yml").read_text(), re.MULTILINE)
+        kept = re.findall(r"^  - /(requirements\S+)$", (ROOT / "copier.yml").read_text(), re.MULTILINE)
         self.assertTrue(kept)
         for name in kept:
             self.assertIn(f'"{name}"', owned)
@@ -1266,6 +1266,19 @@ class Render(unittest.TestCase):
         self.assertFalse((dest / "foundation.mk").exists())
         self.assertIn("LITE_REPO", (dest / ".githooks" / "pyfind").read_text())
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+
+    def test_a_shared_file_in_a_folder_may_have_the_name_of_a_project_file(self):
+        guide = self.tpl / "template" / "docs" / "README.md"
+        for tag in ("v0.0.2", "v0.0.3"):
+            guide.write_text(tag + "\n")
+            sh(["git", "add", "-A"], self.tpl)
+            sh(["git", "commit", "-qm", tag], self.tpl)
+            sh(["git", "tag", tag], self.tpl)
+        dest = self.copy("demo", "v0.0.2", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        sh([*COPIER, "update", "--trust", "--defaults"], dest)
+        self.assertEqual((dest / "docs" / "README.md").read_text(), "v0.0.3\n")
 
     def test_update_keeps_project_files_and_replays_template_changes(self):
         dest = self.copy("demo", project_name="demo")

@@ -33,26 +33,26 @@ _exclude:
   - "{% if not with_engine %}requirements-audit.in{% endif %}"
   - "{% if not with_engine %}requirements-audit.txt{% endif %}"
 
-# Files the project owns: written once, never overwritten by `copier update`.
+# Files the project owns: written once, never overwritten by `copier update`. A leading / : only at the top, not in any folder.
 _skip_if_exists:
-  - foundation.manifest  # the task below writes it; merging the old lines back in conflicts
-  - AGENTS.md
-  - CLAUDE.md
-  - README.md
-  - policy.toml
-  - Makefile
-  - .gitignore
-  - requirements-dev.txt
-  - requirements-lint.in
-  - requirements-lint.txt
-  - requirements-audit.in
-  - requirements-audit.txt
-  - SECURITY.md
-  - .gitattributes
-  - .github/dependabot.yml
-  - docs/decisions.md
-  - .claude/settings.json
-  - "tools/{{ package }}"
+  - /foundation.manifest  # the task below writes it; merging the old lines back in conflicts
+  - /AGENTS.md
+  - /CLAUDE.md
+  - /README.md
+  - /policy.toml
+  - /Makefile
+  - /.gitignore
+  - /requirements-dev.txt
+  - /requirements-lint.in
+  - /requirements-lint.txt
+  - /requirements-audit.in
+  - /requirements-audit.txt
+  - /SECURITY.md
+  - /.gitattributes
+  - /.github/dependabot.yml
+  - /docs/decisions.md
+  - /.claude/settings.json
+  - "/tools/{{ package }}"
 
 # After a copy or an update, rewrite the drift manifest of the shared files.
 _tasks:

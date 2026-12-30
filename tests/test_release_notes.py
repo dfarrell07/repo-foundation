@@ -13,7 +13,7 @@ spec = importlib.util.spec_from_file_location("release_notes", ROOT / "scripts" 
 rn = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rn)
 
-COPIER = "_skip_if_exists:\n  - policy.toml\n  - \"tools/{{ package }}\"\n  - docs/decisions.md\n"
+COPIER = "_skip_if_exists:\n  - /policy.toml\n  - \"/tools/{{ package }}\"\n  - /docs/decisions.md\n"
 
 
 class Notes(unittest.TestCase):
@@ -97,13 +97,13 @@ class Notes(unittest.TestCase):
                 rn.notes(old, new)
         self.assertFalse((self.repo / "pwn.txt").exists())
 
-    def test_a_same_named_file_in_a_subfolder_is_owned_and_odd_names_parse(self):
+    def test_a_same_named_file_in_a_subfolder_is_shared_and_odd_names_parse(self):
         self.write("template/docs/policy.toml", "p\n")
         self.write("template/docs/with space.md", "s\n")
         self.release("v2")
         out = rn.notes("v1", "v2")
-        shared, owned = out.split("Project-owned")
-        self.assertIn("- docs/policy.toml (added)", owned)
+        shared, _ = out.split("Project-owned")
+        self.assertIn("- docs/policy.toml (added)", shared)
         self.assertIn("- docs/with space.md (added)", shared)
 
 

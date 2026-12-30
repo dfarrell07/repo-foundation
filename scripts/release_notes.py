@@ -49,10 +49,8 @@ def owned_entries(ref):
 
 
 def is_owned(path, entries):
-    """An entry is a file or folder from the project root; as in gitignore, one with no slash also names it in any subfolder."""
-    parts = path.split("/")
-    return any(path == e or path.startswith(e.rstrip("/") + "/") or ("/" not in e.rstrip("/") and e.rstrip("/") in parts)
-               for e in entries)
+    """An entry is a file or folder from the project root (`/README.md`)."""
+    return any(f"/{path}" == e or f"/{path}".startswith(f"{e}/") for e in entries)
 
 
 def template_files(ref):
