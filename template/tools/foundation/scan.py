@@ -20,13 +20,14 @@ from .guard import (  # noqa: F401  (WORD_*: a project may use them)
 AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{8,}")  # an age secret key, classic or post-quantum, as age-keygen prints it
 
 # What no file, diff or message may hold: shapes that hardly ever occur by chance or in prose. A test or a page that needs one builds
-# it from parts.
+# it from parts. With each, the fixed text that it cannot be without: looking for that first takes a tenth of the time in a photo.
 FILE_SHAPES = (
-    ("an age secret key", AGE_SECRET),
-    ("a private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
-    ("an AWS access key id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("a GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
-    ("a Slack token", re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}")),
+    ("an age secret key", ("AGE-SECRET-KEY-",), AGE_SECRET),
+    ("a private key block", ("PRIVATE KEY",), re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
+    ("an AWS access key id", ("AKIA", "ASIA"), re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("a GitHub token", ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("a Slack token", tuple(f"xox{kind}-" for kind in "abeprs"), re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}")),
 )
 
 TEXT_SUFFIXES = (".md", ".yml", ".yaml", ".toml", ".txt", ".json")
@@ -48,7 +49,7 @@ def scan_text(text):
 
 def secret_kinds(text):
     """The kinds of secret in a file's text or a diff, each once."""
-    return [kind for kind, pattern in FILE_SHAPES if pattern.search(text)]
+    return [kind for kind, fixed, pattern in FILE_SHAPES if any(part in text for part in fixed) and pattern.search(text)]
 
 
 def secret_files(root):
@@ -73,7 +74,7 @@ def secret_files(root):
 # commit id is a long hex run). Run on every line of the message, comment lines and lines after a scissors line included: with
 # `git commit -m/-F` git keeps those lines in the message.
 MESSAGE_SHAPES = (
-    *FILE_SHAPES,
+    *((kind, pattern) for kind, _, pattern in FILE_SHAPES),
     ("an age plugin identity", re.compile(r"AGE-PLUGIN-[A-Z0-9]+-1[A-Z0-9]{8,}")),
     # 20 or more key characters with a digit and a letter among them: `sk-learn-pipeline-helpers` in prose has no digit
     ("an API key (sk-...)", re.compile(r"\bsk-(?:(?:ant|proj)-)?(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}")),

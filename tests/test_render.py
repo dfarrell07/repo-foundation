@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import timeit
 import tomllib
 import unittest
 import venv
@@ -1310,6 +1311,25 @@ class HouseScanCompat(unittest.TestCase):
         self.assertTrue(self.kinds("tel: 555-123-4567"))
         self.assertTrue(self.kinds("iban: DE89 3704 0044 0532 0130 00"))
         self.assertTrue(self.kinds("iban: GB82WEST12345698765432"))
+
+    def test_each_secret_is_found_in_the_bytes_of_a_photo_and_quickly(self):
+        shapes = {"an age secret key": ["AGE-SECRET-" + "KEY-1" + "Q" * 20, "AGE-SECRET-" + "KEY-PQ-1" + "Q" * 20],
+                  "a private key block": [f"-----BEGIN {name}PRIVATE" + " KEY-----" for name in ("", "RSA ", "OPENSSH ", "EC ", "PGP ")],
+                  "an AWS access key id": ["AKIA" + "A1" * 8, "ASIA" + "B2" * 8],
+                  "a GitHub token": [*(f"gh{letter}_" + "a1" * 18 for letter in "pousr"), "github_" + "pat_" + "a1" * 30],
+                  "a Slack token": [f"xox{letter}-" + "1234567890-ab" for letter in "abeprs"]}
+        self.assertEqual(list(shapes), [shape[0] for shape in self.scan.FILE_SHAPES])
+        photo = bytes(range(256)) * 80_000  # 20 MB
+        with tempfile.TemporaryDirectory() as tmp:
+            for kind, values in shapes.items():
+                for value in values:
+                    Path(tmp, "a.jpg").write_bytes(photo[:300] + value.encode() + photo[:300])
+                    self.assertEqual(self.scan.secret_files(tmp), [("a.jpg", kind)], kind)
+            Path(tmp, "a.jpg").write_bytes(photo)
+            took = min(timeit.repeat(lambda: self.scan.secret_files(tmp), number=1, repeat=3))
+        text = photo.decode("latin-1")
+        plain = min(timeit.repeat(lambda: [shape[-1].search(text) for shape in self.scan.FILE_SHAPES], number=1, repeat=3))
+        self.assertLess(took, plain / 2)
 
     def test_ordinary_text_is_quiet(self):
         for text in ("width: 3.2 m", "id: rm-living-room", "date: 2026-12-15", "note: see docs/some-long-file-name.md",
