@@ -15,6 +15,24 @@ from foundation import drift, owned, policy  # noqa: E402
 FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^[ \t]*\[ *files *\][ \t]*(?:#.*)?\n(?:(?![ \t]*\[).*\n)*", re.MULTILINE)
 RULE = re.compile(r"^([a-z][a-z-]*):(?!=)((?:.*\\\n)*.*)\n((?:\t.*\n)+)", re.MULTILINE)
 
+LEFT_OUT = ", only what is to do and what is newly allowed or refused (the rest is in CHANGELOG.md of repo-foundation)"
+
+
+def is_due(answers):
+    """Whether a project with these answers is still at v0.5.8 or older."""
+    return "with_engine" in answers
+
+
+def to_do(changelog):
+    """The changelog without the paragraphs about what moved, which fill pages for a project that takes many releases at once. What an older
+    section says to merge by hand is done."""
+    out = []
+    for section in re.split(r"^(?=### )", changelog, flags=re.MULTILINE):
+        title, *parts = re.split(r"\n{2,}", section.strip())
+        parts = [part for part in parts if part.startswith(("To do", "Newly", "Security:"))]
+        out += [title, *parts] if parts else []
+    return "\n\n".join(out)
+
 
 def carry_over(root, old, new, notes):
     """owned.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""

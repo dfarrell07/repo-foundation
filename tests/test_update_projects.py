@@ -380,7 +380,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual(sh(["git", "diff", "--name-only", "main", "foundation-v0.5.8-repair"], plain).stdout, "tools/foundation/seal.py\n")
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.5.8-repair"], plain)
         self.edit_pulls(state="closed")
-        self.release("v0.6.0", {})
+        self.release("v0.6.0", {}, "\nTo do:\n- look here\n")
 
         def edit(work):
             def change(name, *pairs):
@@ -398,10 +398,15 @@ class UpdateProjects(unittest.TestCase):
             change("SECURITY.md", ("may be", "is"))
             (work / "tests" / "test_own.py").write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        pass\n")
             (work / "AGENTS.md").write_text("# Guidance for automated contributors\n\n1. My rule.\n")
+            (work / "docs" / "own.md").write_text("[Drill](restore-drill.md) and `make agent-key`,\nas docs/restore-drill.md says. make agent-keys\n")
         old = self.project("old", edit, "v0.5.0")
         lite = self.project("lite", ref="v0.5.8", answers=["with_engine=false"])
         self.run_script()
+        self.assertTrue(self.pulls()[2]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[2]["body"][-900:])
         [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()[1:]]
+        self.assertEqual(moved.split("correct them here:\n")[1].split("\n\n")[0],
+                         "- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1)")
+        self.assertNotIn("no longer has", clean)
         looked = moved.split("Moved once")[1].split("\n\n")[0]
         self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
         self.assertNotIn("stay as they are", moved)  # policy.toml lost the shared patterns, and only its other lines are the old ones
