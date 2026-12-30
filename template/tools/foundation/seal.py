@@ -772,13 +772,6 @@ def refuse_unreviewed_engine(unit):
                         "pull it before sealing or unlocking")
 
 
-def lock_file(unit):
-    """The flock file lives under the config dir, keyed by the resolved unit path, away from the tracked tree."""
-    d = config_dir() / "locks"
-    private_dir(d)
-    return d / hashlib.sha256(str(Path(unit).resolve()).encode()).hexdigest()
-
-
 def exclude_from_backup(folder):
     """Keep the plaintext folder out of Time Machine on macOS (best effort: failures are ignored)."""
     if sys.platform == "darwin" and shutil.which("tmutil"):
@@ -796,12 +789,13 @@ def make_unlocked(unit):
 
 
 def locked(fn):
-    """Run seal, unlock or lock one at a time per unit: a second one fails at once instead of interleaving."""
+    """Run seal, unlock or lock one at a time per unit: a second one fails at once instead of interleaving. The lock is on the unit's folder
+    itself, so there is no file for it."""
     @functools.wraps(fn)
     def run(unit, name, *args, **kwargs):
         if not Path(unit).is_dir():
             raise SealError(f"no such unit folder: {unit}")
-        fd = os.open(lock_file(unit), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(unit, os.O_RDONLY)
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

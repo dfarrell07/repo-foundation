@@ -703,7 +703,7 @@ class Bundles(unittest.TestCase):
             self.assertIn("DISCARD=1", str(caught.exception))
 
     def hold_lock(self):
-        fd = os.open(seal.lock_file(self.house), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(self.house, os.O_RDONLY)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -934,13 +934,13 @@ class Bundles(unittest.TestCase):
             seal.approve(self.house, "human", OWNERS)
         self.assertEqual(len(reads), 1)
 
-    def test_config_and_lock_folders_are_private_when_created(self):
+    def test_the_config_folder_is_private_when_created(self):
         cfg = self.tmp / "fresh" / "deeper" / "cfg"
         old_umask = os.umask(0o022)
         self.addCleanup(os.umask, old_umask)
         with mock.patch.dict(os.environ, {seal.CONFIG_ENV: str(cfg)}):
-            seal.lock_file(self.house)
-        for d in (cfg.parent, cfg, cfg / "locks"):
+            seal.approve(self.house, "human", OWNERS)
+        for d in (cfg.parent, cfg):
             self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
 
     def test_add_recipient_writes_neither_file_when_staging_fails(self):

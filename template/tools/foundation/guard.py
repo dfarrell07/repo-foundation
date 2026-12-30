@@ -83,7 +83,7 @@ def project_names(root):
 
 PRIVATE_FILES = answers(ROOT).get("private_files") is not False  # without a clear no, they do
 PROJECT, ENV_PREFIX = project_names(ROOT)
-CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
+CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 WORDS_PARTS = (".config", "foundation", "scan-words")  # the private words of a person, for every project on this computer
 STORE_WHY = "the approval store, identity files and private words are for a person"
