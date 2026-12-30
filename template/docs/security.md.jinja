@@ -45,6 +45,7 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | `make drift-rerender` | a shared file, or the shared block of one, that differs from a fresh render of the template at the pinned commit, even when `foundation.manifest` was rewritten by hand | CI |
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the checks above that CI runs: one job, the engine's checks before anything of the project is installed or run | CI; the one required branch-protection check |
+| `Key lists unchanged` | a pull request that changes who can open sealed data (a `*.recipients` file): red means that an owner merges it | CI, beside the required check |
 | monthly workflow | `pip-audit` on the packages that this project pins (`requirements-dev.txt`); repo-foundation audits the shared pins and tests the engine on macOS | CI, monthly and on demand |
 
 Dependabot proposes weekly bumps of the pinned Python packages in the files this repository owns. The workflows and

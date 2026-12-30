@@ -66,3 +66,22 @@ jobs:
         run: make lint-extra
       - name: Run the gate (the checks again, lint, then the project's tests)
         run: make gate
+
+  # Red means that an owner merges: whoever is on a list can open the data. Not part of the job above, which stays green for it.
+  key-lists:
+    name: Key lists unchanged
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Look for a changed list of keys
+        run: |
+          changed=$(git diff --name-only HEAD^1 HEAD -- ':(icase)*.recipients' | tr '\n' ' ')
+          test -z "$changed" || { echo "::error::an owner checks and merges this, it changes who can open sealed data: $changed"; exit 1; }

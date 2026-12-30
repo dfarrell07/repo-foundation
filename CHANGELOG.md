@@ -12,6 +12,7 @@ Releases now arrive as pull requests that `make update-projects` in repo-foundat
 To do, only where it applies:
 - Before the update: remove a line of `.foundation-paths` that moves a workflow or the engine's `__init__.py`.
 - `AGENTS.md`: drop any list of files that waits for an owner from the project's part, and what the shared rules already say.
+- Pages of the project that link to `docs/restore-drill.md` (now `docs/keys-runbook.md`, "Backup and yearly drill") or name `make agent-key`.
 - GitHub ruleset: `Gate`, `Lint extra` and `Drift re-render` are steps of the one job `All Checks Pass` now. Require only that one.
 - Code under `tools/`: `launch.py` no longer finds a module at the top of the repository (move it under `tools/`), nor runs
   `tools/__init__.py`, and `multiprocessing` needs the `fork` method there. Import the scan as `tools.foundation.scan`, not by its path;
@@ -24,6 +25,9 @@ To do, only where it applies:
   status 143 or 129), and a refused login or a rate limit is an "error", not "success".
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
+On each computer `make check` warns while the git hooks are not installed, or while `.git/info/scan-words` is missing in a project with sealed
+data. `make update-projects` compares the shared files on each project's `main` with their release every time it runs.
+
 What moved:
 - `AGENTS.md`, `.gitignore` and `.gitattributes` hold a marked block that an update rewrites and CI compares; the rest is the project's. A
   project can no longer do without one of the three. In `AGENTS.md`, a stricter rule of the project holds.
@@ -35,7 +39,9 @@ What moved:
 - `SECURITY.md`, `CLAUDE.md`, `requirements-lint.txt` and `requirements-audit.txt` are shared files. The two `.in` files are gone.
 - The engine's tests run in repo-foundation only, on Linux and macOS, and the update deletes them. The gate runs lint, then the project's
   own tests, and says so when there are none. The monthly workflow audits only `requirements-dev.txt`.
-- CI is one job of at most 30 minutes: the engine alone checks the change, then the project's packages are installed and its tests run.
+- CI has a second, small check, `Key lists unchanged`: red while a pull request changes a `*.recipients` file, which an owner merges. Do not
+  require it in GitHub's settings.
+- The rest of CI is one job of at most 30 minutes: the engine alone checks the change, then the project's packages are installed and its tests run.
 
 Newly allowed:
 - Agents merge pull requests after a review panel and green CI, whatever files they touch, updates of this template included. An owner

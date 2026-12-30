@@ -158,7 +158,25 @@ class Render(unittest.TestCase):
                                ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"})):
             policy.write_text(text.replace("allow = []\ndeny = []", files, 1))
             done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
-            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()} - {"make"}, refused, files)
+            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines()} - {"make", "warning"}, refused, files)
+
+    def test_check_says_what_a_computer_still_lacks(self):
+        dest = self.copy("lacks", project_name="lacks")
+        git_init(dest)
+        sealed = dest / "units" / "one" / "sealed"
+        sealed.mkdir(parents=True)
+        (sealed / "human.age").write_text("")
+        env = {**os.environ, "CI": ""}
+
+        def said(**more):
+            return subprocess.run(["make", "check", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, check=False,
+                                  env={**env, **more}).stderr
+        self.assertRegex(said(), r"(?s)warning: .*make install-git.*warning: no .*scan-words on this computer")
+        self.assertNotIn("on this computer", said(CI="true"))
+        sh(["make", "install-git"], dest)
+        (dest / ".git" / "info").mkdir(exist_ok=True)
+        (dest / ".git" / "info" / "scan-words").write_text("a private word\n")
+        self.assertNotRegex(said(), "install-git|on this computer")
 
     def test_pre_commit_hook_runs_the_projects_own_package(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app")
@@ -770,7 +788,16 @@ class Render(unittest.TestCase):
 
     def test_ci_is_one_job_in_which_the_engine_judges_before_anything_of_the_project_runs(self):
         dest = self.copy("demo", project_name="demo")
-        (job,) = yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"].values()
+        job, lists = yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"].values()
+        for name, code in (("units/a/sealed/human.recipients", 1), ("docs/a.md", 0), ("units/a/sealed/human.age", 0)):
+            repo = self.tmp / f"lists{code}{len(name)}"
+            (repo / name).parent.mkdir(parents=True)
+            git_init(repo)
+            sh(["git", "commit", "-qm", "base", "--allow-empty"], repo)
+            (repo / name).write_text("x\n")
+            sh(["git", "add", "-A"], repo)
+            sh(["git", "commit", "-qm", "change"], repo)
+            self.assertEqual(sh(["bash", "-e", "-c", lists["steps"][-1]["run"]], repo, check=False).returncode, code, name)
         self.assertEqual(job["name"], "All Checks Pass")  # the required check of every project
         self.assertGreaterEqual(job["timeout-minutes"], 30)
         self.assertEqual([step["uses"].split("@")[0] for step in job["steps"] if "uses" in step], ["actions/checkout", "actions/setup-python"])
