@@ -144,7 +144,8 @@ Two owners do this together at one computer: a list of keys without sealed data 
    still lacks.
 3. Paper, on an offline computer with a copy of the checkout: `make recovery-key PY=python3`. Choose a passphrase, print the block, write the
    key's fingerprint on it, copy `sealed/*.recipients` back. Paper in two places outside the home, passphrase apart from it, neither in a password manager.
-4. `make approve` (compare keys), files into `{{ units_dir }}/first/unlocked/human/`, `make seal`, `make lock`, commit.
+4. `make approve` (compare keys) makes `{{ units_dir }}/first/unlocked/`, which only you can read and Time Machine skips. Then the files into
+   `human/` in it, `make seal`, `make lock`, commit.
 5. Every other computer: "A new computer". Each owner opens the data once with each of their keys.
 
 New lists are post-quantum: this repository may be public, and what is published now stays. `age` refuses to mix those keys
@@ -165,8 +166,9 @@ that the holders of that paper must not read; then `make recovery-key`.
 ## Inventory
 
 An optional second bundle with the same keys, for what is stored where: finding a cable does not open the rest.
-In the {{ unit_word }}'s `sealed/`, `cp human.recipients inventory.recipients`; then `make approve`, files into `unlocked/inventory/`, seal and lock with
-`B=inventory`. Key commands change both bundles; `make check` fails when their keys differ: the same `cp`, `make reseal`.
+In the {{ unit_word }}'s `sealed/`, `cp human.recipients inventory.recipients`; then `make approve`, which makes `unlocked/` again, and only
+then files into `unlocked/inventory/`; seal and lock with `B=inventory`. Key commands change both bundles; `make check` fails when their
+keys differ: the same `cp`, `make reseal`.
 
 ## Two owners edit
 

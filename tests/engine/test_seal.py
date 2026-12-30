@@ -2017,6 +2017,29 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("Compare the fingerprint", self.round_trip(self.first, "one")[0])
         self.assertIn("make reseal, which shows them for approval", self.enroll(self.first, "beta", "spare"))
 
+    def test_approve_makes_the_folder_for_the_first_files(self):
+        """`make lock` removes it, and one made by hand is open to other accounts and in Time Machine."""
+        self.first_unit()
+        folder, mode = self.first / "unlocked", lambda path: path.stat().st_mode & 0o777
+        self.step(cli.cmd_approve, self.first, "no")
+        self.assertFalse(folder.exists())
+        with mock.patch.object(seal, "exclude_from_backup") as excluded:
+            self.step(cli.cmd_approve, self.first, "yes")
+            self.assertEqual((mode(folder), excluded.call_args_list), (0o700, [mock.call(folder)]))
+        self.round_trip(self.first, "one")
+        self.assertFalse(folder.exists())
+        self.step(cli.cmd_approve, self.first, "yes")  # nothing comes next
+        self.assertFalse(folder.exists())
+        (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
+        self.step(cli.cmd_approve, self.first, "yes")
+        self.assertEqual(mode(folder), 0o700)
+        folder.rmdir()
+        (folder / "inventory").mkdir(parents=True)
+        folder.chmod(0o755)
+        (folder / "inventory" / "a.txt").write_text("cable: attic")
+        self.assertEqual(self.step(cli.cmd_seal, self.first, bundle="inventory", force=False), "sealed\n")
+        self.assertEqual(mode(folder), 0o700)
+
     def test_approve_names_what_is_missing_before_it_asks(self):
         add_key(self.first, ["human"], "offline", "recovery", self.paper)
         self.assertIn("refused: human: no primary key for alpha (make add-yubikey OWNER=alpha", self.step(cli.cmd_approve, self.first))

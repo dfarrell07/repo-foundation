@@ -414,6 +414,8 @@ def approve_unit(d):
         print("your own, and a recovery key, with the one shown when it was made. A Git author name is no proof.")
     if input("Are these the right keys? Type yes: ").strip() != "yes":
         raise seal.SealError("not approved")
+    if any(not seal.paths(d, name)[0].exists() for name in raws):  # its files come next: made by hand, the folder would be open to others
+        seal.make_unlocked(d)
     for name, raw in raws.items():
         seal.approve(d, name, owners(), raw)
     print("approved on this computer")

@@ -1006,6 +1006,15 @@ def exclude_from_backup(folder):
             subprocess.run(["tmutil", "addexclusion", str(folder)], capture_output=True, timeout=30)
 
 
+def make_unlocked(unit):
+    """The folder of the working copies, before any plain text is in it: open to its owner only, and out of Time Machine."""
+    folder = Path(unit) / "unlocked"
+    refuse_symlinks(unit, folder)
+    private_dir(folder)
+    os.chmod(folder, 0o700)
+    exclude_from_backup(folder)
+
+
 def locked(fn):
     """Run seal, unlock or lock one at a time per unit: a second one fails at once instead of interleaving."""
     @functools.wraps(fn)
@@ -1070,7 +1079,7 @@ def seal(unit, name, owners, force=False):
     if age_path.exists() and sidecar_current(unit, name) and in_step(stamp, files, age_path):
         sealing_marker(unit, name).unlink(missing_ok=True)
         return False
-    exclude_from_backup(plain.parent)
+    make_unlocked(unit)  # whoever deleted the folder may have made it again by hand
     _write_sealed(unit, name, raw, entries, files, before)
     return True
 
@@ -1174,9 +1183,7 @@ def unlock(unit, name, identity, owners):
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
     files = decrypted(unit, name, cipher, identity)
     refuse_beside_agents(f"{name} data stays locked")  # a timer may have started one while the YubiKey waited
-    private_dir(plain.parent)
-    os.chmod(plain.parent, 0o700)
-    exclude_from_backup(plain.parent)  # before any plaintext is written
+    make_unlocked(unit)
     stamp.unlink(missing_ok=True)  # one left by a folder deleted by hand would vouch for a half-written working copy
     write_tree(plain, files)
     write_stamp(stamp, files, age_path, hashlib.sha256(cipher).hexdigest())
