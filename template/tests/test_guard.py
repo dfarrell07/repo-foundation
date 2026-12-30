@@ -90,6 +90,37 @@ class Spellings(GuardCase):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
 
+    def test_quotes_comments_redirects_and_scripts_hide_nothing(self):
+        for command in (
+            "sed -i '' 's/a/b/;s/c/d/' p[o]licy.toml", "sed -i 's|a|b|' p[o]licy.toml", "perl -pi -e 's/a/b/;' pol''icy.toml",
+            "rm -f p[o]licy.toml # don't", "echo x > polic?.toml", "echo x >> pol''icy.toml", "dd if=/dev/null of=pol''icy.toml",
+            "rm -f [[:alpha:]]olicy.toml", "rm -f polic{y..y}.toml", "rm -f {p,q}{o,q}{l,q}{i,q}{c,q}y.toml",
+            "rm -f git p[o]licy.toml", "shopt -s globstar; rm -f **/p[o]licy.toml", "sh -c 'rm -f p[o]licy.toml'",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_find_that_deletes_protected_files_by_negation_folder_or_glob(self):
+        for command in (
+            "find . ! -name '*.md' -delete", "find . -not -name '*.md' -type f -delete",
+            "find . -name '*.md' -prune -o -type f -delete", "find . -name foundation -exec rm -rf {} +", "find t* -delete",
+            "find {tools,houses} -delete", "find -L tools -type f -delete", "find . -type f -exec sh -c 'rm \"$1\"' _ {} ';'",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_quoted_globs_and_reading_finds_stay_allowed(self):
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes/$x.tmp").write_text("x")
+        for command in (
+            "rsync -a --include '*.md' --exclude '*' notes/ /tmp/x/", "awk -F '*' '{print}' notes/a.md",
+            "python3 x.py --filter '*'", "cp notes/a.md /tmp/x # copies *", "rm -f notes/*.tmp",
+            "find . -type f -exec grep -l foo {} +", "find . -type f -exec wc -l {} +", "find . -type d -empty -delete",
+            "find -L notes -delete",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_ordinary_cleanups_stay_allowed(self):
         for command in (
             "rm -f notes/*.md", "rm -f notes/a.{md,txt}", "rm -rf tools/oth?r", "find notes -name '*.md' -delete",
