@@ -892,6 +892,24 @@ class Bundles(unittest.TestCase):
         self.assertEqual(age_file.read_bytes(), b"age-encryption.org/v1\npulled in meanwhile")
         self.assertFalse(self.marker().exists())
 
+    def test_a_ciphertext_replaced_right_after_the_write_leaves_the_edit_locked_in(self):
+        self.make("v1")
+        seal.seal(self.house, "human", OWNERS)
+        age_file = self.house / "sealed" / "human.age"
+        old = age_file.read_bytes()
+        (self.human() / "codes.yml").write_text("v2")
+        real = seal.atomic_write
+
+        def racing(path, data, *a, **k):
+            real(path, data, *a, **k)
+            if path == age_file:
+                age_file.write_bytes(old)  # a checkout puts the older ciphertext back at once
+        with mock.patch.object(seal, "atomic_write", racing), self.assertRaises(seal.SealError):
+            seal.seal(self.house, "human", OWNERS)
+        with self.assertRaises(seal.SealError):
+            seal.lock(self.house, "human")
+        self.assertEqual((self.human() / "codes.yml").read_text(), "v2")
+
     def test_a_no_op_seal_removes_the_marker(self):
         self.make("v1")
         seal.seal(self.house, "human", OWNERS)

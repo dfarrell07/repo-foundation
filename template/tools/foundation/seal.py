@@ -713,8 +713,12 @@ def seal(unit, name, owners, force=False):
                         "make lock DISCARD=1, make unlock, re-apply them, then seal")
     stamp.unlink(missing_ok=True)
     atomic_write(age_path, cipher, 0o644)
-    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {file_sha(age_path)}\n".encode(), 0o644)
-    write_stamp(stamp, files, age_path)
+    written = hashlib.sha256(cipher).hexdigest()  # the sidecar and the stamp vouch for what was written, not for what is there later
+    if file_sha(age_path) != written:  # a checkout put another one in its place: the stamp stays missing, so lock keeps the edits
+        raise SealError(f"{age_path.name} changed while it was written; the working copy is not sealed. Merge by hand: copy your edits "
+                        "out, make lock DISCARD=1, make unlock, re-apply them, then seal")
+    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {written}\n".encode(), 0o644)
+    write_stamp(stamp, files, age_path, written)
     marker.unlink(missing_ok=True)
     return True
 
