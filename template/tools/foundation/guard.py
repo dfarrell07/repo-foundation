@@ -331,10 +331,10 @@ def reaches_engine(word, restoring=False):
     word = os.path.normpath(re.sub(r"^:(?:\([^)]*\)|/*:?)", "", word))  # `:`, `:/:`, `.//` and `docs/..` are the whole tree too
     if word in (".", "*"):
         return True
-    if restoring and len(word) > 4096:
-        return True  # longer than a path can be, and slow to read as a pattern
+    if restoring and len(word) > 1000:
+        return True  # longer than the path of any file here, and slow to read as a pattern
     if restoring:  # read broadly: `[...]` is any character, and `\t` a t
-        word = re.sub(r"\[(?:\[:\w+:\]|[^\]])+\]", "?", word.replace("\\", "")).casefold()
+        word = re.sub(r"\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]", "?", word.replace("\\", "")).casefold()
         return bool(re.search(r"[*?]", word)) and any(fnmatch.fnmatchcase(name.casefold(), word) for name in PROTECTED_NAMES)
     if not re.search(r"[*?\[{]", word) or not re.search(r"[A-Za-z]", re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", word)):
         return False

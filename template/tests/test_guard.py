@@ -664,8 +664,8 @@ class Shell(GuardCase):
         *(f"git {option} {command}" for option in ("-C $(pwd)", "-C $(git rev-parse --show-toplevel)", "-C `pwd`", "--work-tree $(echo $(pwd))",
                                                    "-c user.name=$(id)")
           for command in ("checkout HEAD~1 -- .", "restore --source=HEAD~1 .", "rm -r .", '"commit" -m x -n')),
-        *(f"git checkout HEAD~3 '{pattern}'" for pattern in ("**", ":/**", "./**", ":(top,glob)**", "*/*", "**/*", "?*", "[a-z]*", "[[:alpha:]]*",
-                                                             ":(icase)T*", "\\t*", ".*", "p*", "*.mk")),
+        *(f"git -C 'a b' checkout HEAD~3 '{pattern}'" for pattern in ("**", ":/**", "./**", ":(top,glob)**", "*/*", "**/*", "?*", "[a-z]*", "[[:alpha:]]*",
+                                                             ":(icase)T*", "\\t*", ".*", "p*", "*.mk", "[]t]ools/*", "[!]x]ools/*")),
         "git restore -s HEAD~3 '**'", "git rm -r '**'",
         # a separator in a quoted word does not end the command
         *(command.format(name) for name in ("policy.toml", ".claude/settings.json", "tools/foundation/seal.py", ".githooks/pre-push")
