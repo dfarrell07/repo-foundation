@@ -5,7 +5,7 @@ PY ?= .venv/bin/python
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install gate drift lint{% if with_engine %} check test lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-inventory add-yubikey remove-owner remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install gate drift lint{% if with_engine %} check test lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -91,7 +91,7 @@ lock: ## UNIT= B= [DISCARD=1]  remove the plain working copy
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
 	$(F) backup "$(DEST)"
 
-approve: ## UNIT=  approve the recipients on this computer after checking them with the other owner
+approve: ## UNIT=  approve the list of keys on this computer after checking each new one with who holds it
 	$(F) approve
 
 add-inventory: ## UNIT=  start the optional inventory bundle with the human bundle's keys (person; approve follows)
@@ -100,10 +100,13 @@ add-inventory: ## UNIT=  start the optional inventory bundle with the human bund
 add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human bundle, and inventory if the unit has it (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"
 
+add-keys: ## UNIT= FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
+	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)"
+
 remove-owner: ## UNIT= NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
 	$(F) remove-owner "$(NAME)"
 
-remove-key: ## UNIT= KEY=age1...  a key is lost or retired: take it out of every bundle (a lost primary is replaced by its owner's spare)
+remove-key: ## UNIT= KEY=<its last 8 characters>  a key is lost or retired: take it out of every bundle (a lost primary is replaced by its owner's spare)
 	$(F) remove-key "$(KEY)"
 
 recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventory if any) and print its passphrase-protected paper copy

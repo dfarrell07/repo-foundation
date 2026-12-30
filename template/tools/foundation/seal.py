@@ -117,9 +117,9 @@ def check_recipients(name, entries, owners):
         problems.append(f"{name}: post-quantum (age1tagpq1..., age1pq1...) and classic keys in one list, which age refuses to seal to")
     for owner in owners:
         if not any(o == owner and kind == "primary" for o, kind, _ in entries):
-            problems.append(f"{name}: no primary key for {owner}")
+            problems.append(f"{name}: no primary key for {owner} (make add-yubikey OWNER={owner} KIND=primary)")
     if [kind for _, kind, _ in entries].count("recovery") not in (1, 2):  # two only while the recovery paper is being replaced (old + new)
-        problems.append(f"{name}: one recovery key is required (two only while replacing the paper)")
+        problems.append(f"{name}: one recovery key is required (make recovery-key; two only while replacing the paper)")
     problems += [f"{name}: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
     return problems
 
@@ -570,8 +570,13 @@ def sidecar_current(unit, name):
 
 
 def fingerprint(key):
-    """Short fingerprint to compare out loud: the first 12 hex characters of the sha256 of the key line."""
-    return hashlib.sha256(key.encode()).hexdigest()[:12]
+    """What two people compare out loud: 80 bits of the sha256 of the key line, too many to make another key for."""
+    return re.sub("(....)(?!$)", r"\1 ", hashlib.sha256(key.encode()).hexdigest()[:20])
+
+
+def shown(owner, kind, key):
+    """A key as people read it: a post-quantum one has 2000 characters."""
+    return f"{owner} {kind} {key[:12]}...{key[-8:]}  fingerprint {fingerprint(key)}"
 
 
 def _entry(unit, name):
@@ -584,24 +589,77 @@ def read_recipients(unit, name):
     return paths(unit, name)[1].read_bytes()
 
 
+COMPARED = "(approved here before, for"
+
+
 def recipient_changes(unit, name, raw=None):
     """Lines to show before approving: ADDED, CHANGED (same key, other owner or kind) and REMOVED keys against the last
-    approved copy of this recipients file on this computer. A first approval shows every key as ADDED. `raw`: the bytes read
+    approved copy of this recipients file on this computer. A first approval shows every key as ADDED. An added key that its owner has in
+    another list approved here is marked: it was compared then. `raw`: the bytes read
     once by the caller (read_recipients), the same ones it then passes to approve."""
     if raw is None:
         raw = read_recipients(unit, name)
     now = {k: (o, kind) for o, kind, k in parse_recipients(raw.decode(errors="replace"))}
     entry = _entry(unit, name)
     before = {k: (o, kind) for o, kind, k in entry.get("keys", [])} if isinstance(entry, dict) else {}
+    known = {(o, k): place for place, keys in approved_lists().items() for o, _, k in keys}
     out = []
     for k, (o, kind) in now.items():
-        if k not in before:
-            out.append(f"ADDED   {o} {kind} {k}  fingerprint {fingerprint(k)}")
-        elif before[k] != (o, kind):
-            out.append(f"CHANGED {o} {kind} {k}  fingerprint {fingerprint(k)} (was {' '.join(before[k])})")
+        if before.get(k) == (o, kind):
+            continue
+        gone = removed_from(k, paths(unit, name)[1])
+        note = f" (was {' '.join(before[k])})" if k in before else ""
+        if gone:
+            note += f" WARNING: removed before from {gone} as lost or retired"
+        elif (o, k) in known:
+            note += f" {COMPARED} {known[o, k]})"
+        out.append(f"{'CHANGED' if k in before else 'ADDED  '} {shown(o, kind, k)}{note}")
     for k, (o, kind) in before.items():
         if k not in now:
-            out.append(f"REMOVED {o} {kind} {k}  fingerprint {fingerprint(k)}")
+            out.append(f"REMOVED {shown(o, kind, k)}")
+    return out
+
+
+def approved_lists():
+    """{"<unit folder>/<bundle>": [[owner, kind, key]]} of every list approved on this computer, in this and the owner's other projects."""
+    out = {}
+    for f in sorted(config_dir().parent.glob("*/approved.json")):
+        with contextlib.suppress(OSError, ValueError, AttributeError):  # another project's damaged file is its own problem
+            out |= {place: entry.get("keys", []) for place, entry in json.loads(f.read_text()).items() if isinstance(entry, dict)}
+    return out
+
+
+def removed_mark(owner, kind, key):
+    """The comment that `make remove-key` leaves in a list, so that no other list brings the key back."""
+    return f"# removed {owner} {kind} {fingerprint(key)}"
+
+
+def removed_from(key, *recs):
+    """The list that says it dropped this key, among `recs` and those approved on this computer; "" when none does."""
+    places = [paths(place.rpartition("/")[0], place.rpartition("/")[2])[1] for place in approved_lists()]
+    for rec in (*recs, *places):
+        with contextlib.suppress(OSError):  # not there yet, or the checkout is gone
+            if re.search(rf"^# removed \S+ \S+ {fingerprint(key)}$", rec.read_text(), re.M):
+                return f"{rec.parents[1].resolve()}/{rec.stem}"
+    return ""
+
+
+def refuse_removed(unit, entries):
+    for entry in entries:
+        gone = removed_from(entry[2], paths(unit, "human")[1])
+        if gone:
+            raise SealError(f"{shown(*entry)} was removed from {gone} as lost or retired; nothing added. Remove it from the list "
+                            "you took it from as well (make remove-key). If it is neither, delete its `# removed` line")
+
+
+def other_lists(unit, key):
+    """The lists of other units and projects that hold this key now, among those approved on this computer."""
+    out = []
+    for place in approved_lists():
+        folder, _, name = place.rpartition("/")
+        with contextlib.suppress(OSError):  # the checkout is gone
+            if Path(folder) != Path(unit).resolve() and key in paths(folder, name)[1].read_text().split():
+                out.append(place)
     return out
 
 
@@ -830,14 +888,14 @@ def seal(unit, name, owners, force=False):
     if not plain.is_dir():
         raise SealError(f"nothing to seal: {plain} does not exist (unlock first, or create the folder)")
     if not rec.exists():
-        raise SealError(f"no {rec.name}: add recipients first (make add-yubikey)")
+        raise SealError(f"no {rec.name}: add keys first (make add-yubikey, or make add-keys FROM=... for keys that another list has)")
     raw = rec.read_bytes()  # read once: what is checked, found approved and sealed to are these same bytes
     parsed = parse_recipients(raw.decode(errors="replace"))
     problems = check_recipients(name, parsed, owners)
     if problems:
         raise SealError("; ".join(problems))
     if not approved(unit, name, raw):
-        raise SealError(f"{rec.name} was not approved on this computer: check its keys with the other owner, then make approve")
+        raise SealError(f"{rec.name} was not approved on this computer: make approve shows its keys")
     files = read_tree(plain)
     side = sidecar(unit, name)
     before = file_sha(age_path)  # verified here; the write below is refused if the file is no longer this
@@ -891,7 +949,7 @@ def unlock(unit, name, identity, owners):
     if running:
         raise SealError(f"{name} data stays locked while agent programs run ({', '.join(running)}); stop them first")
     if not approved(unit, name):
-        raise SealError(f"{rec.name} changed or was never approved on this computer: verify its keys, then make approve")
+        raise SealError(f"{rec.name} changed or was never approved on this computer: make approve shows its keys")
     if plain.exists():
         raise SealError(f"{plain} is already unlocked (make lock first)")
     if identity is not None and not Path(identity).is_file():
@@ -1089,22 +1147,48 @@ def new_yubikey(name, entries, serial=None):
     return found[0]
 
 
-def add_recipient(unit, names, owner, kind, key):
-    """Append a labelled recipient to each named bundle's recipients file. The bundle must then be re-sealed and approved."""
-    if kind not in KINDS or not re.fullmatch(r"[a-z]+", owner):
-        raise SealError("owner is lowercase letters; kind is " + "|".join(KINDS))
-    if not RECIPIENT.fullmatch(key):
-        raise SealError("not an age public key")
+def add_recipients(unit, names, entries):
+    """Append labelled recipients [(owner, kind, key)] to the list of each named bundle, which must then be approved and sealed."""
+    refuse_removed(unit, entries)
     files = []
     for name in names:
-        _, rec, _, _ = paths(unit, name)
+        rec = paths(unit, name)[1]
         rec.parent.mkdir(parents=True, exist_ok=True)
         text = rec.read_text() if rec.exists() else ""
-        if key in text.split():
-            raise SealError(f"{key[:14]}... is already a recipient of {name}")
-        new = text + ("" if text.endswith("\n") or not text else "\n") + f"# {owner} {kind}\n{key}\n"
-        files.append((rec, new.encode()))
+        for owner, kind, key in entries:
+            if kind not in KINDS or not re.fullmatch(r"[a-z]+", owner):
+                raise SealError("owner is lowercase letters; kind is " + "|".join(KINDS))
+            if not RECIPIENT.fullmatch(key):
+                raise SealError("not an age public key")
+            if key in text.split():
+                raise SealError(f"{key[:14]}... is already a recipient of {name}")
+            text += ("" if text.endswith("\n") or not text else "\n") + f"# {owner} {kind}\n{key}\n"
+        files.append((rec, text.encode()))
     _replace_all(files)
+
+
+def keys_from(root, source):
+    """(unit folder, its list) that `source` names: a unit of this project, a unit's folder, or a checkout whose units share one list."""
+    path = Path(source).expanduser()
+    found = [d for d in (Path(root) / units_dir(root) / source, path) if source and paths(d, "human")[1].is_file()][:1]
+    if source and not found and path.is_dir():
+        found = sorted(rec.parents[1] for rec in (path / units_dir(path)).glob("*/sealed/human.recipients"))
+    if not found:
+        raise SealError(f"no human.recipients in {source!r}: FROM= is a {UNIT_WORD} of this project, or a checkout of another one")
+    lists = [parse_recipients(paths(d, "human")[1].read_text()) for d in found]
+    if any(set(other) != set(lists[0]) for other in lists):
+        raise SealError(f"the lists of {source} differ; name one: FROM={found[0]}")
+    return found[0], lists[0]
+
+
+def find_key(unit, given):
+    """The key of this unit that is `given` or ends with it."""
+    recs = [paths(unit, name)[1] for name in BUNDLES]
+    listed = {key: f"{owner} {kind} {key[-8:]}" for rec in recs if rec.exists() for owner, kind, key in parse_recipients(rec.read_text())}
+    found = [key for key in listed if len(given) >= 8 and key.endswith(given)]
+    if len(found) != 1:
+        raise SealError(f"KEY= is a key of this list or its last 8 characters: {', '.join(listed.values()) or 'it has none'}")
+    return found[0]
 
 
 def remove_key(unit, key, owners):
@@ -1126,7 +1210,7 @@ def remove_key(unit, key, owners):
             continue
         who, kind, _ = hit[0]
         rest = [e for e in entries if e[2] != key]
-        lines, note = _drop_key(text.splitlines(), key), "removed"
+        lines, note = [*_drop_key(text.splitlines(), key), removed_mark(*hit[0])], "removed"
         if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
             raise SealError("that is the only recovery key: make the new one first (make recovery-key), then remove the old one")
         if kind == "primary" and not any(o == who and k == "primary" for o, k, _ in rest):

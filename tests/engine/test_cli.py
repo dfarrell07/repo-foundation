@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / "tools" / "foundation" / "launch.py"
 TIMEOUT = 60
 COMMANDS = ("seal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "foundation-update", "backup", "verify-backup", "remove-key",
-            "add-yubikey", "remove-owner", "recovery-key", "approve", "add-inventory")
+            "add-yubikey", "add-keys", "remove-owner", "recovery-key", "approve", "add-inventory")
 
 
 def run(module, *args, cwd=ROOT, stdin=None):

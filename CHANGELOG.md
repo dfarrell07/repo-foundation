@@ -97,6 +97,13 @@ Keys:
   that has classic keys goes on with classic ones, since age does not seal to both.
 - `make unlock` finds the YubiKey that is plugged in by itself: `identity-*.txt` in the config folder is no longer read (delete it).
   `<PREFIX>_IDENTITY=<file>` still names a key file, for the paper key.
+- `make add-keys FROM=<unit or checkout>` takes over the owners' keys, and the paper key unless `PAPER=own`, from another unit or project, so that
+  nobody enrolls a YubiKey twice. `make approve` marks the keys that this computer approved for another list. Take over the deny rule for it in
+  `.claude/settings.json`.
+- `make remove-key KEY=` takes the last 8 characters of a key, names the other lists on this computer that still hold it, and leaves a
+  `# removed` line, so that `make add-keys` cannot bring it back.
+- Fingerprints are 20 characters in groups of four (12 before): 48 bits were few enough to make a second key for.
+- The key commands say what a list still lacks instead of "Next: make approve", and `make approve` checks that before it asks.
 
 ## v0.5.8 (from v0.5.7)
 

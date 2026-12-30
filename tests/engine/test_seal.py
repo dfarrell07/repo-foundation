@@ -40,6 +40,10 @@ def keygen(path):
     return re.search(r"(age1[a-z0-9]+)", out.stderr + out.stdout).group(1)
 
 
+def add_key(unit, names, owner, kind, key):
+    seal.add_recipients(unit, names, [(owner, kind, key)])
+
+
 # What the engine uses of age-plugin-yubikey: its options, its output and its half of age's plugin protocol. There is no cryptography in it:
 # the "sealed" file key is readable. The keys are the lines of the file $FAKE_YUBIKEY, which is the YubiKey that is plugged in.
 FAKE_PLUGIN = """#!{python}
@@ -147,7 +151,7 @@ class Bundles(unittest.TestCase):
         self.keys = {}
         for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
             self.keys[who] = (self.tmp / f"{who}.txt", keygen(self.tmp / f"{who}.txt"))
-            seal.add_recipient(self.house, ["human"], who, kind, self.keys[who][1])
+            add_key(self.house, ["human"], who, kind, self.keys[who][1])
         # the agents-running guard is accident prevention; these tests are not run under it
         p = mock.patch.object(seal, "agents_running", return_value=[])
         p.start()
@@ -263,7 +267,7 @@ class Bundles(unittest.TestCase):
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
         extra = keygen(self.tmp / "evil.txt")
-        seal.add_recipient(self.house, ["human"], "alpha", "spare", extra)
+        add_key(self.house, ["human"], "alpha", "spare", extra)
         with self.assertRaises(seal.SealError) as caught:
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertIn("never approved", str(caught.exception))
@@ -273,7 +277,7 @@ class Bundles(unittest.TestCase):
     def test_unapproved_recipient_change_blocks_seal(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
-        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "evil.txt"))
+        add_key(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "evil.txt"))
         with self.assertRaises(seal.SealError) as caught:
             seal.seal(self.house, "human", OWNERS)
         self.assertIn("was not approved", str(caught.exception))
@@ -283,7 +287,7 @@ class Bundles(unittest.TestCase):
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
         spare = self.tmp / "spare.txt"
-        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(spare))
+        add_key(self.house, ["human"], "beta", "spare", keygen(spare))
         self.assertTrue(any("still sealed to the old keys" in p for p in seal.bundle_warnings(self.house, "human")))
         seal.approve(self.house, "human", OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)  # unlock comes before seal in the runbook
@@ -421,7 +425,7 @@ class Bundles(unittest.TestCase):
         """The sidecar is a plain file, so a ciphertext sealed to other keys than the list says is found even when it vouches for it."""
         self.make()
         seal.seal(self.house, "human", OWNERS)
-        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "s.txt"))
+        add_key(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "s.txt"))
         seal.sidecar(self.house, "human").write_text(seal.sealed_pair(self.house, "human") + "\n")
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "sealed to 3 keys but recipients lists 4")
         seal.paths(self.house, "human")[0].unlink()
@@ -440,11 +444,11 @@ class Bundles(unittest.TestCase):
         for owner, kind, key, said in (("alpha", "primary", self.keys["alpha"][1], "already a recipient"), ("alpha", "boss", "age1" + "q" * 30, "kind is"),
                                        ("Al pha", "spare", "age1" + "q" * 30, "lowercase"), ("alpha", "spare", "ssh-ed25519 AAAA", "not an age")):
             with self.subTest(said=said), self.assertRaisesRegex(seal.SealError, said):
-                seal.add_recipient(self.house, ["human"], owner, kind, key)
+                add_key(self.house, ["human"], owner, kind, key)
         self.assertEqual(self.recipients_text(), before)
         rec = self.house / "sealed" / "human.recipients"
         rec.write_text(before.rstrip("\n"))  # a file without a last newline
-        seal.add_recipient(self.house, ["human"], "alpha", "spare", "age1" + "q" * 30)
+        add_key(self.house, ["human"], "alpha", "spare", "age1" + "q" * 30)
         self.assertEqual(len(seal.parse_recipients(rec.read_text())), 4)
 
     def test_what_cannot_be_read_is_never_left_out_without_a_word(self):
@@ -564,7 +568,7 @@ class Bundles(unittest.TestCase):
         house = self.tmp / "my_units" / "first_floor"
         (house / "sealed").mkdir(parents=True)
         for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
-            seal.add_recipient(house, ["human"], who, kind, self.keys[who][1])
+            add_key(house, ["human"], who, kind, self.keys[who][1])
         (house / "unlocked" / "human").mkdir(parents=True)
         (house / "unlocked" / "human" / "n.yml").write_text("a: 1\n")
         seal.approve(house, "human", OWNERS)
@@ -871,14 +875,14 @@ class Bundles(unittest.TestCase):
         seal.approve(self.house, "human", OWNERS)
         self.assertEqual(seal.recipient_changes(self.house, "human"), [])
         spare = keygen(self.tmp / "spare.txt")
-        seal.add_recipient(self.house, ["human"], "beta", "spare", spare)
+        add_key(self.house, ["human"], "beta", "spare", spare)
         rec = self.house / "sealed" / "human.recipients"
         changes = seal.recipient_changes(self.house, "human")
         self.assertEqual(len(changes), 1)
         self.assertIn("ADDED", changes[0])
-        self.assertIn(spare, changes[0])
+        self.assertIn(f"...{spare[-8:]}  fingerprint {seal.fingerprint(spare)}", changes[0])
         self.assertIn(seal.fingerprint(spare), changes[0])
-        self.assertEqual(len(seal.fingerprint(spare)), 12)
+        self.assertRegex(seal.fingerprint(spare), r"^([0-9a-f]{4} ){4}[0-9a-f]{4}$")
         seal.approve(self.house, "human", OWNERS)
         lost = self.keys["beta"][1]
         rec.write_text(rec.read_text().replace(f"# beta primary\n{lost}\n", "").replace("# beta spare", "# gamma spare"))
@@ -1109,10 +1113,10 @@ class Bundles(unittest.TestCase):
             return real(path, data)
         with mock.patch.object(seal, "_stage", side_effect=flaky):
             with self.assertRaises(OSError):
-                seal.add_recipient(self.house, ["human", "inventory"], "alpha", "spare", keygen(self.tmp / "both.txt"))
+                add_key(self.house, ["human", "inventory"], "alpha", "spare", keygen(self.tmp / "both.txt"))
         with mock.patch.object(seal.os, "replace", side_effect=OSError("disk full")):  # a rename that fails cleans up too
             with self.assertRaises(OSError):
-                seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "sp.txt"))
+                add_key(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "sp.txt"))
         self.assertEqual((self.house / "sealed" / "human.recipients").read_text(), before)
         self.assertFalse((self.house / "sealed" / "inventory.recipients").exists())
         self.assertEqual(list((self.house / "sealed").glob("*.tmp")), [])
@@ -1170,7 +1174,7 @@ class Bundles(unittest.TestCase):
         raw = seal.read_recipients(self.house, "human")
         shown = seal.recipient_changes(self.house, "human", raw)
         self.assertEqual(len(shown), 3)
-        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "late.txt"))  # changed after it was shown
+        add_key(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "late.txt"))  # changed after it was shown
         seal.approve(self.house, "human", OWNERS, raw)
         self.assertFalse(seal.approved(self.house, "human"), "the later file must not count as approved")
         self.assertEqual(len(seal.recipient_changes(self.house, "human")), 1)
@@ -1262,7 +1266,7 @@ class Bundles(unittest.TestCase):
 
         rec = self.house / "sealed" / "human.recipients"
         old = rec.read_text()
-        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        add_key(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
         new = rec.read_text()
         problems, shown = gate()
         self.assertEqual(problems, [])
@@ -1360,7 +1364,7 @@ class Bundles(unittest.TestCase):
         self.assertIn("GNUPG", seal._git(self.tmp, "log", "-1", "--format=%H").stdout)  # what git shows with that setting
         git("push", "-q", "origin", "main")
         self.assertEqual(history.message_of(self.tmp, "HEAD").strip(), "sealed")
-        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        add_key(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
         rel = f"{UNITS}/x/sealed/human.age"
         self.assertTrue(seal.ciphertext_from_main(self.tmp, rel, self.tmp / rel))
 
@@ -1370,7 +1374,7 @@ class Bundles(unittest.TestCase):
         git = self.git_checkout()
         git("add", "-A")
         git("commit", "-q", "-m", "sealed")
-        seal.add_recipient(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
+        add_key(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
         git("commit", "-q", "-am", "key change")
         git("push", "-q", "origin", "main")
         shallow = self.tmp / "shallow"
@@ -1446,7 +1450,7 @@ class Bundles(unittest.TestCase):
         (self.tmp / "alpha.txt").unlink()  # alpha's key is gone
         seal.unlock(self.house, "human", self.keys["offline"][0], OWNERS)  # the paper recovery key opens it
         new = self.tmp / "alpha2.txt"
-        seal.add_recipient(self.house, ["human"], "alpha", "spare", keygen(new))
+        add_key(self.house, ["human"], "alpha", "spare", keygen(new))
         seal.remove_key(self.house, self.keys["alpha"][1], OWNERS)
         seal.approve(self.house, "human", OWNERS)
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
@@ -1476,7 +1480,7 @@ class Bundles(unittest.TestCase):
         other = self.tmp / UNITS / "y"
         (other / "sealed").mkdir(parents=True)
         for who, kind in (("alpha", "primary"), ("beta", "primary"), ("offline", "recovery")):
-            seal.add_recipient(other, ["human"], who, kind, self.keys[who][1])
+            add_key(other, ["human"], who, kind, self.keys[who][1])
         return other
 
     def policy_with_owners(self, line='owners = ["alpha", "beta"]'):
@@ -1576,7 +1580,7 @@ class Bundles(unittest.TestCase):
 
     def test_removing_an_owner_keeps_a_recovery_key_that_carries_that_owners_name(self):
         recovery = keygen(self.tmp / "beta-paper.txt")
-        seal.add_recipient(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
+        add_key(self.house, ["human"], "beta", "recovery", recovery)  # the paper is labelled with its keeper
         self.policy_with_owners()
         self.assertEqual([r[4] for r in seal.remove_owner(self.tmp, "beta")], [self.keys["beta"][1]])
         self.assertIn(recovery, self.recipients_text())
@@ -1588,19 +1592,9 @@ class Bundles(unittest.TestCase):
                 seal.prove_key(self.keys["alpha"][1], "x")
         self.assertIn("something else", str(caught.exception))
 
-    def plugged_in(self, name):
-        """Plug in the stand-in YubiKey of that name, with the keys it was given before."""
-        tools = self.tmp / "bin"
-        if not tools.exists():
-            tools.mkdir()
-            (tools / seal.PLUGIN).write_text(FAKE_PLUGIN.format(python=sys.executable))
-            (tools / seal.PLUGIN).chmod(0o755)
-            os.environ["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"  # put back by env.stop
-        os.environ["FAKE_YUBIKEY"] = str(self.tmp / name)
-
     def test_a_yubikey_from_its_enrolment_to_unlock(self):
         self.policy_with_owners()
-        self.plugged_in("spare")
+        plug_in(self.tmp, "spare")
         for answer in ("no", None):  # None: the characters that the question shows
             with contextlib.nullcontext() if answer is None else self.assertRaisesRegex(seal.SealError, "not confirmed"):
                 self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha", serial=None), [answer])
@@ -1610,7 +1604,7 @@ class Bundles(unittest.TestCase):
         seal.lock(self.house, "human")
         self.assertEqual(seal.unlock(self.house, "human", None, OWNERS), ["codes.yml"])
         seal.lock(self.house, "human")
-        self.plugged_in("another")
+        plug_in(self.tmp, "another")
         with self.assertRaisesRegex(seal.SealError, "no YubiKey with a key of this list is plugged in .*alpha primary, beta primary, alpha spare"):
             seal.unlock(self.house, "human", None, OWNERS)
 
@@ -1888,7 +1882,7 @@ class Bundles(unittest.TestCase):
     def spare_for(self, owner, bundles=("human",)):
         path = self.tmp / f"{owner}-spare.txt"
         key = keygen(path)
-        seal.add_recipient(self.house, list(bundles), owner, "spare", key)
+        add_key(self.house, list(bundles), owner, "spare", key)
         return path, key
 
     def recipients_text(self, name="human"):
@@ -1942,7 +1936,7 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.remove_key(self.house, self.keys["offline"][1], OWNERS)  # the only recovery key goes only with a replacement
         self.assertIn("only recovery key", str(caught.exception))
-        seal.add_recipient(self.house, ["human"], "offline", "recovery", new)
+        add_key(self.house, ["human"], "offline", "recovery", new)
         self.assertEqual(seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS), [])  # old + new: allowed
         warned = seal.bundle_warnings(self.house, "human")  # allowed, but the old paper still opens the bundle: the gate says so
         self.assertEqual(len(warned), 1)
@@ -1950,7 +1944,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(cli.warn_all(self.tmp), warned)  # what `make check` calls
         self.assertIn("remove-key", warned[0])
         third = keygen(self.tmp / "offline3.txt")
-        seal.add_recipient(self.house, ["human"], "offline", "recovery", third)
+        add_key(self.house, ["human"], "offline", "recovery", third)
         self.assertTrue(any("recovery" in p for p in seal.check_recipients("human", seal.parse_recipients(self.recipients_text()), OWNERS)))
         seal.remove_key(self.house, third, OWNERS)
         removed = seal.remove_key(self.house, self.keys["offline"][1], OWNERS)
@@ -2103,6 +2097,221 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal, "age", side_effect=honest_age):
             seal.prove_key("age1" + "q" * 30, "x")  # the same message back: accepted
+
+
+def plug_in(tmp, name):
+    """Plug in the stand-in YubiKey of that name, with the keys it was given before. The caller puts os.environ back."""
+    tools = tmp / "bin"
+    if not tools.exists():
+        tools.mkdir()
+        (tools / seal.PLUGIN).write_text(FAKE_PLUGIN.format(python=sys.executable))
+        (tools / seal.PLUGIN).chmod(0o755)
+        os.environ["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    os.environ["FAKE_YUBIKEY"] = str(tmp / name)
+
+
+class OneSetOfKeys(unittest.TestCase):
+    """The owners' keys in several units and projects, through the key commands, with stand-in YubiKeys."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        for patch in (mock.patch.dict(os.environ), mock.patch.object(cli, "need_person"), mock.patch.object(seal, "exclude_from_backup"),
+                      mock.patch.object(seal, "agents_running", return_value=[])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("CLAUDECODE", None)
+        self.one, self.two = (self.project(name, "alpha", "beta") for name in ("one", "two"))
+        self.first = self.unit(self.one, "first")
+        self.paper = keygen(self.tmp / "paper.txt")  # a classic key, so that the list fits any age and the stand-in plugin
+
+    def project(self, name, *owners):
+        root = self.tmp / name
+        root.mkdir()
+        (root / "policy.toml").write_text(f'[repo]\nunits_dir = "{UNITS}"\n\n[keys]\nowners = [{", ".join(repr(o) for o in owners)}]\n')
+        return root
+
+    def unit(self, root, name):
+        (root / UNITS / name / "sealed").mkdir(parents=True)
+        return root / UNITS / name
+
+    def step(self, func, unit, *answers, **args):
+        """What a key command prints for a person who gives these answers (None: the characters that the question shows), and its refusal."""
+        root, left, real = unit.parents[1], list(answers), cli.owners
+
+        def typed(prompt):
+            answer = left.pop(0)
+            return re.search(r"\((\w+)\)", prompt)[1] if answer is None else answer
+
+        os.environ[seal.CONFIG_ENV] = str(self.tmp / "config" / root.name)  # as ~/.config/<project>
+        with mock.patch.object(cli, "ROOT", root), mock.patch.object(cli, "owners", lambda: real(root)), \
+                mock.patch("builtins.input", typed), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                func(types.SimpleNamespace(unit=unit.name, **args))
+            except seal.SealError as e:
+                print(f"refused: {e}")
+        return out.getvalue()
+
+    def enroll(self, unit, owner, kind="primary"):
+        plug_in(self.tmp, f"{owner}-{kind}")
+        return self.step(cli.cmd_add_yubikey, unit, None, owner=owner, kind=kind, serial=None)
+
+    def take(self, unit, source, paper="same"):
+        return self.step(cli.cmd_add_keys, unit, source=str(source), paper=paper)
+
+    def listed(self, unit):
+        return [(owner, kind) for owner, kind, _ in cli.human_keys(unit)]
+
+    def round_trip(self, unit, text):
+        """Approve, open what is there, write, seal, lock, open again: with the YubiKey that is plugged in."""
+        folder, said = unit / "unlocked" / "human", [self.step(cli.cmd_approve, unit, "yes")]
+        if (unit / "sealed" / "human.age").exists():
+            said.append(self.step(cli.cmd_unlock, unit, bundle="human"))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "a.txt").write_text(text)
+        for func, args in ((cli.cmd_seal, {"force": False}), (cli.cmd_lock, {"discard": False}), (cli.cmd_unlock, {})):
+            said.append(self.step(func, unit, bundle="human", **args))
+        self.assertEqual((folder / "a.txt").read_text(), text)
+        said.append(self.step(cli.cmd_lock, unit, bundle="human", discard=False))
+        self.assertNotIn("refused", "".join(said))
+        return said
+
+    def first_unit(self):
+        add_key(self.first, ["human"], "offline", "recovery", self.paper)
+        return [self.enroll(self.first, "alpha"), self.enroll(self.first, "alpha", "spare"), self.enroll(self.first, "beta")]
+
+    def test_a_first_setup_says_what_is_missing_until_the_list_is_whole(self):
+        self.assertIn("no keys to approve yet: make add-yubikey", self.step(cli.cmd_approve, self.first))
+        told = self.first_unit()
+        for said in told[:2]:
+            self.assertIn("not complete, so do not approve or commit it yet. human: no primary key for beta (make add-yubikey OWNER=beta", said)
+            self.assertNotIn("Next: make approve", said)
+        self.assertIn("Next: make approve, put the files into first/unlocked/human/", told[2])
+        self.assertIn("Compare the fingerprint", self.round_trip(self.first, "one")[0])
+        self.assertIn("Next: make approve, then for each of human: make unlock", self.enroll(self.first, "beta", "spare"))
+
+    def test_approve_names_what_is_missing_before_it_asks(self):
+        add_key(self.first, ["human"], "offline", "recovery", self.paper)
+        self.assertIn("refused: human: no primary key for alpha (make add-yubikey OWNER=alpha", self.step(cli.cmd_approve, self.first))
+
+    def test_the_keys_of_one_unit_serve_the_next_unit(self):
+        self.first_unit()
+        second = self.unit(self.one, "second")
+        with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")):
+            self.assertIn("refused: no touch", self.take(second, "first"))
+        plug_in(self.tmp, "nobodys")
+        self.assertIn("no YubiKey with a key of this list", self.take(second, "first"))
+        self.assertEqual(self.listed(second), [])
+        plug_in(self.tmp, "alpha-spare")
+        self.assertIn("Next: make approve", self.take(second, "first"))
+        self.assertEqual(self.listed(second), self.listed(self.first))
+        self.assertIn("no key of alpha, beta that is not in this list already", self.take(second, "first"))
+        (second / "unlocked" / "human").mkdir(parents=True)
+        self.assertIn("not approved on this computer", self.step(cli.cmd_seal, second, bundle="human", force=False))
+        self.round_trip(second, "two")
+
+    def test_another_project_takes_its_own_owners_keys_and_the_paper_if_wanted(self):
+        self.first_unit()
+        self.step(cli.cmd_approve, self.first, "yes")
+        plug_in(self.tmp, "alpha-primary")
+        whole = self.unit(self.two, "a")
+        self.assertIn("Next: make approve", self.take(whole, self.one))
+        approval = self.round_trip(whole, "two")[0]
+        self.assertEqual(approval.count(f"(approved here before, for {self.first}/human)"), 4)
+        self.assertNotIn("Compare the fingerprint", approval)
+        alone = self.unit(self.project("three", "alpha"), "a")
+        self.assertIn("one recovery key is required (make recovery-key", self.take(alone, self.first, paper="own"))
+        self.assertEqual(self.listed(alone), [("alpha", "primary"), ("alpha", "spare")])
+        self.assertIn("Next: make approve", self.take(alone, self.one))  # the paper after all
+        self.assertEqual(self.listed(alone)[2:], [("offline", "recovery")])
+        self.assertIn("name this project's owners there first", self.take(self.unit(self.project("four"), "a"), self.one))
+
+    def test_a_key_under_another_owners_name_is_not_marked_as_compared(self):
+        self.first_unit()
+        self.step(cli.cmd_approve, self.first, "yes")
+        plug_in(self.tmp, "alpha-primary")
+        second = self.unit(self.one, "second")
+        self.take(second, "first")
+        rec = second / "sealed" / "human.recipients"
+        rec.write_text(rec.read_text().replace("# alpha spare", "# beta spare"))
+        shown = self.step(cli.cmd_approve, second, "no")
+        self.assertEqual(shown.count("(approved here before"), 3)
+        self.assertIn("Compare the fingerprint", shown)
+
+    def test_a_source_that_is_not_one_list_or_does_not_fit_is_refused(self):
+        self.first_unit()
+        second = self.unit(self.one, "second")
+        new = self.unit(self.two, "a")
+        for source in ("", "nowhere", str(self.two)):
+            with self.subTest(source=source):
+                self.assertIn("FROM= is a", self.take(new, source))
+        (second / "sealed" / "human.recipients").write_text(f"# alpha primary\nage1tagpq1{'q' * 60}\n")
+        self.assertIn(f"differ; name one: FROM={self.first}", self.take(new, self.one))
+        self.assertIn("age refuses to seal to; nothing added", self.take(second, "first"))
+        self.assertEqual((self.listed(new), self.listed(second)), ([], [("alpha", "primary")]))
+
+    def test_a_lost_key_does_not_come_back_from_a_list_that_still_has_it(self):
+        self.first_unit()
+        other, third = self.unit(self.two, "a"), self.unit(self.two, "b")
+        plug_in(self.tmp, "beta-primary")
+        self.take(other, self.one)
+        for unit in (self.first, other):
+            self.step(cli.cmd_approve, unit, "yes")
+        lost = cli.human_keys(self.first)[1][2]
+        self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
+        self.assertIn(f"# removed alpha primary {seal.fingerprint(lost)}", (self.first / "sealed" / "human.recipients").read_text())
+        for unit in (self.first, third):
+            before = self.listed(unit)
+            said = self.take(unit, other)
+            self.assertIn(f"alpha primary age1yubikey1...{lost[-8:]}", said)
+            self.assertIn(f"was removed from {self.first}/human as lost or retired", said)
+            self.assertEqual(self.listed(unit), before)
+        rec = self.first / "sealed" / "human.recipients"  # by hand, or in a pull request
+        rec.write_text(rec.read_text() + f"# alpha spare\n{lost}\n")
+        shown = self.step(cli.cmd_approve, self.first, "no")
+        self.assertIn(f"WARNING: removed before from {self.first}/human as lost or retired", shown)
+        self.assertIn("Compare the fingerprint", shown)
+
+    def test_a_new_paper_reaches_the_other_lists_but_a_second_one_does_not(self):
+        self.first_unit()
+        plug_in(self.tmp, "beta-primary")
+        other = self.unit(self.two, "a")
+        self.take(other, self.one)
+        for unit in (self.first, other):
+            self.step(cli.cmd_approve, unit, "yes")
+        new = keygen(self.tmp / "paper2.txt")
+        add_key(self.first, ["human"], "offline", "recovery", new)
+        self.assertIn("no key of alpha, beta that is not", self.take(other, self.one))  # both papers are in use
+        self.step(cli.cmd_remove_key, self.first, self.paper[-8:], key=self.paper[-8:])
+        self.assertIn("Next: make approve", self.take(other, self.one))
+        self.step(cli.cmd_remove_key, other, self.paper[-8:], key=self.paper[-8:])
+        self.assertEqual([key for _, kind, key in cli.human_keys(other) if kind == "recovery"], [new])
+
+    def test_a_lost_key_is_replaced_in_every_list_with_one_enrolment(self):
+        self.first_unit()
+        plug_in(self.tmp, "alpha-spare")
+        other = self.unit(self.two, "a")
+        self.take(other, self.one)
+        self.round_trip(self.first, "one")
+        self.round_trip(other, "two")
+        lost = cli.human_keys(self.first)[1][2]
+        self.assertIn("KEY= is a key of this list or its last 8 characters: offline recovery", self.step(cli.cmd_remove_key, self.first, key=""))
+        said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
+        self.assertIn("promoted alpha's spare", said)
+        self.assertIn(f"make add-keys FROM={self.first}, make remove-key KEY={lost[-8:]}", said)
+        self.assertIn(f"\n  {other}/human\n", said)
+        self.assertNotIn(f"{self.first}/human", said)
+        approval = self.step(cli.cmd_approve, self.first, "no")  # the new primary was compared when it was the spare
+        self.assertIn("(was alpha spare)", approval)
+        self.assertNotIn("Compare the fingerprint", approval)
+        self.enroll(self.first, "alpha", "spare")  # in another slot of the YubiKey that is now the primary
+        self.round_trip(self.first, "one again")
+        self.assertIn("Next: make approve", self.take(other, self.one))
+        self.assertNotIn("same key is still", self.step(cli.cmd_remove_key, other, lost[-8:], key=lost))
+        self.assertEqual(sorted(self.listed(other)), sorted(self.listed(self.first)))
+        self.round_trip(other, "two again")
+        plug_in(self.tmp, "alpha-primary")
+        self.assertIn("no YubiKey with a key of this list is plugged in", self.step(cli.cmd_unlock, other, bundle="human"))
 
 
 class UnitFolder(unittest.TestCase):
