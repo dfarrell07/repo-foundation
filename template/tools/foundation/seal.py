@@ -985,7 +985,8 @@ def refuse_oversized(unit, name, cipher):
     limit = policy.max_bytes(policy.load(Path(unit).parents[1] / "policy.toml")["files"])
     if len(cipher) > limit:
         raise SealError(f"{name}.age would have {len(cipher) / 2**20:.2f} MiB, and policy.toml [files] max_mib lets {limit // 2**20} MiB "
-                        f"into a commit; nothing was sealed. Move files to another {UNIT_WORD}, one for each year or topic, and seal both")
+                        f"into a commit; nothing was sealed. Either an owner raises max_mib there (no agent may; merge it first), or "
+                        f"move files to another {UNIT_WORD} and seal both")
 
 
 @locked

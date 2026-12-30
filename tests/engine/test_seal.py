@@ -759,7 +759,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(policy.violations([rel], files, self.tmp), [])
         (self.human() / "scan.pdf").write_bytes(b"x" * 20 * 1024)
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
-        with self.assertRaisesRegex(seal.SealError, r"human.age would have 1.01 MiB.*max_mib lets 1 MiB into a commit.*for each year or topic"):
+        with self.assertRaisesRegex(seal.SealError, r"human.age would have 1.01 MiB.*max_mib lets 1 MiB into a commit.*an owner raises max_mib there.*or move files"):
             seal.seal(self.house, "human", OWNERS)
         self.assertEqual({p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}, before)
         with self.assertRaisesRegex(seal.SealError, "changes that are not sealed"):
