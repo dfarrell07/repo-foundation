@@ -412,17 +412,21 @@ class UpdateProjects(unittest.TestCase):
             change("SECURITY.md", ("may be", "is"))
             (work / "tests" / "test_own.py").write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        pass\n")
             (work / "AGENTS.md").write_text("# Guidance for automated contributors\n\n1. My rule.\n")
+            (work / "docs" / "ops").mkdir()
+            (work / "docs" / "runs.md").rename(work / "docs" / "ops" / "runs.md")
+            (work / ".foundation-paths").write_text("# elsewhere\ndocs/runs.md docs/ops/runs.md  # why\n")
+            sh(["sh", ".githooks/manifest", "update", "--force"], work)
             (work / "docs" / "own.md").write_text("[Drill](restore-drill.md) and `make agent-key`,\nas docs/restore-drill.md says. make agent-keys\n")
         old = self.project("old", edit, "v0.5.0")
         lite = self.project("lite", ref="v0.5.8", answers=["with_engine=false"])
-        self.run_script()
+        self.assertIn("me/old: docs/runs.md: missing here", self.run_script(code=1))  # until it merges
         self.assertTrue(self.pulls()[2]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[2]["body"][-900:])
         [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()[1:]]
         self.assertEqual(moved.split("correct them here:\n")[1].split("\n\n")[0],
                          "- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1)")
         self.assertNotIn("no longer has", clean)
         looked = moved.split("Moved once")[1].split("\n\n")[0]
-        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
+        self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- SECURITY.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
         self.assertNotIn("stay as they are", moved)  # policy.toml lost the shared patterns, and only its other lines are the old ones
         self.assertIn("own for help", looked)
         for repo, sealed in ((old, "true"), (plain, "true"), (lite, "false")):  # sealed as before, or for the first time a checked project
@@ -438,6 +442,8 @@ class UpdateProjects(unittest.TestCase):
             self.assertEqual(self.show(plain, "foundation-v0.6.0", name), self.fresh("plain", "v0.6.0", name), name)
         self.assertNotIn("requirements-lint.in", sh(["git", "ls-tree", "--name-only", "foundation-v0.6.0"], old).stdout.split())
         self.keeps_its_own(old, "foundation-v0.6.0")
+        self.assertEqual(self.show(old, "foundation-v0.6.0", "docs/runs.md"), self.fresh("plain", "v0.6.0", "docs/runs.md"))
+        self.assertEqual(sh(["git", "ls-tree", "-r", "--name-only", "foundation-v0.6.0", "docs/ops", ".foundation-paths"], old).stdout, "")
         for repo, tests in ((old, "tests/test_own.py"), (plain, "")):  # those of the engine, which every project had, are gone
             self.assertEqual(sh(["git", "ls-tree", "-r", "--name-only", "foundation-v0.6.0", "tests"], repo).stdout.strip(), tests)
 

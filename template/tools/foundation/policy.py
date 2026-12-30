@@ -12,7 +12,7 @@ from pathlib import Path
 # zero or more directories. A path passes when a pattern of an allow list matches it and none of a deny list does.
 ALLOW = ("*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
          ".gitattributes", ".githooks/*", ".claude/settings.json", "tools/foundation/settings.json", "foundation.manifest", "foundation.mk",
-         ".foundation-managed", ".foundation-paths", "requirements*.txt", "requirements*.in")
+         ".foundation-managed", "requirements*.txt", "requirements*.in")
 DENY = ("**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*")
 MAX_MIB = 5
 SEALED = ("*.age", "*.recipients", "*.sealed-to")  # a project that holds no sealed data has no check that watches these

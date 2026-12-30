@@ -927,7 +927,7 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
 
-    def test_a_script_named_like_the_guard_is_taken_for_it_wherever_it_is(self):  # `.foundation-paths` may keep the engine elsewhere
+    def test_a_script_named_like_the_guard_is_taken_for_it_wherever_it_is(self):
         for command in ("python3 tools/demo/scan.py", "python3 scripts/history.py", "rm tools/demo/scan.py",
                         "python3 'tools/demo/scan.py'", "sed -i s/a/b/ tools/check/guard.py", "truncate -s 0 tools/check/seal.py",
                         "chmod 000 tools/check/guard.py", "git rm tools/check/guard.py", "git checkout main -- tools/check/guard.py"):

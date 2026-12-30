@@ -2647,7 +2647,7 @@ SOURCE = "https://github.com/dfarrell07/repo-foundation"
 
 
 class Drift(unittest.TestCase):
-    """drift.compare reads .foundation-paths with the rules of .githooks/manifest, and fresh_render trusts only a known source."""
+    """What drift.compare names, and that fresh_render trusts only a known source."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -2666,43 +2666,6 @@ class Drift(unittest.TestCase):
     def commit_all(self, at=None):
         self.git("add", "-A", at=at)
         self.git("commit", "-q", "-m", "x", at=at)
-
-    def test_a_shared_file_and_its_mapped_copy_may_not_both_exist(self):
-        (self.root / "tools" / "foundation" / "guard.py").write_text("tampered\n")
-        (self.root / "other").mkdir()
-        (self.root / "other" / "guard.py").write_text("clean\n")
-        (self.root / ".foundation-paths").write_text("tools/foundation/guard.py other/guard.py\n")
-        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "both exist" in p])
-
-    def test_the_hooks_cannot_be_mapped_and_a_missing_file_is_a_problem(self):
-        (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\n.githooks/manifest\n")
-        (self.fresh / ".githooks").mkdir()
-        (self.fresh / ".githooks" / "manifest").write_text("clean\n")
-        (self.root / "other").mkdir()
-        (self.root / "other" / "manifest").write_text("tampered\n")
-        (self.root / ".foundation-paths").write_text(".githooks/manifest other/manifest\n")
-        problems = drift.compare(self.root, self.fresh)
-        self.assertTrue([p for p in problems if ".githooks/manifest: cannot be mapped" in p])
-        self.assertTrue([p for p in problems if "tools/foundation/guard.py: missing here" in p])
-
-    def test_a_target_through_a_symlinked_folder_is_refused(self):
-        outside = self.tmp / "outside"
-        outside.mkdir()
-        (outside / "guard.py").write_text("clean\n")
-        (self.root / "link").symlink_to(outside)
-        (self.root / ".foundation-paths").write_text("tools/foundation/guard.py link/guard.py\n")
-        self.assertTrue([p for p in drift.compare(self.root, self.fresh) if "cannot be mapped" in p])
-
-    def test_a_target_that_leaves_the_checkout_reads_as_an_option_or_is_a_symlink_is_refused(self):
-        (self.root / "real.py").write_text("clean\n")
-        (self.root / "link.py").symlink_to("real.py")
-        for to, why in ((str(self.root / "real.py"), "is relative"), ("tools/../real.py", "has no .. part"), ("-real.py", "start with -"),
-                        ("link.py", "not a symlink")):
-            with self.subTest(to=to):
-                self.assertIn(why, drift.unmappable(self.root, "tools/foundation/guard.py", to))
-        self.assertIsNone(drift.unmappable(self.root, "tools/foundation/guard.py", "real.py"))
-        (self.root / "tools" / "foundation" / "guard.py").symlink_to("nowhere")
-        self.assertIn("both exist", drift.unmappable(self.root, "tools/foundation/guard.py", "real.py"))
 
     def test_a_missing_or_extra_shared_file_is_named(self):
         (self.fresh / ".foundation-managed").write_text("tools/foundation/guard.py\ntools/foundation/new.py\n")

@@ -183,11 +183,6 @@ class Render(unittest.TestCase):
         self.assertIn('units_dir = "plots"', (dest / "policy.toml").read_text())
         self.assertIn("plots/first/unlocked/", (dest / "docs" / "keys-runbook.md").read_text())
         self.assertIn("docs/keys-runbook.md", (dest / ".foundation-managed").read_text())
-        example = re.search(r"\(say `(\S+)` for `(\S+)`\)", (ROOT / "README.md").read_text())
-        (dest / example[1]).parent.mkdir()
-        (dest / example[2]).rename(dest / example[1])
-        (dest / ".foundation-paths").write_text(f"{example[2]} {example[1]}\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
         sh(["make", "gate", f"PY={sys.executable}"], dest)
         (dest / "plots" / "x").mkdir(parents=True)
         done = sh([sys.executable, "-m", "tools.foundation", "--unit", "x", "lock", "human"], dest, check=False)
@@ -1008,17 +1003,6 @@ class Render(unittest.TestCase):
         self.assertIn("data.bin: not allowed by policy.toml", done.stderr)
         self.assertIn("data.bin: not allowed by policy.toml", sh(["make", "check"], dest, check=False).stderr)
 
-    def test_drift_rerender_lists_each_file_that_a_map_keeps_elsewhere(self):
-        dest = self.copy("demo", project_name="demo")
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "init"], dest)
-        (dest / "tools" / "check").mkdir()
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        kept = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest)
-        self.assertIn("tools/foundation/runs.py is kept at tools/check/runs.py", kept.stderr)  # the owner sees every mapped file
-
     def test_the_gate_fails_when_age_is_missing_instead_of_skipping_the_seal_tests(self):
         dest = self.copy("demo", project_name="demo")
         shutil.copytree(ROOT / "tests" / "engine", dest / "tests")
@@ -1128,124 +1112,6 @@ class Render(unittest.TestCase):
                               text=True, timeout=60, env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)}, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_a_path_map_tracks_a_vendored_copy_elsewhere(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        moved = dest / "tools" / "check" / "runs.py"
-        (dest / "tools" / "foundation" / "runs.py").rename(moved)
-        (dest / ".foundation-paths").write_text("# vendored elsewhere\ntools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertIn("tools/foundation/runs.py", (dest / "foundation.manifest").read_text())
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-        moved.write_text(moved.read_text() + "# edited\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-
-    def test_an_update_writes_a_mapped_file_to_where_the_project_keeps_it(self):
-        dest = self.copy("demo", project_name="demo")
-        moved = dest / "tools" / "check" / "runs.py"
-        moved.parent.mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(moved)
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "t"], dest)
-        for name in ("runs.py", "seal.py"):  # seal.py: the manifest line next to the map's own
-            source = self.tpl / "template" / "tools" / "foundation" / name
-            source.write_text(source.read_text() + "# next release\n")
-        sh(["git", "commit", "-qam", "next"], self.tpl)
-        sh(["git", "tag", "v0.0.2"], self.tpl)
-        sh([*COPIER, "update", "--trust", "--defaults"], dest)
-        self.assertTrue(moved.read_text().endswith("# next release\n"))
-        self.assertFalse((dest / "tools" / "foundation" / "runs.py").exists())
-        sh(["sh", ".githooks/manifest", "check"], dest)
-        sh(["git", "add", "-A"], dest)
-        self.assertEqual(sh(["make", "check", f"PY={sys.executable}"], dest).returncode, 0)
-
-    def test_a_path_map_to_a_missing_file_fails(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/nowhere/runs.py\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "update", "--force"], dest, check=False).returncode, 0)
-
-    def map_fails(self, name, mapping, setup=None):
-        dest = self.copy(name, project_name="demo")
-        if setup:
-            setup(dest)
-        (dest / ".foundation-paths").write_text(mapping)
-        for verb in ("update", "check"):
-            self.assertNotEqual(sh(["sh", ".githooks/manifest", verb], dest, check=False).returncode, 0, verb)
-
-    def test_path_map_refuses_both_copies_present(self):
-        def both(dest):
-            (dest / "alt").mkdir()
-            shutil.copy(dest / "tools" / "foundation" / "runs.py", dest / "alt" / "runs.py")
-        self.map_fails("demo", "tools/foundation/runs.py alt/runs.py\n", both)
-
-    def test_path_map_refuses_a_hook_a_workflow_and_the_init_file_of_the_engine(self):
-        for name, path in (("a", ".githooks/manifest"), ("b", ".github/workflows/ci.yml"), ("c", "tools/foundation/__init__.py")):
-            def moved(dest, path=path):
-                (dest / "alt").mkdir()
-                shutil.copy(dest / path, dest / "alt" / "m")
-            self.map_fails(name, f"{path} alt/m\n", moved)
-
-    def test_path_map_refuses_unsafe_targets(self):
-        def gone(dest):
-            (dest / "tools" / "foundation" / "runs.py").unlink()
-        outside = self.tmp / "outside.py"
-        outside.write_text("x\n")
-        self.map_fails("a", f"tools/foundation/runs.py {outside}\n", gone)
-        self.map_fails("b", "tools/foundation/runs.py ../outside.py\n", gone)
-        self.map_fails("c", "tools/foundation/runs.py a/../b.py\n", gone)
-
-        def link(dest):
-            gone(dest)
-            (dest / "real.py").write_text("x\n")
-            os.symlink("real.py", dest / "alt.py")
-        self.map_fails("d", "tools/foundation/runs.py alt.py\n", link)
-
-    def test_path_map_refuses_a_target_under_a_symlinked_parent(self):
-        outside = self.tmp / "elsewhere"
-        outside.mkdir()
-        (outside / "runs.py").write_text("x\n")
-
-        def link(dest):
-            (dest / "tools" / "foundation" / "runs.py").unlink()
-            os.symlink(outside, dest / "vendor")
-        self.map_fails("e", "tools/foundation/runs.py vendor/runs.py\n", link)
-
-    def test_path_map_allows_comments_with_indent_and_trailing(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_text(
-            "  # indented comment\n\t# tab comment\n   \ntools/foundation/runs.py tools/check/runs.py  # why\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-
-    def test_path_map_with_cr_characters_says_so(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_bytes(b"tools/foundation/runs.py tools/check/runs.py\r\n")
-        for verb in ("update", "check"):
-            r = sh(["sh", ".githooks/manifest", verb], dest, check=False)
-            self.assertNotEqual(r.returncode, 0, verb)
-            self.assertIn("map has CR characters", (r.stderr or "") + (r.stdout or ""), verb)
-
-    def test_path_map_must_be_a_readable_regular_file(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "real-map").write_text("# nothing\n")
-        os.symlink("real-map", dest / ".foundation-paths")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-        (dest / ".foundation-paths").unlink()
-        (dest / ".foundation-paths").write_text("# x\n")
-        (dest / ".foundation-paths").chmod(0)
-        try:
-            if os.access(dest / ".foundation-paths", os.R_OK):
-                self.skipTest("running as a user that reads mode 000")
-            self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-        finally:
-            (dest / ".foundation-paths").chmod(0o644)
-
     def test_hash_failure_fails_and_records_nothing_empty(self):
         dest = self.copy("demo", project_name="demo")
         runs = dest / "tools" / "foundation" / "runs.py"
@@ -1257,17 +1123,6 @@ class Render(unittest.TestCase):
                 self.assertNotEqual(sh(["sh", ".githooks/manifest", verb], dest, check=False).returncode, 0, verb)
         finally:
             runs.chmod(0o644)
-
-    def test_editing_the_map_shows_as_drift(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertIn(".foundation-paths", (dest / "foundation.manifest").read_text())
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-        (dest / ".foundation-paths").write_text("# edited\ntools/foundation/runs.py tools/check/runs.py\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
 
     def test_a_shared_file_in_a_folder_may_have_the_name_of_a_project_file(self):
         guide = self.tpl / "template" / "docs" / "README.md"
@@ -1345,26 +1200,23 @@ class Render(unittest.TestCase):
     def test_foundation_update_puts_an_edited_shared_file_back_also_at_the_same_release(self):
         dest, outside = self.copy("demo", project_name="demo"), self.tmp / "outside"
         fresh = {path: (dest / path).read_bytes() for path in ("docs/runs.md", ".githooks/pre-push", "ruff.toml", "tools/foundation/seal.py")}
-        (dest / ".foundation-paths").write_text("docs/runs.md docs/ops/runs.md\n")
-        (dest / "docs" / "ops").mkdir()
-        (dest / "docs" / "runs.md").rename(dest / "docs" / "ops" / "runs.md")
         outside.write_text("mine\n")
 
         def spoil():
             (dest / ".githooks" / "pre-push").unlink()
             (dest / "ruff.toml").unlink()
             (dest / "ruff.toml").symlink_to(outside)
-            for path in ("docs/ops/runs.md", "tools/foundation/seal.py"):
+            for path in ("docs/runs.md", "tools/foundation/seal.py"):
                 (dest / path).write_text("# mine\n" + (dest / path).read_text())
-            sh(["sh", "-c", ".githooks/manifest update --force; git add -A && git commit -qm spoil"], dest)
+            sh(["sh", "-c", ".githooks/manifest update --force; git add -A && git commit --allow-empty -qm spoil"], dest)
 
         def update(release):
             done = sh(["make", "foundation-update", f"V={release}", f"PY={sys.executable}"], dest)
-            for path in (".githooks/pre-push", "docs/ops/runs.md", "ruff.toml", "tools/foundation/seal.py"):
+            for path in (".githooks/pre-push", "docs/runs.md", "ruff.toml", "tools/foundation/seal.py"):
                 self.assertIn(f"the project's edit of {path} was dropped\n", done.stdout)
             self.assertEqual(done.stdout.count("was dropped"), 4)
             for path, text in fresh.items():
-                self.assertEqual((dest / path.replace("docs/", "docs/ops/")).read_bytes(), text)
+                self.assertEqual((dest / path).read_bytes(), text)
             self.assertEqual(outside.read_text(), "mine\n")
             sh(["sh", ".githooks/manifest", "check"], dest)
 

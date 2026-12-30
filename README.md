@@ -51,9 +51,6 @@ that the template has a part in are split, so that no release needs an edit by h
 What a release changes in `policy.toml`, `Makefile`, `requirements-dev.txt` or `.github/dependabot.yml` goes in where the project did not
 change the same lines. So a release must work with the project's version of these four: put what it needs into a shared file.
 
-A project that keeps a shared file elsewhere (say `docs/ops/runs.md` for `docs/runs.md`) adds a `.foundation-paths` file with one
-`template-path project-path` per line. Hooks and workflows cannot be moved.
-
 ## Releasing
 
 Every release costs a review in every project: collect the changes and make at most one a week, unless it closes a hole or mends the last one.

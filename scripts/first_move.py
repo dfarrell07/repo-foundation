@@ -38,6 +38,7 @@ def carry_over(root, old, new, notes):
     """owned.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""
     if owned.block(old / "AGENTS.md"):
         return owned.carry_over(root, old, new)
+    move_back(root, notes)
     if old == new:  # a repair at the pinned release: there is nothing to move
         return [], []
     changed = {rel for rel in (*owned.BLOCKS, "policy.toml", "Makefile")
@@ -60,6 +61,16 @@ def carry_over(root, old, new, notes):
         was.write_text(before)
     taken, kept = owned.carry_over(root, old, new)
     return sorted({*taken, *changed} - set(kept)), kept
+
+
+def move_back(root, notes):
+    """`.foundation-paths` let a project keep a shared file elsewhere. drift.restore writes it where every project has it."""
+    for line in drift.listed(root, ".foundation-paths"):
+        rel, *to = line.split("#")[0].split()[:2]
+        if to and root.resolve() in (root / to[0]).resolve().parents:
+            (root / to[0]).unlink(missing_ok=True)
+            notes.append(f"{rel}: it is there again, no longer at {to[0]}; correct links to it")
+    (root / ".foundation-paths").unlink(missing_ok=True)
 
 
 def own_lines(mine, old, new, _notes):

@@ -53,50 +53,12 @@ def listed(base, name):
         return []
 
 
-def mapped(root):
-    """`.foundation-paths`: a shared file a project keeps elsewhere ("template-path project-path" per line)."""
-    found = {}
-    for line in listed(root, ".foundation-paths"):
-        parts = line.split("#")[0].split()
-        if len(parts) == 2:
-            found[parts[0]] = parts[1]
-    return found
-
-
-# These stay where the template puts them: a moved hook or workflow no longer runs, and without its __init__.py Python would take a
-# file tools/foundation.py for the engine.
-FIXED = (".githooks/", ".github/", "tools/foundation/__init__.py")
-
-
-def unmappable(root, rel, to):
-    """Why a `.foundation-paths` entry is refused, or None: the same rules as .githooks/manifest (nothing FIXED moves, a relative
-    target without a `..` part or a leading `-`, no symlink, nothing outside the checkout, no second copy at the template path)."""
-    target = Path(root) / to
-    if rel.startswith(FIXED) or Path(to).is_absolute() or ".." in Path(to).parts or any(p.startswith("-") for p in Path(to).parts):
-        return ("the hooks, the workflows and the engine's __init__.py stay in place; a target is relative, has no .. part and does not "
-                "start with -")
-    folder = target.parent.resolve()
-    if target.is_symlink() or Path(root).resolve() not in (folder, *folder.parents):
-        return "a target is not a symlink and does not resolve outside the checkout"
-    if (Path(root) / rel).exists() or (Path(root) / rel).is_symlink():
-        return "both exist: the shared file and its mapped copy"
-    return None
-
-
 def compare(root, fresh):
     """Problems: a shared file (or the shared block of one) of the fresh render that is missing in this checkout or differs from it, and
-    `.foundation-managed` itself. A file a `.foundation-paths` map keeps elsewhere is compared at its mapped path, under the rules of the
-    manifest check."""
-    where = mapped(root)
+    `.foundation-managed` itself."""
     problems = []
-    for rel, to in sorted(where.items()):
-        why = unmappable(root, rel, to)
-        if why:
-            problems.append(f"{rel}: cannot be mapped to {to} ({why})")
-            where.pop(rel)
     for rel in [".foundation-managed", *listed(fresh, ".foundation-managed")]:
-        mine = Path(root) / where.get(rel, rel)
-        theirs = Path(fresh) / rel
+        mine, theirs = Path(root) / rel, Path(fresh) / rel
         if not mine.is_file():
             problems.append(f"{rel}: missing here")
         elif not theirs.is_file():
@@ -114,23 +76,18 @@ def compare(root, fresh):
 def restore(root, fresh):
     """Put the template's copy in the place of each shared file that is missing here or differs, and hash them again. What cannot be written
     inside the checkout stays, and `compare` names it."""
-    top, where = Path(root).resolve(), mapped(root)
+    top = Path(root).resolve()
     for rel in [".foundation-managed", *listed(fresh, ".foundation-managed")]:
-        mine, theirs = Path(root) / where.get(rel, rel), Path(fresh) / rel
+        mine, theirs = Path(root) / rel, Path(fresh) / rel
         if not theirs.is_file() or mine.is_dir() or mine.is_file() and mine.read_bytes() == theirs.read_bytes():
             continue
-        if rel in where and unmappable(root, rel, where[rel]) or top not in (mine.parent.resolve(), *mine.parent.resolve().parents):
+        if top not in (mine.parent.resolve(), *mine.parent.resolve().parents):
             continue
         mine.parent.mkdir(parents=True, exist_ok=True)
         mine.unlink(missing_ok=True)
         shutil.copy(theirs, mine)
     if not compare(root, fresh):  # so the script that runs is the template's own
         subprocess.run(["sh", ".githooks/manifest", "update", "--force"], cwd=root, capture_output=True, check=False)
-
-
-def mapped_notes(root):
-    """One line per shared file that `.foundation-paths` keeps elsewhere: a reviewer sees each."""
-    return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
 
 
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
@@ -265,9 +222,8 @@ def update(root, ref=None, carry_over=owned.carry_over, changed=()):
                         "must be reachable); refusing a possible downgrade of the guard and the engine")
     with tempfile.TemporaryDirectory() as tmp:
         new = old = fresh_render(root, Path(tmp) / "old")
-        where = mapped(root)
         edited = {rel: mine.read_bytes() if mine.is_file() else None for rel in listed(old, ".foundation-managed")
-                  if not (mine := Path(root) / where.get(rel, rel)).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
+                  if not (mine := Path(root) / rel).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
         blocks = {rel: found for rel in owned.BLOCKS if (found := owned.block(Path(root) / rel)) not in (None, owned.block(old / rel))}
         removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
         cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref, *(f"-d{a}" for a in changed)]
@@ -283,9 +239,9 @@ def update(root, ref=None, carry_over=owned.carry_over, changed=()):
         diff = "".join(subprocess.run(["git", "diff", "--no-index", "--no-prefix", "--", f"old/{rel}", f"new/{rel}"], cwd=tmp, check=False,
                                       capture_output=True, text=True).stdout for rel in kept if not rel.endswith(".txt"))
         restore(root, new)
-        dropped = [where.get(rel, rel) for rel, text in edited.items()
+        dropped = [rel for rel, text in edited.items()
                    if (text != (new / rel).read_bytes() if rel in listed(new, ".foundation-managed")
-                       else text is not None and not (Path(root) / where.get(rel, rel)).is_file())]
+                       else text is not None and not (Path(root) / rel).is_file())]
         dropped += [f"{rel} (inside its shared block)" for rel, text in blocks.items()
                     if text != owned.block(new / rel) == owned.block(Path(root) / rel)]
         return Update(compare(root, new), taken, kept, diff, dropped)

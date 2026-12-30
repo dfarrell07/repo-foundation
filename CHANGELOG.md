@@ -9,7 +9,7 @@ Releases now arrive as pull requests that `make update-projects` in repo-foundat
 with `make foundation-update`: only the script can split the files that a project owned whole. The pull request lists what to look over.
 
 To do, only where it applies:
-- Before the update: remove a line of `.foundation-paths` that moves a workflow or the engine's `__init__.py`.
+- `.foundation-paths` is gone: a shared file is where the template has it. The update moves each back; correct the project's links to it.
 - `AGENTS.md`: drop any list of files that waits for an owner from the project's part, and what the shared rules already say. Make its own
   numbered rules bullets: the numbers are the shared rules'.
 - What the project's own pages name and this release no longer has: the pull request lists it. `docs/restore-drill.md` is now
@@ -168,8 +168,7 @@ Keys:
   counts as loosening.
 - `make remove-owner` is gone: take the name out of `[keys] owners` in `policy.toml`, then `make remove-key KEY=` for each key of theirs.
 - An owner who leaves may have the paper: the runbook now replaces it too, in every project that shares it.
-- `docs/keys-runbook.md` is half as long, starts from what happened, and takes in the restore drill: `docs/restore-drill.md` is gone. A line for
-  it in `.foundation-paths` goes too.
+- `docs/keys-runbook.md` is half as long, starts from what happened, and takes in the restore drill: `docs/restore-drill.md` is gone.
 
 ## v0.5.8 (from v0.5.7)
 
