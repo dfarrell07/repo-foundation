@@ -2657,6 +2657,14 @@ class Pure(unittest.TestCase):
                 "process 60000: /Users/x/.local/bin/agy in /work/60000", "process 70000: gemini in /work/70000",
                 "process 80000: /Users/x/bin/claude in /work/80000"])
 
+    def test_agents_running_reads_a_command_line_that_is_wider_than_the_terminal(self):
+        script = "/" + "x" * 300 + "/node_modules/@anthropic-ai/claude-code/cli.js"
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", script])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):  # as a shell that exports it has it
+            self.assertIn(f"process {child.pid}: {script} in {os.getcwd()}", seal.agents_running())
+
     def test_the_folder_of_a_process_is_named(self):
         self.assertEqual(seal._folder(os.getpid()), os.getcwd())
         with mock.patch.object(seal.os, "readlink", side_effect=OSError), self.ps("p1\nfcwd\nn/work/one\n"):  # macOS has no /proc

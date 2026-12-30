@@ -646,7 +646,8 @@ def agents_running():
     """The agent programs that run now: process, program and folder, not what they were asked. This prevents accidents, it is no
     isolation. Fails closed: when the process list cannot be read, it raises."""
     try:
-        done = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=30)
+        # -ww: else ps cuts each line to the width in COLUMNS, where a shell exports it, and the name of the program with it
+        done = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         raise SealError(f"cannot list processes (ps failed: {e}); refusing, since agent programs cannot be ruled out") from e
     if done.returncode:
