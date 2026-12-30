@@ -1452,7 +1452,7 @@ class CleanUps(unittest.TestCase):
         applies = ("git apply {}", "git am {}", "git am -3 < {}", "git am --signoff <{}", "git -C . apply --index {}", "git apply --3way ../free/*.patch",
                    "cd docs && git apply ../{}", "patch -d . -p1 < {}", "cd /tmp && patch -d ROOT -p1 < ROOT/{}", "patch -dROOT -p1 <{}",
                    "cd docs && patch -p1 --directory .. -i {}", "patch -p1 --directory=ROOT -i ROOT/{}", "patch -p1 < {}", "patch -p1 -i {}", "bash -c 'git am {}'", "git apply --check {} && git apply {}")
-        applies = [command.replace("ROOT", str(self.root)) for command in applies]
+        applies = [command.replace("ROOT/{}", str(self.free / "x.patch")).replace("ROOT", str(self.root)) for command in applies]
         for command in applies:
             self.assertIsNone(self.why(command.replace("{}", patch(git))), command)
         for name in ("policy.toml", ".claude/settings.json", ".claude/a new.md", "tools/foundation/guard.py", "GNUmakefile", ".githooks/pre-push",
@@ -1683,7 +1683,10 @@ class Events(GuardCase):
         with tempfile.TemporaryDirectory() as tmp:
             engine = Path(tmp, "p/tools/foundation")
             engine.mkdir(parents=True)
-            shutil.copy(GUARD, engine)
+            text = GUARD.read_text()
+            places = ":/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"  # where this computer may have a newer one
+            self.assertIn(places, text)
+            (engine / "guard.py").write_text(text.replace(places, ""))
             starts = f'exec "{sys.executable}" "$@"\n'
             found = {"newer": ("3.12", starts, {"notes/a.md": 0, "private/a": 2}), "newest": ("3.17", starts, {"notes/a.md": 0, "private/a": 2}),
                      "none": ("3.12", "exit 1\n", {"notes/a.md": 2, "private/a": 2})}  # a name on PATH that starts nothing, as pyenv leaves
