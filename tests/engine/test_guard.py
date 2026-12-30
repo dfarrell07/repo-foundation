@@ -1186,13 +1186,33 @@ class CleanUps(unittest.TestCase):
         self.assertIsNone(self.why("rm docs/link"))
         self.assertIsNotNone(self.why("rm -rf docs/link/h"))
 
+    def test_without_an_answer_of_git_only_what_depends_on_it_is_refused(self):
+        def said(tool, tool_input):
+            err, event = io.StringIO(), json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(self.root)})
+            with mock.patch("sys.stderr", err):
+                return guard.main(io.StringIO(event), self.root), err.getvalue()
+
+        calls = [(tool, {field: str(self.root / path)}, refused) for path, refused in (
+            ("docs/a.md", False), ("../loose.md", False), ("../wt/docs/a.md", True), (".claude/worktrees/w1/docs/a.md", True))
+            for tool, field in (("Edit", "file_path"), ("mcp__fs__write", "path"))]
+        calls += [("Grep", {"pattern": "x"}, False), ("Grep", {"pattern": "x", "path": "docs"}, False), ("Grep", {"pattern": "x", "path": ".."}, True),
+                  ("Read", {"file_path": "../wt/docs/a.md"}, False), ("mcp__fs__x", {"path": "docs/a.md"}, False), ("Bash", {"command": "ls"}, False),
+                  ("Bash", {"command": "git commit -m x"}, True), ("Bash", {"command": "rm docs/a.md"}, True)]
+        for error, text in ((subprocess.TimeoutExpired("git", 5), "git did not answer in "), (FileNotFoundError(2, "No such file"), "git does not start")):
+            for tool, tool_input, refused in calls:
+                with self.subTest(error=text, tool=tool, tool_input=tool_input), mock.patch.object(subprocess, "run", side_effect=error):
+                    status, why = said(tool, tool_input)
+                    self.assertEqual(status, 2 if refused else 0, why)
+                    self.assertTrue(why.startswith(f"blocked: {text}") if refused else not why, why)
+
     def test_a_git_that_does_not_answer_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.git(tmp, "init", "-q")
             self.files(Path(tmp), "docs/a.md", ".git/index")
             event = {"tool_name": "Bash", "tool_input": {"command": "rm -rf docs"}, "cwd": tmp}
-            with mock.patch("sys.stderr", io.StringIO()):
+            with mock.patch("sys.stderr", io.StringIO()) as err:
                 self.assertEqual(guard.main(io.StringIO(json.dumps(event)), Path(tmp)), 2)
+            self.assertIn(f"git fails in {tmp}", err.getvalue())
             self.assertIsNone(self.why("ls docs", Path(tmp)))
 
     def test_a_clean_up_is_judged_in_a_moment(self):

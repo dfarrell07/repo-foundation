@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
-if __name__ == "__main__" and sys.version_info < (3, 11):  # noqa: UP036  (from the Dock or launchd, a Mac's PATH finds only Apple's Python)
+if __name__ == "__main__" and sys.version_info < (3, 11):  # from the Dock or launchd, a Mac's PATH finds only Apple's Python
     # no tomllib: go on with a newer one, before the event is read. So this file has to parse on Python 3.9.
     import shutil
     PLACES = f"{os.environ.get('PATH') or '/usr/bin'}:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
@@ -114,6 +114,22 @@ def config_dirs():
     return [fold(os.path.normpath(p)) for p in found] + [fold(os.path.realpath(p)) for p in found]
 
 
+class GitSilent(Exception):
+    """Git is missing or did not answer in time: what depends on it is refused, with this text."""
+
+
+def git_says(folder, *args, limit=5, check=False):
+    try:
+        return os.fsdecode(subprocess.run(["git", "-C", str(folder), *args], capture_output=True, timeout=limit, check=check,
+                                          stdin=subprocess.DEVNULL).stdout)
+    except subprocess.TimeoutExpired:
+        raise GitSilent(f"git did not answer in {limit} s: try again") from None
+    except subprocess.CalledProcessError:
+        raise GitSilent(f"git fails in {folder}: see what `git status` says there") from None
+    except OSError as err:
+        raise GitSilent(f"git does not start ({err.strerror}): this call needs it") from None
+
+
 def roots_of(root):
     return {fold(os.path.normpath(str(root))), fold(os.path.realpath(str(root)))}
 
@@ -165,16 +181,17 @@ def check_path(raw, cwd, write, root):
     expanded = os.path.expandvars(raw)
     if UNSET_VARIABLE.search(expanded):
         return "the path holds a variable that is not set"
-    roots = roots_of(root)
+    full = [os.path.join(cwd, os.path.expanduser(spelling)) for spelling in {raw, expanded}]
+    forms, roots = {form for name in full for form in (os.path.normpath(name), os.path.realpath(name))}, roots_of(root)
     if write:  # the guard and settings of another worktree of this project are as protected as this one's
-        roots |= {fold(p) for p in checkouts(root)}
-    for spelling in {raw, expanded}:
-        full = os.path.join(cwd, os.path.expanduser(spelling))
-        for form in (os.path.normpath(full), os.path.realpath(full)):
-            why = refusal(fold(form), roots, write)
-            if why:
-                return why
-    return None
+        try:
+            roots |= {fold(p) for p in checkouts(root)}
+        except GitSilent:  # a path that is in no other checkout is judged without it
+            for form in forms:
+                top = next((top for top in (form, *map(str, Path(form).parents)) if os.path.lexists(os.path.join(top, ".git"))), None)
+                if top and fold(top) not in roots:
+                    raise
+    return next(filter(None, (refusal(fold(form), roots, write) for form in forms)), None)
 
 
 def specific(part):
@@ -202,14 +219,9 @@ GLOB_CHARS = re.compile(r"[*?\[{]")
 
 
 def checkouts(root):
-    """This checkout and its other git worktrees (a missing git, or no repository, leaves just this one)."""
+    """This checkout and its other git worktrees (no repository leaves just this one)."""
     found = {os.path.normpath(str(root)), os.path.realpath(str(root))}
-    try:
-        listing = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True,
-                                 timeout=5, check=False, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
-        listing = ""
-    for line in listing.splitlines():
+    for line in git_says(root, "worktree", "list", "--porcelain").splitlines():
         if line.startswith("worktree "):
             found |= {os.path.normpath(line[9:]), os.path.realpath(line[9:])}
     return found
@@ -229,14 +241,14 @@ def check_search_dir(raw, cwd, root):
     expanded = os.path.expandvars(raw)
     if UNSET_VARIABLE.search(expanded) or "\0" in raw or "`" in raw:
         return "the path is empty or malformed"
-    own = roots_of(root)
-    known = [fold(p) for checkout in checkouts(root) for p in protected_dirs(checkout)]
+    own, known = roots_of(root), None
     for spelling in {raw, expanded}:
         full = os.path.join(cwd, os.path.expanduser(spelling))
         for form in {os.path.normpath(full), os.path.realpath(full)}:
             folded = fold(form)
             if any(folded == base or folded.startswith(base + os.sep) for base in own):
                 continue
+            known = known if known is not None else [fold(p) for checkout in checkouts(root) for p in protected_dirs(checkout)]
             above = folded.rstrip(os.sep) + os.sep
             if protected_dirs(form) or any(p.startswith(above) for p in known):
                 return "a search there would reach unlocked, private or original data, which is for a person"
@@ -752,8 +764,7 @@ def only_here(checkout):
     the new or changed files of a sealed bundle. The state is that of `git status`; a git that fails raises, which blocks the call."""
     if not os.path.lexists(os.path.join(checkout, ".git")):
         return
-    status = subprocess.run(["git", "-C", checkout, *ONLY_HERE], capture_output=True, timeout=10, check=True, stdin=subprocess.DEVNULL)
-    for entry in filter(None, os.fsdecode(status.stdout).split("\0")):
+    for entry in filter(None, git_says(checkout, *ONLY_HERE, limit=10, check=True).split("\0")):
         state, name, parts = entry[:2] if entry[:2] in ("!!", "??") else "changed", entry[3:], entry[3:].split("/")
         at = next((i for i, part in enumerate(parts[:-1]) if part.casefold() in DENIED_DIRS | {SEALED_DIR}), None)
         if at is not None and (parts[at].casefold() != SEALED_DIR or name.endswith((".age", ".recipients", ".sealed-to"))):
@@ -900,9 +911,7 @@ def protected_words(policy):
 
 def words_file(root):
     """.git/info/scan-words; in a worktree `.git` is a file, and the info folder is that of the main checkout."""
-    git = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=False,
-                         stdin=subprocess.DEVNULL).stdout.strip()
-    return Path(root) / (git or ".git") / "info" / "scan-words"
+    return Path(root) / (git_says(root, "rev-parse", "--git-common-dir").strip() or ".git") / "info" / "scan-words"
 
 
 def words_kept_here(root):
@@ -1117,7 +1126,8 @@ def check_unrecognised(tool, tool_input, cwd, root):
     write = changes or not named_for_reading(tool)
     for path in paths:
         # EnterWorktree and the git tools are given the folder of a checkout, which for a worktree is below .claude
-        names_checkout = write and not changes and os.path.realpath(os.path.join(cwd, path)) in checkouts(root)
+        folder = os.path.realpath(os.path.join(cwd, path))
+        names_checkout = write and not changes and os.path.lexists(os.path.join(folder, ".git")) and folder in checkouts(root)
         found = check_path(path, cwd, write and not names_checkout, root)
         if found:
             return found
@@ -1203,6 +1213,8 @@ def main(stream=None, root=ROOT):
     try:
         event = json.load(stream or sys.stdin)
         why = decide(event, root)
+    except GitSilent as err:
+        why = str(err)
     except Exception as err:  # fail closed, whatever went wrong
         print(f"blocked: the guard could not read this tool call ({type(err).__name__}: {err})", file=sys.stderr)
         return 2
