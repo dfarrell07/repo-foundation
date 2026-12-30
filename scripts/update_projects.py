@@ -54,7 +54,7 @@ def api(path, *args, fields=None):
         if "HTTP 404" in done.stderr and not fields:
             return None
         raise UpdateError(f"gh api {path} failed: {done.stderr.strip()[-600:]}")
-    return json.loads(done.stdout)
+    return json.loads(done.stdout or "null")
 
 
 def sealed_off(tmp):

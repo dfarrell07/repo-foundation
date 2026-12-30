@@ -52,6 +52,11 @@ To undo a release, never delete or move its pushed tag: the projects that took i
 request in the first project if it is still open there. The fix, or the old content, goes out under the next number. When the guard blocks
 everything in a project, repair that project from a session outside it.
 
+After adding a project, run `make project-settings`: it shows where the GitHub settings of this repository and the projects differ from the
+design, and `APPLY=1` sets them. `main` takes only pull requests with a green `All Checks Pass` and needs nobody's approval, a release tag
+here cannot be moved or deleted, and workflows for a pull request from outside a public repository wait for an owner. A free account has no
+such rules for a private repository; there it only says so.
+
 ## Updating
 
 `make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a

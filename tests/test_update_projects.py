@@ -34,6 +34,18 @@ if path.startswith("user/repos"):  # one repository on a page
     done(json.loads((state / "repos.json").read_text())[page - 1:page])
 name, rest = "/".join(path.split("/")[1:3]), path.split("/", 3)[3]
 mine = [p for p in pulls if p["repo"] == name]
+if rest.startswith(("rulesets", "actions/")):
+    if name == "me/private":
+        sys.exit("gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)")
+    known, key = json.loads((state / "settings.json").read_text()), name + "/" + rest.split("?")[0]
+    if body and args[args.index("--method") + 1] == "POST":
+        key += "/" + str(len(known) + 1)
+    if not body:
+        done([{{"id": int(k.rsplit("/", 1)[1]), "name": v["name"]}} for k, v in known.items() if k.startswith(key + "/")]
+             if rest.startswith("rulesets?") else known.get(key, {{"approval_policy": "first_time_contributors"}}))
+    known[key] = body
+    (state / "settings.json").write_text(json.dumps(known))
+    sys.exit()  # nothing to print, as for HTTP 204
 if rest == "contents/.copier-answers.yml":
     if name == "me/forbidden":
         sys.exit("gh: Forbidden (HTTP 403)")
@@ -93,20 +105,20 @@ class UpdateProjects(unittest.TestCase):
         self.listed(name, work, bare, **flags)
         return bare
 
-    def other(self, name, answers):
+    def other(self, name, answers, **flags):
         """A repository `me/<name>` with nothing but an answers file."""
         work = self.tmp / name
         work.mkdir()
         git_init(work)
         (work / ".copier-answers.yml").write_text(answers)
-        self.listed(name, work, self.state / "me" / name)
+        self.listed(name, work, self.state / "me" / name, **flags)
 
     def listed(self, name, work, bare, **flags):
         sh(["git", "add", "-A"], work)
         sh(["git", "commit", "-qm", "init"], work)
         sh(["git", "clone", "-q", "--bare", str(work), str(bare)], self.tmp)
         self.repos.append({"full_name": f"me/{name}", "owner": {"login": "me"}, "archived": False, "fork": False, "clone_url": str(bare),
-                           "default_branch": "main", "topics": [], **flags})
+                           "default_branch": "main", "topics": [], "private": False, **flags})
         (self.state / "repos.json").write_text(json.dumps(self.repos))
 
     def release(self, tag, appended):
@@ -435,6 +447,51 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("me/demo: passes\nme/red: FAILS", said)
         self.assertEqual((sh(["git", "for-each-ref"], demo).stdout, self.pulls()), (refs, []))
         self.assertIn("not the newest release", self.run_script("v0.0.1", str(demo), script="rehearse.py", code=1))
+
+    def test_the_settings_are_compared_and_set_only_when_asked(self):
+        def settings():
+            return json.loads((self.state / "settings.json").read_text())
+
+        def run(*args, **options):
+            return self.run_script(*args, script="project_settings.py", **options)
+
+        (self.state / "settings.json").write_text("{}")
+        self.env["FOUNDATION_DRIFT_SOURCE"] = "https://github.com/me/foundation"
+        answers = "_src_path: gh:me/foundation\n_commit: v0.0.1\nwith_engine: {}\n"
+        self.other("foundation", "")
+        self.other("demo", answers.format("true"))
+        self.other("hooks-only", answers.format("false"))
+        self.other("private", answers.format("true"), private=True)
+        self.other("unrelated", "")
+        said = run(code=1)
+        self.assertEqual(said.count(" differs\n"), 7)
+        self.assertIn("me/private: private, and this account's plan has no rulesets", said)
+        self.assertNotIn("unrelated", said)
+        self.assertEqual(settings(), {})
+
+        self.assertEqual(run("--apply").count(": set\n"), 7)
+        self.assertNotIn("differs", run())
+        rules = {(key.split("/")[1], value["name"]): {rule["type"]: rule.get("parameters") for rule in value["rules"]}
+                 for key, value in settings().items() if "rulesets" in key}
+        self.assertEqual({key: set(value) for key, value in rules.items()}, {
+            ("foundation", "main"): {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
+            ("foundation", "releases"): {"deletion", "update"},
+            ("demo", "main"): {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
+            ("hooks-only", "main"): {"deletion", "non_fast_forward", "pull_request"}})
+        self.assertEqual(rules["demo", "main"]["pull_request"]["required_approving_review_count"], 0)
+        self.assertEqual(rules["demo", "main"]["required_status_checks"]["required_status_checks"],
+                         [{"context": "All Checks Pass", "integration_id": 15368}])
+
+        known = settings()
+        key = next(key for key, value in known.items() if key.startswith("me/demo/rulesets/"))
+        known[key]["node_id"] = "added by GitHub"
+        (self.state / "settings.json").write_text(json.dumps(known))
+        self.assertNotIn("differs", run())
+        known[key]["bypass_actors"] = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+        (self.state / "settings.json").write_text(json.dumps(known))
+        self.assertIn("me/demo: ruleset main: differs\n", run(code=1))
+        run("--apply")
+        self.assertEqual((settings()[key]["bypass_actors"], len(settings())), ([], len(known)))
 
 
 if __name__ == "__main__":
