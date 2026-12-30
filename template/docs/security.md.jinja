@@ -43,8 +43,8 @@ Dependabot proposes weekly bumps of the packages in `requirements-dev.txt`. The 
 
 The real control is review (`AGENTS.md`, rule 4). The panel answers one question about every change: does it loosen anything? What counts is
 what the change does, not its file: a fix or a tightening of the guard, the hooks, CI or the `Makefile` is merged like any other. An owner also
-merges where the reviewers still disagree about that. Where the opener wrote no `Loosens:` line (Dependabot, a release), the agent that ran the
-panel adds it as a comment. Loosening is, for example:
+merges where the reviewers still disagree about that. Where the opener wrote no `Loosens:` line (Dependabot), the agent that ran the
+panel adds it as a comment. An update from repo-foundation says `no`: what its release loosens was settled there. Loosening is, for example:
 
 - a guard change that opens a way to {% if sealed %}sealed data, keys, {% endif %}the engine or a new host (to let through a command that was refused by mistake, harmless in
   every form that the new rule accepts, is a fix); a protection check or a scan that is dropped or finds less;

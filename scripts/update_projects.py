@@ -177,7 +177,7 @@ def description(answers, release, commit, touched, changelog, done, moved, names
             "commit, the next release's pull request replaces this one.")
     if answers.get("with_engine") != "false":
         text += " CI compares every shared file with the release."
-    return (text + "\n\n"
+    return (text + "\n\nLoosens: no, since what a release loosens was settled in repo-foundation\n\n"  # AGENTS.md, rule 3
             + bullets("To fix before merging, by taking the release's version:", done.problems)
             + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
                       [f"the project's edit of {rel} was dropped" for rel in done.dropped])
