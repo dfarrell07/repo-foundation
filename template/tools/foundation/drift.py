@@ -242,7 +242,7 @@ class Update(NamedTuple):
     taken: list  # files of the project that took the release's change
     kept: list  # files of the project that changed the same lines and stay as they are
     diff: str  # what the release changed in these (the template's text only)
-    dropped: list  # shared files that the project had edited: they are the release's again
+    dropped: list  # shared files and blocks that the project had edited: they are the release's again, or gone with it
 
 
 def update(root, ref=None, carry_over=owned.carry_over):
@@ -268,6 +268,7 @@ def update(root, ref=None, carry_over=owned.carry_over):
         where = mapped(root)
         edited = {rel: mine.read_bytes() if mine.is_file() else None for rel in listed(old, ".foundation-managed")
                   if not (mine := Path(root) / where.get(rel, rel)).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
+        blocks = {rel: found for rel in owned.BLOCKS if (found := owned.block(Path(root) / rel)) not in (None, owned.block(old / rel))}
         removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
         cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref]
         if ref != pinned:
@@ -282,6 +283,9 @@ def update(root, ref=None, carry_over=owned.carry_over):
         diff = "".join(subprocess.run(["git", "diff", "--no-index", "--no-prefix", "--", f"old/{rel}", f"new/{rel}"], cwd=tmp, check=False,
                                       capture_output=True, text=True).stdout for rel in kept if not rel.endswith(".txt"))
         restore(root, new)
-        dropped = [where.get(rel, rel) for rel in listed(new, ".foundation-managed")
-                   if rel in edited and edited[rel] != (new / rel).read_bytes()]
+        dropped = [where.get(rel, rel) for rel, text in edited.items()
+                   if (text != (new / rel).read_bytes() if rel in listed(new, ".foundation-managed")
+                       else text is not None and not (Path(root) / where.get(rel, rel)).is_file())]
+        dropped += [f"{rel} (inside its shared block)" for rel, text in blocks.items()
+                    if text != owned.block(new / rel) == owned.block(Path(root) / rel)]
         return Update(compare(root, new), taken, kept, diff, dropped)

@@ -531,6 +531,29 @@ class UpdateProjects(unittest.TestCase):
             self.assertIn(f"- the project's edit of {name} was dropped\n", body)
         self.assertNotIn("edited here", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
 
+    def test_every_edit_that_an_update_drops_is_named(self):
+        def edit(work):
+            for name, old, new in (("docs/old.md", "one", "mine"), ("AGENTS.md", "## Rules\n", "## Rules\n\n0. Mine.\n"),
+                                   (".gitignore", "/.venv\n", "/.venv\n/mine\n")):
+                self.assertIn(old, (work / name).read_text())
+                (work / name).write_text((work / name).read_text().replace(old, new, 1))
+            (work / "docs" / "older.md").unlink()
+        managed = self.tpl / "template" / ".foundation-managed.jinja"
+        before = managed.read_text()
+        self.release("v0.0.2", {"docs/old.md": "one", "docs/older.md": "one", ".foundation-managed.jinja": "docs/old.md\ndocs/older.md"})
+        demo = self.project("demo", edit, ref="v0.0.2")
+        for name in ("old.md", "older.md"):
+            (self.tpl / "template" / "docs" / name).unlink()
+        managed.write_text(before)
+        self.release("v0.0.3", {})
+        self.run_script("--now", code=1)
+        [pull] = self.pulls()
+        dropped = pull["body"].split("what is needed of this.\n")[1].split("\n\n")[0]
+        self.assertEqual(dropped.splitlines(), [f"- the project's edit of {name} was dropped" for name in (
+            "docs/old.md", "AGENTS.md (inside its shared block)", ".gitignore (inside its shared block)")])
+        self.assertNotIn("docs/old.md", sh(["git", "ls-tree", "-r", "--name-only", pull["head"]["ref"]], demo).stdout)
+        self.assertNotIn("mine", self.show(demo, pull["head"]["ref"], ".gitignore"))
+
     def test_a_release_reaches_the_other_projects_once_the_first_ones_merged_it(self):
         self.project("demo")
         tryouts = [self.project(name, topics=["foundation-first"]) for name in ("one", "two")]
