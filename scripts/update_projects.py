@@ -10,7 +10,7 @@ machine, runs no code of the project and merges nothing. In each project it
   get the newest release, the others the newest that all of those have merged. A project gets one release a week, unless the changelog has
   a line `Security:` for it or NOW=1 is given;
 - makes that pull request again when it no longer merges, and closes it for the next release's, both only while nobody changed its branch.
-  One that a person closed is not opened again, and one that is open for more than two days is named.
+  One that a person closed without a merge is not opened again, and one that is open for more than two days is named.
 It prints only what it did, could not do or waits for. The same update always gives the same commit, so a run that stopped anywhere is
 finished by the next one.
 
@@ -178,7 +178,7 @@ def close_older(name, release):
 
 
 def newest_pull(repo, branch):
-    """The pull request from this branch of the project, open or closed."""
+    """The last pull request from this branch of the project, open, closed or merged."""
     return next(iter(api(f"repos/{repo['full_name']}/pulls?state=all&head={repo['owner']['login']}:{branch}")), None)
 
 
@@ -223,6 +223,7 @@ def offer(root, repo, answers, template, release, pull, dry_run):
     """Open the pull request that brings the clone at `root` to this release, or make the open one again where it no longer merges: what
     was done, in a line, or None."""
     name, pinned = repo["full_name"], answers["_commit"]
+    pull, merged = (None, pull) if pull and pull["merged_at"] else (pull, None)
     branch, title = BRANCH + release, f"Chore: take repo-foundation {release}"
     if release == pinned:
         branch, title = branch + REPAIR, f"Fix: the shared files are those of repo-foundation {release} again"
@@ -232,7 +233,10 @@ def offer(root, repo, answers, template, release, pull, dry_run):
         if not untouched(pull) or not conflicts(name, pull["number"]):  # a new commit would start its CI and its review again
             return None
     # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
-    base = "" if pull else run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
+    # One whose pull request is merged is done with, and is written over.
+    tip = run("git", "rev-parse", "--quiet", "--verify", f"origin/{branch}", cwd=root, check=False).stdout.strip()
+    over = merged and merged["head"]["sha"] == tip
+    base = "" if pull or over else run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
     run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
     done, moved = take(root, release)
     if dry_run:
@@ -253,7 +257,7 @@ def offer(root, repo, answers, template, release, pull, dry_run):
         api(f"repos/{name}/pulls/{pull['number']}", "--method", "PATCH", fields={"body": f"{body}\n\n{WAS_COMMIT.format(was)}"})
         run(*push, f"--force-with-lease=refs/heads/{branch}:{was}", cwd=root)
         return f"refreshed {pull['html_url']}"
-    run(*push, cwd=root)
+    run(*push, *([f"--force-with-lease=refs/heads/{branch}:{tip}"] if over else []), cwd=root)
     made = api(f"repos/{name}/pulls", fields={"title": title, "head": branch, "base": repo["default_branch"], "body": body})
     close_older(name, release)
     return f"opened {made['html_url']}"
@@ -275,7 +279,7 @@ def look_after(root, repo, answers, template, release, edited, args):
             yield f"its pull request for {release} is closed, so no other project gets this release"
     if edited and version(pinned):
         pull = newest_pull(repo, BRANCH + pinned + REPAIR)
-        if not pull or pull["state"] == "open":
+        if not pull or pull["state"] == "open" or pull["merged_at"]:
             yield offer(root, repo, answers, template, pinned, pull, args.dry_run)
 
 

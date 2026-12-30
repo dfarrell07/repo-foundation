@@ -25,6 +25,8 @@ path = args.pop(0)
 body = json.load(sys.stdin) if "--input" in args else None
 pulls = json.loads((state / "pulls.json").read_text())
 for pull in pulls:
+    if pull["merged_at"]:
+        continue  # it keeps the commit that was merged
     tip = subprocess.run(["git", "-C", str(state / pull["repo"]), "rev-parse", pull["head"]["ref"]], capture_output=True, text=True)
     pull["head"]["sha"] = tip.stdout.strip()
 with open(state / "calls", "a") as calls:
@@ -78,7 +80,7 @@ if rest.startswith("pulls?state=open"):
 if rest == "pulls":
     if (state / "refuse").exists():
         sys.exit("gh: Validation Failed (HTTP 422)")
-    new = {{**body, "repo": name, "owner": name.split("/")[0], "number": len(pulls) + 1, "state": "open",
+    new = {{**body, "repo": name, "owner": name.split("/")[0], "number": len(pulls) + 1, "state": "open", "merged_at": None,
            "created_at": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "head": {{"ref": body["head"], "repo": {{"full_name": name}}}},
            "html_url": f"https://example.invalid/{{name}}/pull/{{len(pulls) + 1}}"}}
     pulls.append(new)
@@ -215,6 +217,26 @@ class UpdateProjects(unittest.TestCase):
         self.assertNotIn("looser", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], demo)
         self.assertEqual(self.run_script(), "")
+
+    def test_a_shared_file_that_is_edited_again_after_the_repair_was_merged_is_put_back_again(self):
+        demo = self.project("demo")
+        for n, branch_is_deleted in ((1, False), (2, True), (3, False)):
+            self.change_by_hand(demo, "main", path="docs/runs.md")
+            self.assertIn("me/demo: opened https://", self.run_script(code=1))
+            self.assertEqual(len(self.pulls()), n)
+            self.assertNotIn("mine", self.show(demo, "foundation-v0.0.1-repair", "docs/runs.md"))
+            self.merge(demo, "foundation-v0.0.1-repair")
+            self.edit_pulls(state="closed", merged_at="2026-01-01T00:00:00Z")
+            self.assertEqual(self.run_script(), "")
+            if branch_is_deleted:
+                sh(["git", "branch", "-D", "foundation-v0.0.1-repair"], demo)
+        self.change_by_hand(demo, "main", path="docs/runs.md")
+        (self.state / "refuse").touch()
+        self.assertIn("HTTP 422", self.run_script(code=1))  # pushed, but not opened
+        (self.state / "refuse").unlink()
+        self.assertIn("opened", self.run_script(code=1))
+        self.edit_pulls(state="closed")  # by a person who wants the edit
+        self.assertNotIn("opened", self.run_script(code=1))
 
     def test_a_project_gets_one_release_a_week_unless_it_mends_a_hole(self):
         demo = self.project("demo")
