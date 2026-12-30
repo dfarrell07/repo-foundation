@@ -327,6 +327,29 @@ class Search(GuardCase):
         self.assert_blocked("Grep", {"pattern": "x", "glob": "!notes/**,private/**"})
         self.assert_allowed("Grep", {"pattern": "x", "path": "notes"})
 
+    def test_a_glob_through_a_link_into_a_protected_folder_is_refused(self):
+        (self.root / "private/x.md").write_text("x")
+        for name, target in (("notes/to-private", "private"), ("notes/to-originals", "originals"),
+                             ("notes/to-unlocked", "houses/h/unlocked"), ("notes/to-store", str(self.home / ".config/house"))):
+            (self.root / name).symlink_to(self.root / target)
+        for tool_input in ({"pattern": "notes/to-private/*.md"}, {"pattern": "notes/to-private/x.md"},
+                           {"pattern": "notes/to-originals/**/*.pdf"}, {"pattern": "notes/to-unlocked/*/*"},
+                           {"pattern": "notes/to-store/*"}, {"pattern": "to-private/*.md", "path": "notes"},
+                           {"pattern": "*.md", "path": "notes/to-private"}):
+            with self.subTest(glob=tool_input):
+                self.assert_blocked("Glob", tool_input)
+        self.assert_allowed("Glob", {"pattern": "notes/*.md"})
+        self.assert_allowed("Glob", {"pattern": "notes/a.md"})
+
+    def test_a_search_with_no_path_is_judged_from_its_folder(self):
+        for folder in ("private", "originals", "houses/h/unlocked", "houses/h/unlocked/human"):
+            for tool_input in ({"pattern": "x"}, {"pattern": "*"}):
+                with self.subTest(folder=folder, search=tool_input):
+                    self.assert_blocked("Grep", tool_input, cwd=self.root / folder)
+                    self.assert_blocked("Glob", tool_input, cwd=self.root / folder)
+        self.assert_allowed("Grep", {"pattern": "x"}, cwd=self.root / "notes")
+        self.assert_allowed("Glob", {"pattern": "*.md"}, cwd=self.root / "notes")
+
     def make_checkouts(self):
         """A second git worktree of the project (with private/ and a unit's unlocked/), a plain clone and a clean folder."""
         def git(*args, cwd):
