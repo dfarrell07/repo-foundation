@@ -85,7 +85,9 @@ a key or identity file, the config folder or `{{ env_prefix }}_CONFIG`, invokes 
 writes to a `sealed/` path, `.claude/` or the guard (a `git checkout` or `git restore` counts as a write). That catches
 the plain commands an agent writes by habit, also when a backslash (in PowerShell a backtick) wraps them over several lines, or when a
 quoted word holds a `;`, `|` or `&` (`sed -i 's|a|b|' policy.toml`).
-It does not stop a command that builds the name at run time, quotes it apart, uses a glob or a variable, goes through an interpreter or another program,
+For a writing command other than `git`, the words are also read as the shell would (quotes and backslashes removed, braces and
+globs expanded against the files there), and a `find` with `-delete` or `-exec` is refused when it can reach a protected file.
+It does not stop a command that builds the name at run time, uses a variable, goes through an interpreter or another program,
 or changes the directory first. A quoted word without a slash (`grep 'private' notes.md`) is not looked at either. One
 more thing is skipped, narrowly:
 

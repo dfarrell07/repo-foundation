@@ -8,6 +8,8 @@ newest first. A release that changed no shared file says so, and needs no diff r
 Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating").
 
 The engine is shorter. What a project can notice:
+- The guard also refuses a delete or overwrite that names a protected file by a glob, split quotes or braces, and a `find`
+  with `-delete` or `-exec` that can reach one.
 - `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
   a label, or the owner's key listed twice). If a write fails midway, run it again.
 - A bundle whose `.recipients` file is gone is a problem that `make check` names, not a crash.

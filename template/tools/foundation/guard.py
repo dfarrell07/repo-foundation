@@ -647,6 +647,64 @@ def without_quoted_ends(command):
     return QUOTED.sub(plainer, MESSAGE_DOC.sub(lambda m: "''" if PAIRED.fullmatch(m["text"]) else m[0], command))
 
 
+FIND_REMOVES = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+
+
+def braced(word, depth=4):
+    """The words a `{a,b}` in a word expands to (the word itself without one)."""
+    found = re.search(r"\{([^{}]*,[^{}]*)\}", word)
+    if not found or not depth:
+        return [word]
+    return [w for part in found[1].split(",") for w in braced(word[: found.start()] + part + word[found.end():], depth - 1)][:64]
+
+
+def protected_files(base, root):
+    """What exists at or below `base` that an agent never writes."""
+    roots, found = roots_of(root), []
+    for top, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__")]
+        found += [p for p in (os.path.join(top, f) for f in files) if refusal(fold(os.path.realpath(p)), roots, True)]
+    return found
+
+
+def find_removes(args, cwd, root):
+    """Refusal for a `find` that deletes or runs a command on a protected file. Only -name and -iname narrow what it reaches."""
+    if not FIND_REMOVES & set(args):
+        return None
+    starts = []
+    for word in args:
+        if word.startswith(("-", "(", "!")):
+            break
+        starts.append(word)
+    names = [fold(args[i + 1]) for i, w in enumerate(args[:-1]) if w in ("-name", "-iname")]
+    for start in starts or ["."]:
+        base = os.path.join(cwd, os.path.expanduser(start))
+        for path in protected_files(base, root):
+            if not names or any(fnmatch.fnmatchcase(fold(os.path.basename(path)), name) for name in names):
+                return "this find would remove or change protected files (the guard, policy.toml, hooks, sealed or private data)"
+    return None
+
+
+def check_resolved(command, cwd, root):
+    """Refusal for a writing command judged by the files its words name: quotes removed, braces and globs expanded in `cwd`."""
+    for segment in SEGMENT_END.split(command):
+        words = shell_words(segment)
+        for at, word in enumerate(words):
+            if word.rsplit("/", 1)[-1] == "find" and (why := find_removes(words[at + 1:], cwd, root)):
+                return why
+        if next(git_calls(words), None) or not SELF_WRITING.search(SELF_RUN.sub("", segment)):  # git pathspecs: restores_engine
+            continue
+        for word in words:
+            for spelled in braced(word):
+                matches = glob.glob(os.path.join(glob.escape(cwd), spelled.replace("[^", "[!"))) if GLOB_CHARS.search(spelled) else []
+                for path in matches or ([spelled] if spelled != word or spelled not in segment else []):
+                    if why := check_path(path, cwd, True, root):
+                        return why
+                    if os.path.isdir(os.path.join(cwd, path)) and matches and protected_files(os.path.join(cwd, path), root):
+                        return SELF_WHY
+    return None
+
+
 def check_command(command):
     """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word."""
     return next(filter(None, map(check_text, dict.fromkeys((command, without_quoted_ends(command))))), None)
@@ -955,7 +1013,7 @@ def decide(event, root=ROOT):
     if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
         readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
     for whole, text in readings:
-        found = check_command(text)
+        found = check_command(text) or (check_resolved(text, cwd, root) if tool != "PowerShell" else None)
         if found and re.search(r"<<\s*['\"]?\w", text):
             found += HEREDOC_HINT
         found = found or check_outbound(tool, {"command": whole}, text, root)
