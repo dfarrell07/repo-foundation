@@ -490,6 +490,28 @@ class PrePush(HookCase):
                 self.bundle(self.a, listed.replace("primary", "spare"))
                 self.assertIn("alters its list of keys", self.scan(self.a, "origin/main").stderr)
 
+    def test_a_mark_of_a_removed_key_that_vanishes_needs_a_new_seal(self):
+        """Without it another list may bring the lost key back, so it goes only by an owner's hand."""
+        listed, mark = "# alpha primary\nage1aaaaaaaaaaaaaaaaaaaaaaaa\n", "# removed alpha spare 0123 4567 89ab cdef 0123\n"
+        joins = "# gamma primary\nage1gggggggggggggggggggggggg\n"
+        self.owners(self.a, ["alpha"])
+        self.bundle(self.a, f"# a note\n{listed}{mark}", "text")
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
+        self.bundle(self.a, listed + mark)
+        self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
+        self.assertNotIn("make reseal", self.a.check().stderr)
+        self.bundle(self.a, listed)
+        said = "a `# removed` line in its list changed after the seal"
+        self.assertIn(said, self.scan(self.a, "origin/main").stderr)
+        self.assertIn(said, self.a.check().stderr)
+        self.owners(self.a, ["alpha", "gamma"])
+        self.bundle(self.a, listed + joins)
+        self.assertIn("alters its list of keys", self.scan(self.a, "origin/main").stderr)
+        self.bundle(self.a, listed + mark + joins)
+        self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
+        self.bundle(self.a, listed, "sealed again")
+        self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
+
     def test_an_edit_that_main_had_first_may_be_merged_into_a_waiting_key_change(self):
         self.bundle(self.a, "old keys\n", "text")
         self.a.ok("push", "-q", "origin", "main")

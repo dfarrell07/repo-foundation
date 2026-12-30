@@ -1220,7 +1220,7 @@ class Bundles(unittest.TestCase):
         rec.write_text(old.replace(self.keys["beta"][1], keygen(self.tmp / "beta2.txt")))
         self.assertRegex(gate()[1], rf"beta primary \.\.\.{self.keys['beta'][1][-8:]} was removed and still opens human.age, beta primary \S+ was added")
         rec.write_text(old.replace("# beta primary", "# beta spare"))
-        self.assertIn("x/human: a label in its list changed", gate()[1])
+        self.assertIn("x/human: a label or a `# removed` line in its list changed", gate()[1])
         rec.write_text(old + "\n")  # the same keys: the ciphertext is right as it is
         self.assertEqual(gate()[1], "")
         rec.write_text(new)
