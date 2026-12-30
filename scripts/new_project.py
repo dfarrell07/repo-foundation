@@ -11,10 +11,11 @@ An agent passes only what the owner said, and asks for what is missing: an answe
 file_kinds, hosts and websearch are what the owner named for the start: kinds of files that may be tracked besides the shared ones, and
 where agents may read on the web. They go into policy.toml, which only a person changes later.
 
-It copies the release, installs, runs the gate, commits, creates the repository (private without PUBLIC=1; without OWNER in the account that
-`gh` is signed in to), pushes `main` and adds the GitHub settings. It writes nowhere else, and refuses when the folder or the repository
-exists. The same command finishes a run that stopped: until the end, the file .git/new-project marks the folder as unfinished and holds its
-answers; with other answers, or when it stopped before its commit, the folder is made anew, unless somebody worked in it.
+It copies the release (into .car.part, which then becomes car), installs, runs the gate, commits, creates the repository (private without
+PUBLIC=1; without OWNER in the account that `gh` is signed in to), pushes `main` and adds the GitHub settings. It writes nowhere else, and
+refuses when the folder or the repository exists. The same command finishes a run that stopped: until the end, the file .git/new-project
+marks the folder as unfinished and holds its answers; with other answers, or when it stopped before its commit, the folder is made anew,
+unless somebody worked in it.
 """
 
 import json
@@ -78,14 +79,15 @@ def in_words(root):
 
 
 def build(root, answers, release, marker):
-    """The project as one commit in the folder `root`."""
-    root.mkdir()
-    run("git", "init", "--quiet", "-b", "main", cwd=root)
-    (root / ".git" / "new-project").write_text(marker)
-    data = [part for key, value in answers.items() for part in ("-d", f"{key}={value}")]
-    run(*drift.COPIER, "copy", "--trust", "--defaults", "--quiet", "--vcs-ref", release, *data, TEMPLATE, str(root))
-    run("git", "add", "--all", cwd=root)  # `own_work` compares with this
-    (root / ".git" / "new-project").write_text(marker + "\n" + run("git", "write-tree", cwd=root).stdout)
+    """The project as one commit in the folder `root`. Only a whole copy gets that name, so nobody's work is ever in half a one."""
+    part = root.with_name(f".{root.name}.part")
+    shutil.rmtree(part, ignore_errors=True)
+    run("git", "init", "--quiet", "-b", "main", str(part))
+    data = [word for key, value in answers.items() for word in ("-d", f"{key}={value}")]
+    run(*drift.COPIER, "copy", "--trust", "--defaults", "--quiet", "--vcs-ref", release, *data, TEMPLATE, str(part))
+    run("git", "add", "--all", cwd=part)  # `own_work` compares with this
+    (part / ".git" / "new-project").write_text(marker + "\n" + run("git", "write-tree", cwd=part).stdout)
+    part.rename(root)
     unknown = answers.keys() - drift.read_answers(root).keys() - ONCE.keys()
     if unknown:
         raise UpdateError(f"the template does not ask for {', '.join(sorted(unknown))} (copier.yml has the questions)")
@@ -98,7 +100,7 @@ def own_work(root, tree):
     """What somebody added to an unfinished folder: more than the commit of `build`, or files that differ from its `tree`. Those that git
     ignores count too, since the data to be sealed would be among them."""
     commits = run("git", "rev-list", "--all", "--count", cwd=root).stdout.strip()
-    changed = run("git", "diff", "--name-only", *tree, "--", cwd=root).stdout.splitlines()
+    changed = run("git", "diff", "--name-only", tree, "--", cwd=root).stdout.splitlines()
     new = run("git", "ls-files", "--others", "--directory", "--no-empty-directory", cwd=root).stdout.splitlines()
     made = re.compile(r"(?:.*/)?(?:\.venv|\.ruff_cache|__pycache__)/")
     return [f"{commits} commits"] * (int(commits) > 1) + changed + [name for name in new if not made.fullmatch(name)]
@@ -132,7 +134,7 @@ def main(words):
             owner = None if owner in (None, login) else owner
             found = api(f"repos/{owner or login}/{name}")
             unfinished = (root / ".git" / "new-project").exists()
-            was, *tree = (root / ".git" / "new-project").read_text().splitlines() if unfinished else [""]
+            was, tree = (root / ".git" / "new-project").read_text().splitlines() if unfinished else ("", "")
             same = was == marker
             committed = same and not run("git", "rev-parse", "--quiet", "--verify", "HEAD", cwd=root, check=False).returncode
             if root.exists() and not unfinished:

@@ -745,7 +745,7 @@ class UpdateProjects(unittest.TestCase):
         recipes = self.tpl / "template" / "foundation.mk.jinja"
         install = recipes.read_text().split("\ninstall:")[1].split("\n", 1)[1].split("\n\n", 1)[0]
         recipes.write_text(recipes.read_text().replace(install, f"\t{python}\n\t$(MAKE) install-git\n"))  # no download in a test
-        self.release("v0.0.2", {"tools/{{ package }}/bad.py": "import os"})  # its gate fails
+        self.release("v0.0.2", {"zz.md.jinja": "{{ 1 / 0 }}"})  # its copy stops half way
         subprocess.run(["sh", "-c", python.replace("$$", "$")], cwd=self.tpl, check=True)
         (self.state / "settings.json").write_text("{}")
         car, bare = self.tmp / "car", self.state / "me" / "car"
@@ -758,11 +758,18 @@ class UpdateProjects(unittest.TestCase):
         plain = ("sealed=false", "private_files=false")
         for words, why in ((("PUBLIC=1", "sealed=false", "private_files=true"), "must stay private, so not with PUBLIC=1"),
                            ((*plain, "owners=ada"), "owners: only with sealed=true"), ((*plain, "hosts=https://example.org/x"), "is not of the form"),
-                           ((*plain, "file_kinds=*"), "* is not of the form *.csv"), ((*plain, "colour=red"), "does not ask for colour")):
+                           ((*plain, "file_kinds=*"), "* is not of the form *.csv")):
             self.assertIn(why, make("NAME=car", *words, code=2))
-        self.assertIn("F401", make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", code=2))  # what the lint found
-        self.assertEqual(names(), [])
         broken = ("NAME=car", "sealed=true", "private_files=false", "unit_word=trip")
+        for _ in range(2):  # what a copy that was cut short leaves is not taken for somebody's work
+            self.assertIn("ZeroDivisionError", make(*broken, code=2))
+            self.assertFalse(car.exists())
+        (self.tpl / "template" / "zz.md.jinja").unlink()
+        self.release("v0.0.2", {"tools/{{ package }}/bad.py": "import os"})  # its gate fails
+        self.assertIn("does not ask for colour", make("NAME=car", *plain, "colour=red", code=2))
+        self.assertIn("F401", make(*broken, code=2))  # what the lint found
+        self.assertEqual(names(), [])
+        self.assertEqual(list(self.tmp.glob(".car*")), [])
         self.assertIn("F401", make(*broken, code=2))  # made anew
         text = (car / "tools" / "car" / "bad.py").read_text()
         (car / "tools" / "car" / "bad.py").write_text("")  # somebody mends it there
