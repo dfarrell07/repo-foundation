@@ -1357,6 +1357,9 @@ class CleanUps(unittest.TestCase):
 
     LOSES = {  # a folder that the refusal names: commands
         "houses/h/unlocked": (
+            "find houses -name '*.md' -delete -o -name '*.pyc' -delete", "find houses -name '*.md' -o -name '*.pyc' | xargs rm",
+            r"find houses \( -name '*.md' -delete \) -o \( -name '*.pyc' -delete \)",
+            r"find houses ! \( -name '*.pyc' -o -name '*.log' \) -delete",
             "git clean -fdx", "git clean -d --force -x", "git clean -fdX", "git clean -fdx houses", "git clean -fdx -e build", "git -C . clean -fdx",
             "git clean -fdx && make install", "cd houses && git clean -fdx", "(cd ../free && ls); git clean -fdx", "cd ../free; cd -; git clean -fdx",
             "git -C $(pwd) clean -fdx", 'cd docs && cd "$(git rev-parse --show-toplevel)" && git clean -fdx', "out=$(git clean -fdx 2>&1)",
@@ -1392,7 +1395,10 @@ class CleanUps(unittest.TestCase):
         "git -C .claude/worktrees/w1 reset --hard", "cd /tmp && git clean -fdx", "rm docs/a.md", "rm -rf build dist", "rm -rf docs/*", "rm -f *.log",
         "rm -rf houses/i/README.md", "rm -rf {build,dist}", 'rm -rf "$TMP_FOLDER"', 'T=$(mktemp -d); rm -rf "$T"', "rm -rf tools/r*.py",
         "find . -name __pycache__ -type d -prune -exec rm -rf {} +", "find . -name '*.pyc' -delete", "find . -type d -empty -delete",
-        "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", "find . -path ./build -prune -o -name '*.pyc' -delete", "find . -name '*.pyc' | xargs rm -f",
+        "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", "find houses -name '*.pyc' \\( -type f -o -type l \\) -delete",
+        "find houses -name '*.log' \\( -mtime +7 -o -size +1M \\) -delete", "find houses -type f -executable -name '*.pyc' -print0 | xargs -0 rm -f",
+        "find . -name '*.pyc' -print -o -name '*.pyo' -print | xargs rm -f",
+"find . -path ./build -prune -o -name '*.pyc' -delete", "find . -name '*.pyc' | xargs rm -f",
         "find -L docs -type f -delete", "find . -type f | xargs wc -l", "find . -name '*.md' -exec grep -l 'rm -rf' {} +", "mv docs/a.md .",
         "mv -t . docs/a.md", "rsync -a --delete docs/ /tmp/site/", "sed -i '' -e s/a/b/ docs/a.md", "sed -n 1p *.toml",
         "echo 'git clean -fdx'", "grep -rn 'rm -rf houses' docs", "git commit -m 'Docs: git clean -fdx; rm -rf houses'",
