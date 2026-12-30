@@ -472,6 +472,13 @@ class PrePush(HookCase):
         done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_ref_that_is_no_branch_is_read_from_its_first_word(self):
+        (self.a.path / ".git" / "info" / "scan-words").write_text("marigold\n")
+        for ref in ("refs/heads/marigold", "refs/marigold/x"):
+            done = self.a.git("push", "-q", "origin", f"HEAD:{ref}")
+            self.assertNotEqual(done.returncode, 0, ref)
+            self.assertIn("the branch or tag name holds", done.stderr)
+
     def test_deleting_a_branch_pushes_no_commits_and_is_not_blocked(self):
         self.a.ok("push", "-q", "origin", "HEAD:refs/heads/topic")
         done = self.a.git("push", "-q", "origin", ":refs/heads/topic")

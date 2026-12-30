@@ -112,7 +112,7 @@ def cmd_scan_push(args):
         if history.ZERO.fullmatch(local):
             continue  # a deletion pushes no commits
         status |= report_range(remote, local, "refs/remotes/origin/main", args.remote)
-        for kind in scan.scan_name(ref.split("/", 2)[-1], scan_words(), ROOT):  # the name after refs/heads/ or refs/tags/
+        for kind in scan.scan_name(re.sub("^refs/(?:heads|tags)/", "", ref), scan_words(), ROOT):
             print(f"refused: the branch or tag name holds {kind} (never printed). Rename it, then push.", file=sys.stderr)
             status = 1
     return status
