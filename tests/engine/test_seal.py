@@ -367,12 +367,17 @@ class Bundles(unittest.TestCase):
         with self.assertRaisesRegex(seal.SealError, "no primary key for gamma"):
             seal.seal(self.house, "human", [*OWNERS, "gamma"])
 
+    def pair(self):
+        """What the sidecar holds after a seal."""
+        age_path, rec, _, _ = seal.paths(self.house, "human")
+        return f"{seal.recipients_hash(rec)} {seal.file_sha(age_path)}"
+
     def test_the_gate_compares_the_ciphertext_with_the_list_of_keys(self):
         """The sidecar is a plain file, so a ciphertext sealed to other keys than the list says is found even when it vouches for it."""
         self.make()
         seal.seal(self.house, "human", OWNERS)
         add_key(self.house, ["human"], "alpha", "spare", keygen(self.tmp / "s.txt"))
-        seal.sidecar(self.house, "human").write_text(seal.sealed_pair(self.house, "human") + "\n")
+        seal.sidecar(self.house, "human").write_text(self.pair() + "\n")
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "sealed to 3 keys but recipients lists 4")
         seal.paths(self.house, "human")[0].unlink()
         self.assertRegex("\n".join(seal.check_bundle(self.house, "human", OWNERS)), "recipients without human.age")
@@ -557,14 +562,14 @@ class Bundles(unittest.TestCase):
         self.make("the codes")
         seal.seal(self.house, "human", OWNERS)
         sealed = self.house / "sealed"
-        for stray in ("notes.txt", "human.age.bak", ".human.sealing", "run.sh"):
+        for stray in ("notes.txt", "human.age.bak", "run.sh"):
             (sealed / stray).write_text("x")
         dest = self.tmp.parent / ("bk-suffix-" + self.tmp.name)
         self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
         seal.backup(self.tmp, dest)
         names = {p.name for p in (dest / UNITS / "x" / "sealed").iterdir()}
         self.assertTrue({"human.age", "human.recipients", "human.sealed-to"} <= names, names)
-        self.assertFalse(names & {"notes.txt", "human.age.bak", ".human.sealing", "run.sh"})
+        self.assertFalse(names & {"notes.txt", "human.age.bak", "run.sh"})
         sums = dest / "SHA256SUMS"
         (dest / UNITS / "x" / "sealed" / "run.sh").write_text("x")
         sums.write_text(sums.read_text() + f"{seal.file_sha(dest / UNITS / 'x' / 'sealed' / 'run.sh')}  {UNITS}/x/sealed/run.sh\n")
@@ -725,17 +730,6 @@ class Bundles(unittest.TestCase):
             return real(*a, **k)
         return mock.patch.object(seal, "atomic_write", flaky)
 
-    def test_crash_on_the_marker_write_keeps_the_stamp_and_a_plain_reseal_works(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        stamp = seal.paths(self.house, "human")[3]
-        (self.human() / "codes.yml").write_text("v2")
-        with self.fail_on_write(1), self.assertRaises(RuntimeError):  # the marker write is first: the stamp must not be gone yet
-            seal.seal(self.house, "human", OWNERS)
-        self.assertTrue(stamp.exists())
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # no force
-        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
-
     def test_swap_files_and_backup_files_are_not_sealed(self):
         self.make()
         for junk in (".codes.yml.swp", "codes.yml~", ".DS_Store"):
@@ -833,120 +827,69 @@ class Bundles(unittest.TestCase):
         self.assertIn("changed since you unlocked", str(caught.exception))
         self.assertEqual(age_file.read_bytes(), before)
 
-    def _fail_once(self, name, target):
-        real = getattr(seal, name)
-
-        def wrapper(*a, **k):
-            if target(*a, **k):
-                raise OSError("simulated crash")
-            return real(*a, **k)
-        return mock.patch.object(seal, name, side_effect=wrapper)
-
-    def test_interrupted_seal_recovers_by_plain_reseal(self):
+    def sealed_until(self, nth):
+        """v1 sealed, v2 written, and its seal cut short before the write number `nth`: sidecar and stamp with both ciphertexts, the
+        ciphertext, the sidecar and the stamp with the new one."""
+        shutil.rmtree(self.house / "unlocked", ignore_errors=True)
         self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
+        seal.seal(self.house, "human", OWNERS, force=True)
         (self.human() / "codes.yml").write_text("v2")
-        with self._fail_once("write_stamp", lambda *a, **k: True):
-            with self.assertRaises(OSError):
-                seal.seal(self.house, "human", OWNERS)
-        self.assertTrue((self.house / "sealed" / ".human.sealing").exists())
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # no force
-        self.assertFalse((self.house / "sealed" / ".human.sealing").exists())
-        seal.lock(self.house, "human")
-        seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertEqual((self.human() / "codes.yml").read_text(), "v2")
-
-    def test_crash_between_ciphertext_and_sidecar_says_interrupted(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text("v2")
-        side = seal.sidecar(self.house, "human")
-        with self._fail_once("atomic_write", lambda path, *a, **k: Path(path) == side):
-            with self.assertRaises(OSError):
-                seal.seal(self.house, "human", OWNERS)
-        problems = seal.check_bundle(self.house, "human", OWNERS)
-        self.assertTrue(any("previous seal was interrupted" in p for p in problems), problems)
-        self.assertFalse(any("changed since you unlocked" in p for p in problems))
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # the marker proves it: no force
-        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
-
-    def test_stale_marker_does_not_allow_overwriting_a_pulled_ciphertext(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text("v2")
-        with self._fail_once("write_stamp", lambda *a, **k: True):
-            with self.assertRaises(OSError):
-                seal.seal(self.house, "human", OWNERS)
-        other = self.tmp / "other"
-        other.mkdir()
-        (other / "theirs.yml").write_text("theirs")
-        age_file = self.house / "sealed" / "human.age"
-        theirs = seal.age(["-R", str(self.house / "sealed" / "human.recipients")], seal.pack(seal.read_tree(other)))
-        age_file.write_bytes(theirs)  # a pull replaced it after the crash
-        with self.assertRaises(seal.SealError):
-            seal.seal(self.house, "human", OWNERS)
-        self.assertEqual(age_file.read_bytes(), theirs)
-
-    def marker(self):
-        return self.house / "sealed" / ".human.sealing"
-
-    def crash_after_marker(self, text="v2"):
-        """Seal v1, edit to `text`, then crash right after the marker is written (before the ciphertext)."""
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text(text)
-        with self.fail_on_write(2), self.assertRaises(RuntimeError):
+        with self.fail_on_write(nth), self.assertRaises(RuntimeError):
             seal.seal(self.house, "human", OWNERS)
 
-    def test_crash_before_the_ciphertext_leaves_the_marker_and_a_plain_reseal_repairs_it(self):
-        self.crash_after_marker()
-        self.assertTrue(self.marker().exists())  # written before the ciphertext
-        self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])  # the old ciphertext still matches its sidecar
-        self.assertTrue(seal.seal(self.house, "human", OWNERS))  # the ciphertext on disk is the old one: no force
-        self.assertFalse(self.marker().exists())
+    def holds(self):
+        """The text that the ciphertext on the disk opens to."""
+        return seal.unpack(seal.age(["-d", "-i", str(self.keys["alpha"][0])], seal.paths(self.house, "human")[0].read_bytes()))["codes.yml"]
 
-    def test_a_stale_marker_and_a_hand_made_working_copy_do_not_overwrite_the_ciphertext(self):
-        self.crash_after_marker()
-        age_file = self.house / "sealed" / "human.age"
-        before = age_file.read_bytes()
-        shutil.rmtree(self.house / "unlocked")  # removed by hand, not by make lock
-        self.human().mkdir(parents=True)
-        (self.human() / "other.yml").write_text("hand made")
-        with self.assertRaises(seal.SealError) as caught:
-            seal.seal(self.house, "human", OWNERS)
-        self.assertIn("working copy no longer matches", str(caught.exception))
-        self.assertIn("FORCE=1", str(caught.exception))
-        self.assertEqual(age_file.read_bytes(), before)
-        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
+    def test_a_seal_that_was_cut_short_only_has_to_run_again_also_after_another_edit(self):
+        for nth in range(1, 6):
+            for text in ("v2", "v3"):
+                with self.subTest(write=nth, text=text):
+                    self.sealed_until(nth)
+                    (self.human() / "codes.yml").write_text(text)
+                    seal.seal(self.house, "human", OWNERS)  # no force
+                    self.assertEqual(seal.check_sealed_folder(self.house) + seal.check_bundle(self.house, "human", OWNERS), [])
+                    self.assertEqual(self.holds(), text.encode())
+                    self.assertTrue(seal.lock(self.house, "human"))
 
-    def test_crash_then_edit_then_reseal_is_refused_until_forced(self):
-        self.crash_after_marker()
-        age_file = self.house / "sealed" / "human.age"
-        before = age_file.read_bytes()
-        (self.human() / "codes.yml").write_text("v3")
-        with self.assertRaises(seal.SealError) as caught:
-            seal.seal(self.house, "human", OWNERS)
-        self.assertIn("working copy no longer matches", str(caught.exception))
-        self.assertIn("Nothing was overwritten", str(caught.exception))
-        self.assertEqual(age_file.read_bytes(), before)
-        self.assertTrue(seal.seal(self.house, "human", OWNERS, force=True))
-        self.assertFalse(self.marker().exists())
+    def test_after_a_seal_that_was_cut_short_lock_removes_only_what_was_sealed(self):
+        for nth in range(1, 6):
+            with self.subTest(write=nth):
+                self.sealed_until(nth)
+                if nth < 4:
+                    with self.assertRaisesRegex(seal.SealError, "changes that are not sealed"):
+                        seal.lock(self.house, "human")
+                else:
+                    self.assertTrue(seal.lock(self.house, "human"))
+                    self.assertEqual(self.holds(), b"v2")
 
-    def test_the_gate_does_not_advise_make_seal_when_the_marker_would_not_be_accepted(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        (self.human() / "codes.yml").write_text("v2")
-        with self.fail_on_write(3), self.assertRaises(RuntimeError):  # marker and ciphertext written, sidecar not
-            seal.seal(self.house, "human", OWNERS)
-        problems = seal.check_bundle(self.house, "human", OWNERS)
-        self.assertTrue(any("re-seal: make seal" in p for p in problems), problems)
-        shutil.rmtree(self.house / "unlocked")
-        self.human().mkdir(parents=True)
-        (self.human() / "other.yml").write_text("hand made")
-        problems = seal.check_bundle(self.house, "human", OWNERS)
-        self.assertTrue(problems)
-        self.assertFalse(any("re-seal: make seal" in p for p in problems), problems)
-        self.assertTrue(any("by hand" in p for p in problems), problems)
+    def test_the_gate_names_a_seal_that_was_cut_short_until_it_is_finished(self):
+        for nth, named in ((1, False), (2, True), (3, True), (4, True), (5, False)):
+            with self.subTest(write=nth):
+                self.sealed_until(nth)
+                self.assertEqual(seal.check_sealed_folder(self.house), [])
+                self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: a seal was cut short here: make reseal"] * named)
+                self.assertEqual(seal.settle(self.house, "human"), named)
+                self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
+
+    def test_a_seal_that_was_cut_short_allows_no_overwriting_of_what_the_working_copy_never_had(self):
+        age_file = seal.paths(self.house, "human")[0]
+        for nth in range(1, 6):
+            with self.subTest(write=nth, now="a ciphertext that a pull brought"):
+                self.sealed_until(nth)
+                theirs = seal.age(["-R", str(self.house / "sealed" / "human.recipients")], seal.pack({"codes.yml": b"theirs"}))
+                age_file.write_bytes(theirs)
+                with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+                    seal.seal(self.house, "human", OWNERS)
+                self.assertEqual(age_file.read_bytes(), theirs)
+            with self.subTest(write=nth, now="a working copy made by hand"):
+                self.sealed_until(nth)
+                before = age_file.read_bytes()
+                shutil.rmtree(self.house / "unlocked")  # removed by hand, not by make lock
+                self.make("hand made")
+                with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+                    seal.seal(self.house, "human", OWNERS)
+                self.assertEqual(age_file.read_bytes(), before)
 
     def test_a_ciphertext_replaced_while_age_runs_is_not_overwritten(self):
         self.make("v1")
@@ -964,16 +907,6 @@ class Bundles(unittest.TestCase):
         self.assertIn("changed while sealing", str(caught.exception))
         self.assertIn("Merge by hand", str(caught.exception))
         self.assertEqual(age_file.read_bytes(), b"age-encryption.org/v1\npulled in meanwhile")
-        self.assertFalse(self.marker().exists())
-
-    def test_a_step_that_ends_well_removes_the_marker(self):
-        self.make("v1")
-        seal.seal(self.house, "human", OWNERS)
-        for step in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.lock(self.house, "human"),
-                     lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
-            self.marker().write_text("pending:a:b:c")
-            step()
-            self.assertFalse(self.marker().exists())
 
     def test_seal_and_unlock_exclude_the_folder_from_backup_before_writing_plaintext(self):
         seen = []
@@ -1089,14 +1022,12 @@ class Bundles(unittest.TestCase):
         (sealed / "agent.recipients").write_text("no bundle")
         (sealed / "sub").mkdir()
         (sealed / "sub" / "codes.yml").write_text("plain")
-        (sealed / "sub" / ".human.sealing").write_text("a marker belongs beside its bundle")
         (sealed / "link.age").symlink_to("human.age")
         (sealed / "linked").symlink_to("sub")
-        (sealed / ".human.sealing").write_text("pending")  # the marker of an interrupted seal is not a stray file
         found = "\n".join(seal.check_sealed_folder(self.house))
-        for name in ("notes.txt", "other.age", "agent.recipients: the bundles are human and inventory", "sub/codes.yml", "sub/.human.sealing", "link.age: a link", "linked: a link"):
+        for name in ("notes.txt", "other.age", "agent.recipients: the bundles are human and inventory", "sub/codes.yml", "link.age: a link", "linked: a link"):
             self.assertIn(name, found)
-        self.assertEqual(len(seal.check_sealed_folder(self.house)), 7)
+        self.assertEqual(len(seal.check_sealed_folder(self.house)), 6)
         problems = cli.check_all(self.tmp)
         self.assertTrue(any("notes.txt" in p for p in problems))
 
@@ -1111,13 +1042,13 @@ class Bundles(unittest.TestCase):
         for data in (good[:head] + text, good[:head] + filled, good + text, good[:-len(text)] + text * 60, good.replace(b"\n--- ", b"\n" + text + b"--- "),
                      good[:head] + "za\u017c\u00f3\u0142\u0107 ".encode("utf-16") * 1000, good[:head]):
             age_path.write_bytes(data)
-            side.write_text(seal.sealed_pair(self.house, "human") + "\n")
+            side.write_text(self.pair() + "\n")
             with self.subTest(data=data[-40:]):
                 self.assertEqual(seal.check_sealed_folder(self.house), ["x/sealed/human.age: holds something that the sealing tool does not write"])
         age_path.write_bytes(good)
-        side.write_text(seal.sealed_pair(self.house, "human") + "\n")
+        side.write_text(self.pair() + "\n")
         self.assertEqual(seal.check_sealed_folder(self.house), [])
-        side.write_text(seal.sealed_pair(self.house, "human") + "\n# in the closet\n")
+        side.write_text(self.pair() + "\n# in the closet\n")
         self.assertIn("human.sealed-to: holds something", seal.check_sealed_folder(self.house)[0])
 
     def test_a_ciphertext_of_any_size_and_with_post_quantum_keys_is_one_of_the_sealing_tool(self):
@@ -2185,21 +2116,24 @@ class OneSetOfKeys(unittest.TestCase):
     def test_a_reseal_that_was_cut_short_is_finished_by_the_next_one(self):
         second = self.two_units_after_a_key_change()
         real = seal.atomic_write
-        for target in (".human.sealing", "human.age", "human.sealed-to"):
-            def killed(path, *args, _target=target):
-                if Path(path).name == _target and Path(path).parents[1] == second:
-                    raise RuntimeError("killed")
+        for nth in (1, 2, 4):  # the sidecar with both ciphertexts, the ciphertext; the sidecar with the new one, after what the 2 left
+            left = [nth]
+
+            def killed(path, *args, _left=left):
+                if Path(path).parents[1] == second:
+                    _left[0] -= 1
+                    if not _left[0]:
+                        raise RuntimeError("killed")
                 return real(path, *args)
 
-            with self.subTest(target=target):
+            with self.subTest(write=nth):
                 with mock.patch.object(seal, "atomic_write", killed), self.assertRaises(RuntimeError):
                     self.reseal("yes", "yes")
                 said = "\n".join(cli.check_all(self.one) + cli.warn_all(self.one))
                 self.assertIn("make reseal", said)
                 self.assertNotIn("FORCE", said)
         plug_in(self.tmp, "alpha-spare")  # what was written opens with the new key
-        self.assertIn("second/human: sealed again", self.reseal())
-        self.assertFalse(seal.sealing_marker(second, "human").exists())
+        self.assertIn("second/human: the seal that was cut short is finished", self.reseal())
         self.assertEqual(cli.check_all(self.one) + cli.warn_all(self.one), [])
         self.assert_opens(second, "human", "alpha-spare")
 
@@ -2239,7 +2173,6 @@ class OneSetOfKeys(unittest.TestCase):
         with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")):
             self.assertIn("refused: for a person", self.reseal())
         self.assertEqual(seal.paths(self.first, "human")[0].read_bytes(), before)
-        self.assertFalse(seal.sealing_marker(self.first, "human").exists())
 
     def test_a_key_is_removed_from_every_unit_at_once_or_from_none(self):
         self.first_unit()

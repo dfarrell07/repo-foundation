@@ -454,7 +454,9 @@ def cmd_reseal(args):
     """Seal every bundle again whose list of keys changed, one touch each."""
     need_person()
     units = [unit_dir(ROOT, args.unit)] if args.unit else sorted((ROOT / seal.units_dir(ROOT)).glob("*/"))
-    waiting = [(d, name) for d in units for name in seal.BUNDLES if seal.reseal_pending(d, name) or seal.reseal_interrupted(d, name)]
+    settled = [f"{d.name}/{name}" for d in units for name in seal.BUNDLES if seal.settle(d, name)]
+    print("".join(f"{place}: the seal that was cut short is finished\n" for place in settled), end="")
+    waiting = [(d, name) for d in units for name in seal.BUNDLES if seal.reseal_pending(d, name)]
     for d, name in waiting:
         seal.refuse_to_open(d, name)  # before any question
     for d in dict.fromkeys(d for d, _ in waiting):
@@ -467,7 +469,10 @@ def cmd_reseal(args):
         except seal.SealError as e:
             raise seal.SealError(f"{d.name}/{name}: {e}") from e
         print(f"{d.name}/{name}: sealed again, to {seal.named(entries)}")
-    print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now." if waiting else "nothing to do: each bundle is sealed to its list")
+    if waiting or settled:
+        print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now.")
+    else:
+        print("nothing to do: each bundle is sealed to its list")
     if args.all:
         run_all([(root, "reseal") for root in seal.other_projects(ROOT)])
 

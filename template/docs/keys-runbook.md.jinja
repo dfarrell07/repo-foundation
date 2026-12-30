@@ -177,7 +177,7 @@ keys differ: the same `cp`, `make reseal`.
 ## Two owners edit
 
 `make seal` says the file changed since you unlocked: copy your edits elsewhere, `make lock DISCARD=1`, unlock, put them back, seal.
-After an interrupted seal, `FORCE=1` is right only when every change in `unlocked/` is yours.
+`FORCE=1` seals over what the other owner changed. An interrupted `make seal` or `make reseal` only has to run again.
 
 ## Merge conflict on a `.age` file
 

@@ -119,6 +119,8 @@ Sealing and keys (`docs/keys-runbook.md`):
   or only leaves this project; Enter means lost.
 - `make unlock` needs a terminal, as the key commands do.
 - New lists are post-quantum, the paper key too. A list that has classic keys goes on with classic ones. Fingerprints are 20 characters.
+- A `make seal` or `make reseal` that was cut short only has to run again, also after more edits: it no longer leaves a `.sealing` file or
+  asks for `FORCE=1`.
 - `make add-yubikey` works again.
 - `make backup DEST=<folder>` writes into `<folder>/<project>/`: until now a second project with a unit of the same name replaced the backup
   of the first there. Make a new backup of each project; what lies in `<folder>/` itself is of the project that wrote last.
