@@ -199,6 +199,45 @@ class PrivateWords(HookCase):
         self.a.write("tools/foundation/project.toml", "sealed = true\nprivate_files = true\n")
         self.assertNotIn("a private word", self.a.check().stderr)
 
+    def test_a_shared_file_is_no_place_for_a_private_word(self):
+        """Everybody may read it in repo-foundation, and nobody here can take the word out."""
+        self.words("Elm Street\npyfind\n")
+        self.assertEqual(self.a.check().returncode, 0)
+        self.a.write("docs/mine.md", "on Elm Street\n")
+        self.a.ok("add", "docs/mine.md")
+        self.refused(self.a, "docs/mine.md:1: a private word")
+
+    def test_a_push_adds_no_commit_with_a_private_word_in_a_file_but_may_have_what_is_published(self):
+        def commit(text, *args, rel="notes/a.md"):
+            self.a.write(rel, text)
+            self.a.ok("add", rel)
+            self.a.ok("commit", "-q", "-m", "Docs: a note", *args)
+
+        lines = "zebrafoo\n" + "a line\n" * 9
+        commit(lines)
+        self.a.ok("push", "-q", "origin", "HEAD:main")  # from before the list had the word
+        self.a.ok("checkout", "-q", "-b", "topic", "HEAD~1")
+        commit("x\n", rel="notes/other.md")
+        self.words("zebrafoo\n")
+        self.a.ok("merge", "-q", "--no-edit", "main")  # what is out already comes along, also in a file that both sides changed
+        self.a.ok("push", "-q", "origin", "HEAD:topic")
+        self.a.ok("checkout", "-q", "-b", "side", "main")
+        commit(f"{lines}more\n", "--no-verify")
+        self.a.ok("push", "-q", "origin", "HEAD:side")  # the word was there before
+        self.a.ok("checkout", "-q", "main")
+        commit(lines.replace("zebrafoo", "one"))
+        self.a.ok("push", "-q", "origin", "HEAD:main")
+        self.a.ok("checkout", "-q", "-b", "new")
+        commit("one\nthe zebrafoo\n", "--no-verify", rel="notes/b.md")
+        commit("x\n", "--no-verify", rel="notes/zebrafoo.md")
+        commit("x\n", "--no-verify", rel="notes/b.md")  # a later commit takes nothing out of the history
+        done = self.a.git("push", "-q", "origin", "HEAD:new")
+        self.assertRegex(done.stderr, r"[0-9a-f]{10} notes/b\.md:2: a private word\n +[0-9a-f]{10} notes/\*\*\*\.md: the file name holds a private word\n")
+        self.assertNotIn("zebrafoo", done.stderr)
+        self.a.write("tools/foundation/project.toml", (self.a.path / "tools" / "foundation" / "project.toml").read_text().replace(
+            "private_files = false", "private_files = true"))
+        self.assertNotIn("a private word", self.a.git("push", "-q", "origin", "HEAD:new").stderr)
+
 
 KEY = "AGE-SECRET-KEY-1" + "QQQQQQQQQQQQQQQQQQQQQQQQ"  # shaped like an age secret key; invented and not a real key
 SECRETS = {  # invented, and built from parts: this file must not hold one

@@ -4,9 +4,10 @@ The pre-commit hook checks what is staged; a commit made with --no-verify, on an
 reaches a push unchecked. This scans each commit a push or a pull request adds: its message (as the commit-msg hook does, and also
 the lines that start with `#`, which are published), the paths it adds or changes (policy.toml [files], so a protected path that was
 added and removed again inside the range still counts) and the lines its diff adds (a private key or a token is a hard failure
-anywhere). The name and message of a pushed tag are scanned as well. Below that: what the history of the bundles must not show (a text that
-a removed key opens, a list without its seal, a bundle that is gone). Not here: the size of a file and what is in sealed/, which
-`make check` looks at (the pre-commit hook for what is staged, CI for the tip). Standard library only."""
+anywhere). The private words of this computer count in the files too. The name and message of a pushed tag are scanned as well. Below that:
+what the history of the bundles must not show (a text that a removed key opens, a list without its seal, a bundle that is gone). Not here:
+the size of a file and what is in sealed/, which `make check` looks at (the pre-commit hook for what is staged, CI for the tip). Standard
+library only."""
 
 import hashlib
 import io
@@ -117,7 +118,7 @@ def _objects(repo, names):
         line = shown.readline()
         found = re.fullmatch(rb"([0-9a-f]+) blob (\d+)\n", line)
         if not (found or line.endswith(b" missing\n")):
-            raise HistoryError("cannot read the bundles of a commit (git cat-file); refusing")
+            raise HistoryError("cannot read the files of a commit (git cat-file); refusing")
         out[name] = (found[1].decode(), shown.read(int(found[2]) + 1)[:-1]) if found else ("", b"")  # a line break ends each object
     return out
 
@@ -269,10 +270,29 @@ def lost_bundles(root, main, head, bases, retired=()):
     return out
 
 
-def scan_range(root, base, head, words, files_policy, exclude_remote=None):
-    """Problems (one line each, never the matched value) for every commit in base..head, and for `head` itself when it is a tag."""
+def added_words(root, sha, patterns, shared):
+    """Problems for the private words that a commit brings into a name or a text, but for those in `shared` files. What a parent has already
+    was judged there, or is published, and a merge brings only what no parent has."""
+    fields = git(root, "diff-tree", "--root", "-r", "-c", "-z", "--raw", "--no-abbrev", "--no-renames", "--no-commit-id", sha).split("\0")
+    changes = [(re.findall(r"\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b", ids), path) for ids, path in zip(fields[::2], fields[1::2], strict=False)
+               if path not in shared]
+    texts, out = _objects(root, {blob for ids, _ in changes for blob in ids}), []
+    for (*before, now), path in changes:
+        *known, lines = (scan.word_lines(patterns, path, texts[blob][1]) for blob in (*before, now))
+        shown, named = scan.mask(patterns, path)
+        if named and all(map(ZERO.fullmatch, before)):
+            out.append(f"{shown}: the file name holds a private word")
+        if len(lines) > max(map(len, known)):
+            out += [f"{shown}:{line}: a private word" for line in lines]
+    return out
+
+
+def scan_range(root, base, head, words, files_policy, exclude_remote=None, file_words=(), shared=()):
+    """Problems (one line each, never the matched value) for every commit in base..head, and for `head` itself when it is a tag.
+    `file_words` may stand in no file but the `shared` ones, in a commit that no remote has yet."""
     root = Path(root)
-    problems = []
+    problems, patterns = [], scan.word_patterns(file_words)
+    unpublished = set(git(root, "rev-list", head, "--not", "--remotes").split()) if patterns else ()
     for short, name, message in tags_of(root, head):
         problems += [f"tag {short} name: {kind}" for kind in scan.scan_name(name, words, root)]
         problems += [f"tag {short} message: {f}" for f in scan.scan_message(message, words, root, published=True)]
@@ -283,4 +303,5 @@ def scan_range(root, base, head, words, files_policy, exclude_remote=None):
         problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]
         problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
         problems += [f"{short}: adds {kind}" for kind in scan.secret_kinds(added_text(root, sha))]
+        problems += [f"{short} {p}" for p in (added_words(root, sha, patterns, shared) if sha in unpublished else ())]
     return problems

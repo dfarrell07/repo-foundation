@@ -7,7 +7,8 @@ Two parts that share this module:
   `published`, by the push and CI scan. It refuses a secret-shaped value on any line, and a sealed word on the kept lines (a path
   into a folder of unsealed data (by shape), the approval store, a path to an identity or key file, a word from policy.toml `[scan]
   words` or an untracked list of this computer, guard.words_files). Findings name the kind and the line, never the matched text.
-- `word_files(root, paths, words)`: the words of these untracked lists in the tracked files, for `make check` and the commit hook.
+- `word_files(root, paths, words)`: the words of these untracked lists in the tracked files, for `make check` and the commit hook; the push
+  hook looks for them in the files of each commit (history.py).
 Standard library only."""
 
 import os
@@ -74,39 +75,51 @@ def one_form(text):
     return unicodedata.normalize("NFC", text)
 
 
+def word_patterns(words):
+    """What file_words looks for: [(the parts of a word, its pattern)]."""
+    parted = ([part for part in re.split(BETWEEN, one_form(word)) if part] for word in sorted(words, key=len, reverse=True))
+    return [([part.casefold() for part in parts], re.compile(WORD_LEFT + GAP.join(map(re.escape, parts)) + WORD_RIGHT, re.I))
+            for parts in parted if parts]  # longest first, so that masking a name leaves no half of a phrase
+
+
+def mask(patterns, path):
+    """The path without the words in it, which are never repeated, and whether it holds one."""
+    name = shown = one_form(path)
+    for _, pattern in patterns:
+        shown = pattern.sub("***", shown)
+    return shown, shown != name
+
+
+def word_lines(patterns, path, raw):
+    """The numbers of the lines of a file (`raw`: its bytes) on which one of the words starts."""
+    if path.lower().endswith(".age"):
+        return []  # ciphertext: a short word is there by chance
+    if b"\0" in raw:  # a photo or a PDF: only the text in it, for the same reason
+        raw = b"\n".join(re.findall(rb"[ -~]{8,}", raw))
+    text = one_form(raw.decode(errors="replace"))
+    folded, lines = text.casefold(), set()
+    for parts, pattern in patterns:
+        if all(part in folded for part in parts):  # a tenth of the time of the pattern
+            line, seen = 1, 0
+            for hit in pattern.finditer(text):
+                line, seen = line + text.count("\n", seen, hit.start()), hit.start()
+                lines.add(line)
+    return sorted(lines)
+
+
 def word_files(root, paths, words):
-    """Problems for the repo-relative `paths`, read under `root`: a name or a text that holds one of the words, which is never repeated."""
-    patterns = []
-    for word in sorted(words, key=len, reverse=True):  # longest first, so that masking a name leaves no half of a phrase
-        if parts := [part for part in re.split(BETWEEN, one_form(word)) if part]:
-            patterns.append(([part.casefold() for part in parts],
-                             re.compile(WORD_LEFT + GAP.join(map(re.escape, parts)) + WORD_RIGHT, re.I)))
-    out = []
+    """Problems for the repo-relative `paths`, read under `root`: a name or a text that holds one of the words."""
+    patterns, out = word_patterns(words), []
     for path in sorted(paths) if patterns else ():
-        name = shown = one_form(path)
-        for _, pattern in patterns:
-            shown = pattern.sub("***", shown)
-        if shown != name:
+        (shown, named), file = mask(patterns, path), Path(root) / path
+        if named:
             out.append(f"{shown}: the file name holds a private word")
-        file = Path(root) / path
-        if path.lower().endswith(".age"):
-            continue  # ciphertext: a short word is there by chance
         try:
             raw = os.fsencode(os.readlink(file)) if file.is_symlink() else file.read_bytes() if file.is_file() else b""
         except OSError as err:
             out.append(f"{shown}: cannot be read ({err.strerror})")
             continue
-        if b"\0" in raw:  # a photo or a PDF: only the text in it, for the same reason
-            raw = b"\n".join(re.findall(rb"[ -~]{8,}", raw))
-        text = one_form(raw.decode(errors="replace"))
-        folded, lines = text.casefold(), set()
-        for parts, pattern in patterns:
-            if all(part in folded for part in parts):  # a tenth of the time of the pattern
-                line, seen = 1, 0
-                for hit in pattern.finditer(text):
-                    line, seen = line + text.count("\n", seen, hit.start()), hit.start()
-                    lines.add(line)
-        out += [f"{shown}:{line}: a private word" for line in sorted(lines)]
+        out += [f"{shown}:{line}: a private word" for line in word_lines(patterns, path, raw)]
     return out
 
 

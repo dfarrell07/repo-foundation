@@ -40,9 +40,10 @@ for a person at a terminal (`docs/keys-runbook.md`). The rest:
 ## Private words
 
 `~/.config/foundation/scan-words` has the words that no project of this computer may publish, one per line: names, a street, devices. A person writes
-it, since `policy.toml` is published itself; a word for one project only goes into the `.git/info/scan-words` of its clone. The guard, the commit
-and push hooks and, unless the files of the project are private, `make check` (names and contents of tracked files) look for them as whole
-words and never show one. CI has no such list. A word that everybody may read, as `alarm code`, goes into `[scan] words` of `policy.toml`: CI has that one.
+it, since `policy.toml` is published itself; a word for one project only goes into the `.git/info/scan-words` of its clone. The guard and the
+commit and push hooks look for them as whole words and never show one: in what is sent out and, unless the files of the project are private,
+in each file and file name but the shared ones (`make check` too). CI has no such list. A word that everybody may read, as `alarm code`, goes
+into `[scan] words` of `policy.toml`: CI has that one.
 
 ## Text that names such a thing
 

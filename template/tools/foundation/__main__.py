@@ -107,11 +107,22 @@ def scan_words(root=ROOT):
     return guard.protected_words(policy.load(Path(root) / "policy.toml")) + guard.words_kept_here(root)
 
 
+def file_words(root=ROOT):
+    """The private words that may stand in no file: CI has no list of them, so this protects what leaves a computer that has one."""
+    return [] if policy.answers()["private_files"] else guard.words_kept_here(root)
+
+
+def shared_files(root=ROOT):
+    """Everybody may read them in repo-foundation, and nobody can take a word out of them here."""
+    return {".foundation-managed", "foundation.manifest", *drift.listed(root, ".foundation-managed")}
+
+
 def report_range(base, head, main, remote=None):
     """Scan the commits of base..head, and compare their bundles with those of `main`, where the range goes in the end."""
     lost = []
     try:
-        problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
+        problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote, file_words(),
+                                      shared_files())
         touched = history.commits(ROOT, base, head, remote, history.BUNDLE_FILES)
         problems += history.stale_bundles(ROOT, main, touched, head)
         lost = history.lost_bundles(ROOT, main, head, history.merge_bases(ROOT, main, head), retired_units())
@@ -432,8 +443,7 @@ def cmd_check(args):
     problems += [f"{p}: holds {kind} (remove it from git history and replace it)" for p, kind in scan.secret_files(root, tracked)]
     if policy.answers()["sealed"]:  # elsewhere no such file may be tracked at all
         problems += seal.stray_files(tracked, seal.units_dir(root))
-    if not policy.answers()["private_files"]:  # CI has no list of words: this protects what leaves a computer that has one
-        problems += scan.word_files(root, tracked, guard.words_kept_here(ROOT))
+    problems += scan.word_files(root, set(tracked) - shared_files(root), file_words())
     if not policy.violations(["any/file.unlisted"], files):
         problems.append("policy.toml: [files] allow lets every file in: name the kinds that belong here")
     warnings = warn_all(root)
