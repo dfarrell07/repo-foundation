@@ -79,11 +79,17 @@ class Owned(unittest.TestCase):
         own["permissions"] = {"allow": ["Bash(ls:*)"], "deny": ["Read(/mine)", *own["permissions"]["deny"]]}
         own["hooks"]["PreToolUse"].insert(0, {"matcher": "Bash", "hooks": []})
         self.assertEqual(self.problems(own), [])
+        for rule in ("*", "Bash", "Bash(*)", "Bash(:*)", "Bash( * )", "PowerShell(**)", "Bash(bash:*)", "Bash(sh -c:*)", "Bash(sudo *)"):
+            own["permissions"]["allow"] = ["Bash(ls:*)", rule]
+            [problem] = self.problems(own)
+            self.assertIn(f'"{rule}" allows every command', problem)
+        own["permissions"]["allow"] = ["Bash(make:*)", "Bash(git *)", "Bash(bash scripts/x.sh)", "Bash(shellcheck:*)", "Read", "Edit(docs/**)", "mcp__x__*"]
+        self.assertEqual(self.problems(own), [])
         own["hooks"]["PreToolUse"][1]["matcher"] = "Bash"  # the guard no longer sees every tool
         self.assertIn("guard.py", self.problems(own)[0])
         for off in ({"disableAllHooks": True}, {"permissions": {**own["permissions"], "defaultMode": "plan"}}):
             self.assertIn("is not for a project to set", self.problems({**json.loads(self.shared), **off})[0])
-        for broken in ("", "[]", "{", '{"permissions": []}', '{"hooks": {"PreToolUse": "x"}}', '{"permissions": {"deny": {}}}'):
+        for broken in ("", "[]", "{", '{"permissions": []}', '{"hooks": {"PreToolUse": "x"}}', '{"permissions": {"deny": {}}}', '{"permissions": {"allow": "Bash"}}'):
             self.assertIn("cannot be read", self.problems(broken)[0], broken)
         (self.tmp / ".claude" / "settings.json").unlink()
         self.assertIn("cannot be read", self.owned.settings_problems(self.tmp)[0])

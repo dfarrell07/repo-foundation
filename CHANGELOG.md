@@ -51,7 +51,8 @@ Newly allowed:
   `private` and `unlocked/human/`, but no other sealed folder, key file or config folder.
 
 Newly refused by the gate, the commit hook and CI:
-- `.claude/settings.json` without one of the shared entries, or with `defaultMode` or `disableAllHooks`.
+- `.claude/settings.json` without one of the shared entries, or with `defaultMode`, `disableAllHooks` or a permission for every
+  command (`Bash`, `Bash(*)`, `Bash(bash:*)`).
 - A recipe in the `Makefile` for a target of `foundation.mk`, as `test:`: make leaves it out, so those tests never ran. Call it `my-test`
   and add the line `test: my-test`.
 - A `units_dir` in `policy.toml` that is not the one in `.copier-answers.yml`: the deny rules protect the other folder.

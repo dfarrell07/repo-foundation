@@ -14,6 +14,8 @@ SETTINGS = ".claude/settings.json"
 BLOCK = re.compile(r"^(?:#|<!--) foundation: shared\b.*?^(?:#|<!--) foundation: end\b[^\n]*\n", re.MULTILINE | re.DOTALL)
 RULE = re.compile(r"([^#:=]+):(?!:*=)([^=;]*;)?")  # its targets, and whether a recipe follows in the same line
 OFF_SWITCHES = {"defaultMode", "disableAllHooks"}
+# Permissions for any command at all: `*`, `Bash`, `Bash(*)`, and any command behind a shell or sudo
+OPENS_ALL = re.compile(r"\*+|(?:Bash|PowerShell|Monitor)(?:\([\s:*]*\))?|Bash\((?:(?:ba|z)?sh|eval|sudo)(?: -\w+)?[\s:]*\*\)")
 
 
 def block(path):
@@ -31,11 +33,13 @@ def parts(settings):
 
 
 def settings_problems(root):
-    """What the project's agent settings lack of the template's entries, a key that would switch these off, and rules for another folder of
-    sealed data than the project's."""
+    """What the project's settings lack of the template's entries, a key that would switch these off, a permission for every command, and
+    rules for another folder of sealed data than the project's."""
     shared, keys = json.loads(Path(__file__).with_name("settings.json").read_text()), set()
     try:
-        mine = parts(json.loads((Path(root) / SETTINGS).read_text(), object_hook=lambda table: keys.update(table) or table))
+        settings = json.loads((Path(root) / SETTINGS).read_text(), object_hook=lambda table: keys.update(table) or table)
+        mine, allowed = parts(settings), [] + settings.get("permissions", {}).get("allow", [])  # a TypeError where it is no list
+        opening = [rule for rule in allowed if OPENS_ALL.fullmatch(rule)]
     except (OSError, ValueError, AttributeError, TypeError) as e:
         return [f"{SETTINGS}: cannot be read as agent settings ({type(e).__name__})"]
     policy = Path(root) / "policy.toml"
@@ -47,6 +51,8 @@ def settings_problems(root):
                "changes all of them by a pull request (not once there is sealed data)"] if other else []),
             *(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
               for part, entries in parts(shared).items() for entry in entries if entry not in mine.get(part, [])),
+            *(f"{SETTINGS}: {json.dumps(rule)} allows every command: name the programs that need no question, as `Bash(make gate)`"
+              for rule in opening),
             *(f"{SETTINGS}: {key} is not for a project to set" for key in sorted(keys & OFF_SWITCHES))]
 
 

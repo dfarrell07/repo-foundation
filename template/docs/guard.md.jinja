@@ -88,6 +88,6 @@ while an agent program runs{% else %}file permissions and the OS account{% endif
 
 The guard and this page are shared files: change them in repo-foundation, where their tests are. A harmless command that is refused by mistake is a
 fix there. The project owns `.claude/settings.json`. An update puts the entries of `tools/foundation/settings.json` into it, and `make check` fails
-while one is missing or when the file sets `disableAllHooks` or `defaultMode`.
+while one is missing, when the file sets `disableAllHooks` or `defaultMode`, or when it allows every command (`Bash(*)`).
 
 Claude Code's own sandbox is not switched on: `sandbox-trial.md` in repo-foundation's docs says what it would add and what keeps it off.
