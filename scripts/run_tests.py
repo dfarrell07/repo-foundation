@@ -1,6 +1,6 @@
 """Run the tests side by side, each in a process of its own: a few of them run a project's whole gate, one after another too long for CI.
 
-    make test    or for some: .venv/bin/python scripts/run_tests.py <part of a test's name> ...
+    make test    or for some: .venv/bin/python scripts/run_tests.py <part of a test's name> ...  (engine/ for all of the engine's)
 
 tests/ holds the template's own tests. tests/engine/ holds those of the engine, which judge the project that they lie in: they run in a
 project rendered from this working tree, here and not in each project, where CI proves the engine's files to be a release's.
@@ -58,7 +58,7 @@ def main(wanted):
         sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
         homes = (ROOT, rendered(Path(tmp).resolve()))
         found = [(home, name) for home in homes for name in names(unittest.TestLoader().discover(str(home / "tests")))
-                 if not wanted or any(part in name for part in wanted)]
+                 if not wanted or any(part in ("" if home == ROOT else "engine/") + name for part in wanted)]
         failed = [(name, output) for name, output in pool.map(run, found) if output]
     for name, output in failed:
         print(f"{name}\n{output}", file=sys.stderr)

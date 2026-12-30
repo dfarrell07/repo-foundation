@@ -56,6 +56,7 @@ The engine is shorter. What a project can notice:
   engine's tests needed, is not installed there any more. `make lint` fails in CI when `shellcheck` is missing.
 - `launch.py` finds only the `tools` folder of the repository, no other file at its top (a project that imports one from there moves it under
   `tools/`), and no longer runs `tools/__init__.py`. Code that starts Python processes with `multiprocessing` needs the `fork` method there. A tracked `.venv/` is refused. make never rebuilds the `Makefile` from a `Makefile.sh`.
+- The monthly workflow audits only the packages that the project pins itself.
 
 Sealing:
 - While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass; before, they failed. The removed key opens

@@ -259,7 +259,7 @@ class Render(unittest.TestCase):
         self.assertIn("cancel-in-progress: true", ci)
         self.assertIn("github.event_name == 'pull_request' && github.ref || github.sha }}\n", ci)  # a push to main is never cancelled
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
-        for needle in ("schedule:", "workflow_dispatch:", "pip-audit", "macos-latest", "make gate"):
+        for needle in ("schedule:", "workflow_dispatch:", "pip-audit"):
             self.assertIn(needle, monthly)
         for flow in (ci, monthly):
             self.assertNotIn("paths-ignore", flow)
@@ -948,12 +948,11 @@ class Render(unittest.TestCase):
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
 
-    def test_workflows_agree_with_the_engine(self):
+    def test_each_pin_is_audited_where_it_is_set(self):
         dest = self.copy("demo", project_name="demo")
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
-        for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
-            self.assertRegex(monthly, rf"pip-audit [^\n]*--disable-pip -r {re.escape(pinned)} \|\|")  # alone: two files may differ in a pin
-        self.assertIn("fetch-depth: 0", monthly.split("  gate-macos:", 1)[1])  # make check reads the history of a bundle whose keys changed
+        self.assertEqual(re.findall(r"pip-audit .* -r (\S+)", monthly), ["requirements-dev.txt"])  # the project's own; the shared pins:
+        self.assertIn("in requirements-dev.txt template/requirements-*.txt; do", (ROOT / ".github" / "workflows" / "monthly.yml").read_text())
 
     def test_drift_rerender_refuses_a_local_template_source(self):
         dest = self.copy("demo", project_name="demo")
@@ -1408,7 +1407,13 @@ class HouseScanCompat(unittest.TestCase):
         self.assertEqual(self.scan.scan_text("name: front door\ncount: 3\n"), [])
 
     def test_aggregate_job_fails_unless_every_needed_job_succeeded(self):
-        workflow = (ROOT / "template" / ".github" / "workflows" / "ci.yml").read_text()
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        jobs = yaml.safe_load(workflow)["jobs"]
+        last = jobs.pop("all-checks-pass")
+        self.assertEqual((last["name"], last["if"], last["needs"]), ("All Checks Pass", "always()", list(jobs)))
+        parts = re.search(r"run_tests\.py (.+)", jobs["macos"]["steps"][-1]["run"])[1].split()
+        for part in parts[1:]:  # a renamed test would drop out of the macOS job without a word
+            self.assertTrue([name for name in dir(Render) if part in name], part)
         script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.DOTALL).group(1)
         script = "\n".join(line[10:] for line in script.splitlines())
         for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):

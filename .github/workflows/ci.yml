@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gate:
-    name: All Checks Pass
+  linux:
+    name: Linux
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0  # the update test renders the v0.5.0 tag
+          fetch-depth: 0  # the update tests render old releases
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -36,8 +36,47 @@ jobs:
           done
       - name: Install age for the sealed-bundle tests
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age
-      - name: Install and run the gate
+      - name: Install and run the tests
         run: |
           python -m venv .venv
           .venv/bin/pip install --quiet --require-hashes -r requirements-dev.txt
           make test
+
+  macos:  # owners seal and unlock on Macs: other file system rules, an older make and bash, and BSD tools
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install age and shellcheck
+        run: brew install --quiet age shellcheck
+      - name: Install and run the engine's tests and a project's gate
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt
+          .venv/bin/python scripts/run_tests.py engine/ passes_its_own_gate runs_the_projects_own_tests
+
+  all-checks-pass:
+    name: All Checks Pass
+    if: always()
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "a required job finished as: $result" >&2; exit 1; }
+          done
