@@ -1049,11 +1049,14 @@ class Render(unittest.TestCase):
         wt = dest / ".claude" / "worktrees" / "wt"
         sh(["git", "worktree", "add", "-q", str(wt)], dest)
         sh(["make", "gate"], wt)
-        for given, seals in (([], ".venv/bin/python"), ([f"PY={sys.executable}"], sys.executable)):
-            for target in ("seal", "unlock", "approve", "remove-key"):
-                self.assertTrue(sh(["make", "-n", target, "B=human", *given], wt).stdout.startswith(f"{seals} -I -P -S "), target)
+        steps = ("seal", "unlock", "approve", "remove-key")
+        for target in steps:
+            self.assertIn(f"run in the main checkout: {dest}.", sh(["make", target], wt, check=False).stderr)
+            self.assertTrue(sh(["make", "-n", target, f"PY={sys.executable}"], wt).stdout.startswith(f"{sys.executable} -I -P -S "), target)
         (wt / ".venv" / "bin").mkdir(parents=True)
         (wt / ".venv" / "bin" / "python").symlink_to(sys.executable)
+        for target in steps:
+            self.assertTrue(sh(["make", "-n", target], wt).stdout.startswith(".venv/bin/python -I -P -S "), target)
         self.assertTrue(sh(["make", "-n", "check"], wt).stdout.startswith(".venv/bin/python "))
         env = {**os.environ, "PY": "/other/python"}  # as before
         self.assertIn("/other/python", subprocess.run(["make", "-n", "seal"], cwd=wt, env=env, capture_output=True, text=True, check=True).stdout)
@@ -1079,6 +1082,8 @@ class Render(unittest.TestCase):
 
     def test_only_a_typed_1_gives_up_data_or_reaches_other_projects(self):
         dest = self.copy("demo", project_name="demo")
+        (dest / ".venv" / "bin").mkdir(parents=True)
+        (dest / ".venv" / "bin" / "python").symlink_to(sys.executable)
         for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("approve", "reseal", "remove-key", "add-keys"))):
             for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
                 with self.subTest(target=target, typed=typed, exported=exported):
