@@ -245,10 +245,10 @@ class Update(NamedTuple):
     dropped: list  # shared files and blocks that the project had edited: they are the release's again, or gone with it
 
 
-def update(root, ref=None, carry_over=owned.carry_over):
+def update(root, ref=None, carry_over=owned.carry_over, changed=()):
     """`copier update` to `ref`, or to the newest release, on a clean tree, then the release's part in the files that copier leaves alone
-    (owned.py). A shared file is the release's afterwards, whatever the project had changed in it; with the pinned release as `ref` that is
-    all that happens. It changes the working tree only: review it and commit it yourself."""
+    (owned.py). A shared file is the release's afterwards, whatever the project had changed in it; with the pinned release as `ref` and no
+    `changed` answers (`question=answer`) that is all that happens. It changes the working tree only: review it and commit it yourself."""
     answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
     src, pinned = answers.get("_src_path"), answers.get("_commit")
     check_source(src, pinned)
@@ -270,8 +270,8 @@ def update(root, ref=None, carry_over=owned.carry_over):
                   if not (mine := Path(root) / where.get(rel, rel)).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
         blocks = {rel: found for rel in owned.BLOCKS if (found := owned.block(Path(root) / rel)) not in (None, owned.block(old / rel))}
         removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
-        cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref]
-        if ref != pinned:
+        cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref, *(f"-d{a}" for a in changed)]
+        if ref != pinned or changed:
             if subprocess.run(cmd, cwd=root, check=False).returncode:
                 raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
             new = fresh_render(root, Path(tmp) / "new")

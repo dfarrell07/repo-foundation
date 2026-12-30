@@ -1,4 +1,4 @@
-.PHONY: install test new-project rehearse update-projects project-settings
+.PHONY: install test new-project rehearse update-projects change-answers project-settings
 
 install: ## venv with the pinned copier
 	python3 -m venv .venv
@@ -7,7 +7,7 @@ install: ## venv with the pinned copier
 test: ## the template's tests, and the engine's in a rendered project
 	.venv/bin/python scripts/run_tests.py
 
-new-project: ## make a project from the newest release, here and on GitHub: NAME=car [PUBLIC=1] [OWNER=...] [<question of copier.yml>=<answer>]
+new-project: ## make a project from the newest release, here and on GitHub: NAME=car sealed=true|false private_files=true|false [PUBLIC=1] [OWNER=...] [...]
 	.venv/bin/python scripts/new_project.py $(MAKEOVERRIDES)
 
 rehearse: ## try the last commit, or a local tag, on every project before the tag is pushed: [V=v0.5.9] [REPO=owner/name]
@@ -15,6 +15,9 @@ rehearse: ## try the last commit, or a local tag, on every project before the ta
 
 update-projects: ## open a pull request with the newest release in each project that lacks it: [NOW=1] [DRY_RUN=1]
 	.venv/bin/python scripts/update_projects.py $(if $(filter 1,$(NOW)),--now) $(if $(filter 1,$(DRY_RUN)),--dry-run)
+
+change-answers: ## change what a project answered to the questions of copier.yml, by a pull request in it: NAME=car <question>=<answer>
+	.venv/bin/python scripts/change_answers.py $(MAKEOVERRIDES)
 
 project-settings: ## show where the GitHub settings of this repository and each project differ from the design, and add what is missing: [APPLY=1]
 	.venv/bin/python scripts/project_settings.py $(if $(filter 1,$(APPLY)),--apply)

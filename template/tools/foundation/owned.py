@@ -57,10 +57,12 @@ def settings_problems(root):
     except (OSError, ValueError, AttributeError, TypeError) as e:
         return [f"{SETTINGS}: cannot be read as agent settings ({type(e).__name__})"]
     policy = Path(root) / "policy.toml"
-    units = tomllib.loads(policy.read_text()).get("repo", {}).get("units_dir", "units") if policy.is_file() else None
+    repo = tomllib.loads(policy.read_text()).get("repo", {}) if policy.is_file() else {"units_dir": ""}
+    units = repo.get("units_dir", "units")
     other = units and f"Edit(/{units}/*/sealed/**)" not in shared["permissions"]["deny"]
-    return [*([f"policy.toml: [repo] units_dir is {units!r}, but the deny rules and the shared pages are for another folder: write it into "
-               ".copier-answers.yml too, commit, and make foundation-update V=<the release that _commit names there>"] if other else []),
+    return [*([f"policy.toml: [repo] units_dir is {units!r}, but the deny rules and the shared pages are for another folder: put the "
+               f"old name back here, then `make change-answers NAME={repo.get('name', '')} units_dir={units}` in repo-foundation "
+               "changes all of them by a pull request (not once there is sealed data)"] if other else []),
             *(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
               for part, entries in parts(shared).items() for entry in entries if entry not in mine.get(part, [])),
             *(f"{SETTINGS}: {key} is not for a project to set" for key in sorted(keys & OFF_SWITCHES))]

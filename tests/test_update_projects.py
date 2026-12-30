@@ -648,6 +648,56 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual((sh(["git", "for-each-ref"], demo).stdout, self.pulls()), (refs, []))
         self.assertIn("not the newest release", self.run_script("v0.0.1", str(demo), script="rehearse.py", code=1))
 
+    def test_another_answer_comes_by_a_pull_request_that_says_whether_it_loosens(self):
+        def change(name, *words, code=0):
+            return self.run_script(f"NAME={name}", *words, script="change_answers.py", code=code)
+
+        def edit(work):
+            policy = (work / "policy.toml").read_text()
+            net = policy.index("[net]")
+            policy = policy[:net] + policy[net:].replace("allow = []", 'allow = ["example.org"]')
+            (work / "policy.toml").write_text(policy.replace("github = []", 'github = ["ada"]').replace("deny = []", 'deny = ["*.mine"]'))
+        demo = self.project("demo", edit)
+        self.assertIn("opened https://", change("demo", "sealed=true", "owners=ada, bob", "units_dir=trips"))
+        [pull] = self.pulls()
+        self.assertEqual((pull["head"]["ref"], pull["base"]), ("change-answers", "main"))
+        self.assertIn("\nLoosens: no\n", pull["body"])
+        self.assertNotIn("\n- ", pull["body"])  # no edit that nobody made, nothing left to do by hand
+        self.assertIn("is open: merge or close it first", change("demo", "sealed=true", code=1))
+        self.merge(demo, "change-answers")
+        self.edit_pulls(state="closed", merged_at="2026-01-01T00:00:00Z")
+        policy = tomllib.loads(self.show(demo, "main", "policy.toml"))
+        self.assertEqual((policy["keys"]["owners"], policy["repo"]["units_dir"], policy["repo"]["github"], policy["net"]["allow"],
+                          policy["files"]["deny"]), (["ada", "bob"], "trips", ["ada"], ["example.org"], ["*.mine"]))
+        work = self.tmp / "work"
+        sh(["git", "clone", "-q", str(demo), str(work)], self.tmp)
+        sh(["make", "gate", f"PY={sys.executable}"], work)
+        self.assertIn("First setup", (work / "docs" / "keys-runbook.md").read_text())
+        self.assertEqual(self.run_script(), "")  # the shared files are those of the release with these answers
+
+        change("demo", "private_files=false", "owners=ada")
+        self.assertIn("\nLoosens: yes, private_files was true and is false; owners was ada, bob and is ada\n", self.pulls()[1]["body"])
+        self.edit_pulls(state="closed")
+        change("demo", "private_files=false", "unit_word=trip")  # a closed one is written over
+        self.edit_pulls(state="closed")
+        change("demo", "unit_word=trip")
+        self.assertIn("\nLoosens: no\n", self.pulls()[3]["body"])
+        self.edit_pulls(state="closed")
+        self.assertIn("has these answers already", change("demo", "sealed=true", code=1))
+        self.assertIn("does not ask me/demo for colour", change("demo", "colour=red", code=1))
+        self.assertIn("project_name names files", change("demo", "project_name=x", code=1))
+        self.assertIn("me/none is no project of this template", change("none", "sealed=true", code=1))
+        self.assertIn("make change-answers NAME=", change("demo", code=1))
+        self.change_by_hand(demo, "main", path="README.md")
+        (work / "trips" / "a" / "sealed").mkdir(parents=True)
+        (work / "trips" / "a" / "sealed" / "human.age").write_text("x")
+        sh(["git", "add", "-A"], work)
+        sh(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x", "--no-verify"], work)
+        sh(["git", "push", "-q", "--force", "origin", "HEAD:main"], work)
+        for word in ("units_dir=places", "sealed=false"):
+            self.assertIn("me/demo holds sealed data in trips/", change("demo", word, code=1))
+        self.assertEqual(len(self.pulls()), 4)
+
     def test_a_new_project_is_one_command_that_can_be_repeated_until_it_is_done(self):
         def make(*words, code=0):
             done = subprocess.run(["make", "-s", "new-project", *words], cwd=self.tpl, capture_output=True, text=True, check=False,

@@ -21,6 +21,9 @@ published, sealed to the owners' YubiKeys and closed to agents. `private_files`:
 push to a public repository is refused (always false with `PUBLIC=1`). The others are in [copier.yml](copier.yml) and have defaults. What the
 owner named for the start goes into `policy.toml` at once: `file_kinds="*.csv *.pdf"`, `hosts="example.org"`, `websearch=true`.
 
+`make change-answers NAME=car sealed=true` changes an answer later: it opens a pull request in the project that has everything the other
+answer brings, and says whether that loosens anything.
+
 On a free account a private repository has about 2,000 minutes of CI a month; a run takes about three.
 
 By hand: `copier copy --trust gh:dfarrell07/repo-foundation car` (copier 9.6 or newer; `--trust` lets its task run code, so only for this

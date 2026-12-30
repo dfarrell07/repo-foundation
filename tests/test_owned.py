@@ -87,6 +87,7 @@ class Owned(unittest.TestCase):
             found = self.problems(self.shared)
             self.assertEqual(len(found), problems, found)
         self.assertIn("units_dir is 'cars', but the deny rules", found[0])
+        self.assertIn("put the old name back here, then `make change-answers NAME=demo units_dir=cars`", found[0])  # the hook refuses the rest
 
     def test_make_check_fails_without_a_shared_deny_rule(self):
         settings = self.dest / ".claude" / "settings.json"

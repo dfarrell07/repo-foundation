@@ -243,7 +243,7 @@ def this_week(root, name, template, pinned, release):
     return last
 
 
-def take(root, release):
+def take(root, release, changed=()):
     """Update the clone at `root`: what drift.update says, what the one move of an old project leaves to look over, and which of its files
     name what is gone."""
     moved, names = [], []
@@ -252,7 +252,7 @@ def take(root, release):
         done = first_move.carry_over(*folders, moved)
         names.extend(gone(*folders))
         return done
-    return drift.update(root, release, carry_over), moved, names
+    return drift.update(root, release, carry_over, changed), moved, names
 
 
 def offer(root, repo, answers, template, release, pull, dry_run):
