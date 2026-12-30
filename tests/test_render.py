@@ -885,6 +885,17 @@ class Render(unittest.TestCase):
         sh(["make", "install", f"PYTHON={new}"], dest, check=False)
         self.assertEqual(log.read_text().splitlines()[-1], "-m venv .venv")
 
+    def test_a_variable_does_not_give_the_hooks_the_python_of_another_repository(self):
+        dest, other = self.hook_project(), self.tmp / "other"
+        (other / ".venv" / "bin").mkdir(parents=True)
+        git_init(other)
+        (other / ".venv" / "bin" / "python3").symlink_to(shutil.which("true"))
+        (dest / "private").mkdir()
+        (dest / "private" / "a.md").write_text("x\n")
+        sh(["git", "add", "-f", "private/a.md"], dest)
+        done = self.commit(dest, "Docs: a clean message", env={"DEMO_REPO": str(other)})
+        self.assertIn("private/a.md: denied by policy", done.stderr)
+
     def test_hooks_fail_closed_without_a_venv(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
