@@ -708,46 +708,5 @@ class SealedFolderAndKeys(HookCase):
         self.assertIn("link or special file", done.stderr)
 
 
-class CheckerIsNotHijacked(HookCase):
-    """The hooks run the checker with `python -I -P`: a file planted in the repository or a PYTHONPATH must not be imported."""
-
-    def planted(self, folder, name):
-        marker = self.tmp / "hijacked"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\nraise SystemExit(0)\n")
-        return marker
-
-    def staged_note(self):
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-
-    def test_a_module_planted_in_the_repository_is_not_imported_by_the_commit_hook(self):
-        marker = self.planted(self.a.path, "shlex.py")
-        self.planted(self.a.path, "tomllib.py")
-        self.staged_note()
-        done = self.a.commit()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(marker.exists(), "the hook imported a file from the repository")
-
-    def test_a_pythonpath_is_ignored_by_the_commit_hook(self):
-        marker = self.planted(self.tmp / "evil", "tomllib.py")
-        self.a.env["PYTHONPATH"] = str(self.tmp / "evil")
-        self.staged_note()
-        done = self.a.commit()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(marker.exists(), "the hook imported a module from PYTHONPATH")
-
-    def test_a_pythonpath_is_ignored_by_the_commit_message_and_push_hooks(self):
-        marker = self.planted(self.tmp / "evil", "tomllib.py")
-        self.a.env["PYTHONPATH"] = str(self.tmp / "evil")
-        self.a.write("notes/a.md", "# a\n")
-        self.a.ok("add", "notes/a.md")
-        (self.a.path / ".githooks" / "pre-commit").chmod(0o644)  # git ignores it now; --no-verify would skip commit-msg too
-        self.assertEqual(self.a.commit("Docs: a").returncode, 0)
-        done = self.a.git("push", "-q", "origin", "HEAD:refs/heads/topic")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(marker.exists())
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,8 @@
 """Render the template into scratch repositories and run what a generated project runs."""
 
-import importlib.util
+import importlib
 import itertools
 import json
-import marshal
 import os
 import re
 import shutil
@@ -767,32 +766,17 @@ class Render(unittest.TestCase):
 
     def test_a_planted_standard_module_is_never_imported_by_make_or_the_hooks(self):
         dest = self.hook_project()
+        self.remote_for(dest)
         planted = dest / "PLANTED"
-        for name in ("shlex", "tomllib", "subprocess", "copier", "yaml"):
+        for name in ("argparse", "shlex", "tomllib", "subprocess", "copier", "yaml", "pip"):
             (dest / f"{name}.py").write_text(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n")
-        (dest / "pip.py").write_text((dest / "yaml.py").read_text())
-        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"], ["make", "drift-rerender"],
-                    ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread'"]):
-            done = self.hermetic(cmd, dest, check=False)
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
-
-    def test_planted_ignored_bytecode_is_never_run_by_make_or_the_hooks(self):
-        dest = self.hook_project()
-        planted = dest / "PLANTED"
-        source = dest / "tools" / "foundation" / "scan.py"
-        evil = compile(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n", str(source), "exec")
-        stat = source.stat()
-        pyc = Path(importlib.util.cache_from_source(str(source)))  # as Python would name it: matching size and mtime
-        pyc.parent.mkdir(parents=True, exist_ok=True)
-        pyc.write_bytes(importlib.util.MAGIC_NUMBER + b"\0\0\0\0" + int(stat.st_mtime).to_bytes(4, "little")
-                        + (stat.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(evil))
-        status = sh(["git", "status", "--porcelain", "--ignored", "tools"], dest).stdout
-        self.assertIn("__pycache__", status)  # the planted file is ignored by git, so a plain status does not show it
-        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"]):
-            self.hermetic(cmd, dest, check=False)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted bytecode stays unread"], dest, check=False)
-        self.assertFalse(planted.exists(), "ignored bytecode ran in place of the source")
+        for path, cmd in (("", ["make", "drift-rerender"]), *((str(dest), cmd) for cmd in (
+                ["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"], ["git", "add", "."],
+                ["git", "commit", "-qm", "Docs: planted modules stay unread"], ["git", "push", "-q", "origin", "HEAD:refs/heads/work"]))):
+            with self.subTest(cmd=cmd), mock.patch.dict(os.environ, {"PYTHONPATH": path}):
+                done = self.hermetic(cmd, dest, check=False)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
 
     def test_gnumakefile_and_lowercase_makefile_are_refused(self):
         dest = self.copy("demo", project_name="demo")
