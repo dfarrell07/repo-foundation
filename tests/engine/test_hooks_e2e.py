@@ -284,7 +284,8 @@ class PrePush(HookCase):
         self.assertEqual(self.push(None, "--no-verify").returncode, 0)  # the leak
         self.a.write("notes/a.md", "# a\n")
         self.a.ok("add", "notes/a.md")
-        self.assertEqual(self.a.commit().returncode, 0)
+        self.a.env["GIT_EDITOR"] = """w() { { echo "Docs: take it out"; cat "$1"; } > "$1.new" && mv "$1.new" "$1"; }; w"""
+        self.a.ok("commit", "-q", "-v")  # the editor shows the removed line too
         done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
 

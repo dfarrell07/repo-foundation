@@ -131,11 +131,14 @@ TRAILING = ".,;:!?)]}>\"'`"
 def message_lines(raw, published=False):
     """(number, text, kept) for every line: `kept` is false for comment lines and for everything after a scissors line, which git
     drops only with an editor or --cleanup=strip. Words and paths are checked on kept lines only; secret shapes on all lines.
-    A message that is already in a commit is `published`: what git dropped is gone, so every line that is there is kept."""
+    A message that is already in a commit is `published`: what git dropped is gone, so every line that is there is kept.
+    The diff that `git commit -v` puts after its scissors line is no message: git drops it, and the commit hook has read those files."""
     scissored = False
     out = []
     for number, line in enumerate(raw.splitlines(), 1):
         scissored = scissored or line.startswith("# ------------------------ >8")
+        if scissored and not published and line.startswith("diff --git "):
+            break
         out.append((number, line, published or (not scissored and not line.startswith("#"))))
     return out
 
