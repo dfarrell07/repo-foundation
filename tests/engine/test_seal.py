@@ -223,7 +223,7 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal.shutil, "rmtree", killed), self.assertRaises(KeyboardInterrupt):
             seal.lock(self.house, "human")
-        with self.assertRaises(seal.SealError):
+        with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
             seal.seal(self.house, "human", OWNERS)
         self.assertEqual((self.house / "sealed" / "human.age").read_bytes(), before)
         with self.assertRaises(seal.SealError) as caught:
@@ -237,7 +237,7 @@ class Bundles(unittest.TestCase):
         shutil.rmtree(self.human())
         self.assertFalse(seal.lock(self.house, "human"))
         self.make("only this")  # a new folder, not the bundle's content
-        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+        with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
             seal.seal(self.house, "human", OWNERS)
 
     def test_an_unlock_cut_short_after_a_copy_was_deleted_by_hand_is_not_sealed(self):
@@ -251,7 +251,7 @@ class Bundles(unittest.TestCase):
 
         with mock.patch.object(seal, "write_tree", side_effect=half), self.assertRaises(KeyboardInterrupt):
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+        with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
             seal.seal(self.house, "human", OWNERS)
 
     def test_unapproved_recipient_change_blocks_unlock(self):
@@ -824,7 +824,8 @@ class Bundles(unittest.TestCase):
         (self.human() / "other.yml").write_text("other")
         with self.assertRaises(seal.SealError) as caught:
             seal.seal(self.house, "human", OWNERS)
-        self.assertIn("changed since you unlocked", str(caught.exception))
+        self.assertIn("Do not seal it", str(caught.exception))
+        self.assertNotIn("FORCE", str(caught.exception))
         self.assertEqual(age_file.read_bytes(), before)
 
     def sealed_until(self, nth):
@@ -887,7 +888,7 @@ class Bundles(unittest.TestCase):
                 before = age_file.read_bytes()
                 shutil.rmtree(self.house / "unlocked")  # removed by hand, not by make lock
                 self.make("hand made")
-                with self.assertRaisesRegex(seal.SealError, "changed since you unlocked"):
+                with self.assertRaisesRegex(seal.SealError, "Do not seal it"):
                     seal.seal(self.house, "human", OWNERS)
                 self.assertEqual(age_file.read_bytes(), before)
 

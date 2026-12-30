@@ -829,6 +829,13 @@ def _settle(unit, name):
     return True
 
 
+def half_open(plain):
+    """What `seal` and `lock` say of a working copy that no finished unlock or seal vouches for. Not a word of FORCE=1: that would seal half
+    of the files in place of all of them."""
+    return (f"{plain.name}: files may be missing here (a lock or unlock was cut short, or the folder was made by hand). Do not seal it: "
+            "copy out any edits, make lock DISCARD=1, then make unlock")
+
+
 @locked
 def seal(unit, name, owners, force=False, identity=None):
     """Seal a bundle to the keys of its list. Returns whether there is something to commit: the working copy has other content than the
@@ -853,6 +860,8 @@ def seal(unit, name, owners, force=False, identity=None):
     if plain.is_dir():
         files = read_tree(plain)
         if age_path.exists() and not force and not any(line.endswith(":" + before) for line in _lines(stamp)):
+            if not stamp.exists():
+                raise SealError(half_open(plain))
             raise SealError(
                 f"{age_path.name} changed since you unlocked (a pull or a checkout?): sealing now would drop what it "
                 "gained. Copy your edits out, make lock DISCARD=1, unlock again, re-apply them, then seal (FORCE=1 overrides)"
@@ -964,8 +973,7 @@ def lock(unit, name, discard=False):
     if not discard:
         refuse_unmerged(unit, name)  # DISCARD=1 is the way out of a conflict, so only the plain lock refuses
     if not discard and not stamp.exists() and age_path.exists():
-        raise SealError(f"{plain.name}: files may be missing here (an earlier lock or unlock was cut short?). Do not seal it: copy out any "
-                        "edits, make lock DISCARD=1, then make unlock")
+        raise SealError(half_open(plain))
     if not discard and not in_step(stamp, files := read_tree(plain), age_path):
         if stamp.exists() and stamp.read_text().startswith(digest(files) + ":"):  # the copy is as it was unlocked or sealed last
             raise SealError(f"{plain.name} has no edit, but {age_path.name} is another one than it came from or went into (a pull or a "
