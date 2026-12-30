@@ -157,7 +157,7 @@ def check_recipients(name, entries, owners):
         problems.append(f"{name}: post-quantum (age1tagpq1..., age1pq1...) and classic keys in one list, which age refuses to seal to")
     for owner in owners:
         if not any(o == owner and kind == "primary" for o, kind, _ in entries):
-            problems.append(f"{name}: no primary key for {owner} (make add-yubikey OWNER={owner} KIND=primary)")
+            problems.append(f"{name}: no primary key for {owner} (make add-yubikey OWNER={owner})")
     if [kind for _, kind, _ in entries].count("recovery") not in (1, 2):  # two only while the recovery paper is being replaced (old + new)
         problems.append(f"{name}: one recovery key is required (make recovery-key; two only while replacing the paper)")
     problems += [f"{name}: unknown owner {o}" for o in sorted({o for o, kind, _ in entries if kind != "recovery"} - set(owners))]
@@ -1213,7 +1213,7 @@ def remove_key(root, key, owners, stays=False):
                 lines[_label_and_key(lines, spare[2])[0]] = f"# {who} primary"
                 note = f"promoted {who}'s spare to primary (enroll a new spare when you can)"
             else:
-                wanted = f"{who} has no other key in this list: add one first (make add-yubikey OWNER={who} KIND=primary"
+                wanted = f"{who} has no other key in this list: add one first (make add-yubikey OWNER={who}"
         left = check_recipients(name, parse_recipients("\n".join(lines)), owners)
         if wanted:
             refused.append(typed(f"{unit.name}/{name}: {wanted}, or make add-keys FROM=<a {UNIT_WORD} that has it>)", unit))

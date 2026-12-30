@@ -97,8 +97,8 @@ lock: ## UNIT= [B=human] [DISCARD=1]  remove the plain working copy
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums, into a folder of this project in DEST
 	$(F) backup "$(DEST)"
 
-add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human bundle, and inventory if the unit has it (person at the key)
-	$(F) add-yubikey "$(OWNER)" "$(KIND)"
+add-yubikey: ## UNIT= OWNER=  enroll a YubiKey, the first of an owner as primary, the next as spare, for the human bundle, and inventory if the unit has it (person at the key)
+	$(F) add-yubikey "$(OWNER)"
 
 add-keys: ## UNIT= (or ALL=1) FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
 	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)" $(everywhere)

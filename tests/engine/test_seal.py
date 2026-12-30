@@ -1361,7 +1361,7 @@ class Bundles(unittest.TestCase):
     def test_a_yubikey_from_its_enrolment_to_unlock(self):
         self.policy_with_owners()
         plug_in(self.tmp, "spare")
-        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        args = mock.Mock(unit="x", owner="alpha")
         [asked] = self.run_cli_step(cli.cmd_add_yubikey, args, [""])
         self.assertIn("Plug in only the key to enroll (alpha spare), then press Enter", asked)
         self.assertEqual(self.recipients_text().count("age1yubikey1"), 1)
@@ -1446,7 +1446,7 @@ class Bundles(unittest.TestCase):
     def test_a_key_that_a_failed_enrolment_left_on_the_yubikey_is_offered_before_a_new_one(self):
         self.policy_with_owners()
         plug_in(self.tmp, "spare")
-        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        args = mock.Mock(unit="x", owner="alpha")
 
         def slots():
             return len((self.tmp / "spare").read_text().split())
@@ -1485,7 +1485,7 @@ class Bundles(unittest.TestCase):
     def test_add_yubikey_writes_only_after_the_key_proved_itself(self):
         self.policy_with_owners()
         key = "age1yubikey1q" + "q" * 40
-        args = mock.Mock(unit="x", kind="spare", owner="alpha")
+        args = mock.Mock(unit="x", owner="alpha")
         events = []
         rec = self.house / "sealed" / "human.recipients"
         for patch in (mock.patch.object(seal, "unused_key", return_value=None), mock.patch.object(seal, "new_yubikey", return_value=(key, "x"))):
@@ -1568,7 +1568,7 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         self.with_inventory()
         plug_in(self.tmp, "spare")
-        self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", kind="spare", owner="alpha"), [""])
+        self.run_cli_step(cli.cmd_add_yubikey, mock.Mock(unit="x", owner="alpha"), [""])
         self.assertIn("# alpha spare\nage1yubikey1", self.recipients_text("human"))
         self.assertIn("# alpha spare\nage1yubikey1", self.recipients_text("inventory"))
         self.assertFalse(seal.approved(self.house, "inventory"))  # a changed list needs a new approval before unlock
@@ -1700,15 +1700,10 @@ class Bundles(unittest.TestCase):
         self.assertNotIn(key, self.recipients_text())
 
     def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
-        steps = (
-            (cli.cmd_add_yubikey, {"owner": "alpha", "kind": "backup"}, [], "a primary or a spare"),
-            (cli.cmd_add_yubikey, {"owner": "nobody", "kind": "spare"}, [], "unknown owner"),
-        )
         before = {p: p.read_bytes() for p in self.tmp.rglob("*") if p.is_file()}
-        for step, args, answers, said in steps:
-            with self.subTest(step=step.__name__, args=args), mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
-                with self.assertRaisesRegex(seal.SealError, said):
-                    self.run_cli_step(step, types.SimpleNamespace(unit="x", **args), answers)
+        with mock.patch.object(seal, "run_tool", side_effect=AssertionError("a tool ran")):
+            with self.assertRaisesRegex(seal.SealError, "unknown owner"):
+                self.run_cli_step(cli.cmd_add_yubikey, types.SimpleNamespace(unit="x", owner="nobody"), [])
         for made in (subprocess.CompletedProcess([], 1, "", "Public key: age1" + "q" * 30), subprocess.CompletedProcess([], 0, "", "")):
             with self.subTest(made=made), mock.patch.object(seal, "run_tool", return_value=made):
                 with self.assertRaisesRegex(seal.SealError, "nothing added"):
@@ -1845,7 +1840,7 @@ class OneSetOfKeys(unittest.TestCase):
 
     def enroll(self, unit, owner, kind="primary"):
         plug_in(self.tmp, f"{owner}-{kind}")
-        return self.step(cli.cmd_add_yubikey, unit, "", owner=owner, kind=kind)
+        return self.step(cli.cmd_add_yubikey, unit, "", owner=owner)
 
     def approve(self, unit, *answers):
         return self.step(lambda _: cli.approve_unit(unit), unit, *answers)
@@ -1929,7 +1924,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertNotIn("UNIT=", self.step(cli.cmd_seal, self.first, "yes", bundle="human", force=False))
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
         self.unit(self.one, "second")
-        steps = ((cli.cmd_add_yubikey, {"owner": "beta", "kind": "spare"}, "Next: make seal UNIT=first, which"),
+        steps = ((cli.cmd_add_yubikey, {"owner": "beta"}, "Next: make seal UNIT=first, which"),
                  (cli.cmd_seal, {"bundle": "human", "force": False}, "make seal UNIT=first, make lock UNIT=first"),
                  (cli.cmd_seal, {"bundle": "inventory", "force": False}, "make seal UNIT=first B=inventory, make lock"))
         plug_in(self.tmp, "beta-spare")

@@ -216,21 +216,21 @@ def add_and_say_next(unit, entries):
 def cmd_add_yubikey(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
-    if args.kind not in ("primary", "spare"):
-        raise seal.SealError("a YubiKey is a primary or a spare key")
     if args.owner not in owners():
         raise seal.SealError(f"unknown owner {args.owner}; policy.toml [keys] owners lists {', '.join(owners()) or 'nobody'}")
-    input(f"Plug in only the key to enroll ({args.owner} {args.kind}), then press Enter. It will ask for a PIN, then a touch. ")
-    name, entries = f"{args.owner}-{args.kind}", human_keys(d)
+    entries = human_keys(d)
+    kind = "spare" if any(entry[:2] == (args.owner, "primary") for entry in entries) else "primary"  # both open the same
+    input(f"Plug in only the key to enroll ({args.owner} {kind}), then press Enter. It will ask for a PIN, then a touch. ")
+    name = f"{args.owner}-{kind}"
     found = seal.unused_key(d, name, entries)
-    if found and input(f"It already holds a key for {args.owner} {args.kind} that no list on this computer has (a failed enrolment?). "
+    if found and input(f"It already holds a key for {args.owner} {kind} that no list on this computer has (a failed enrolment?). "
                        "Enter takes it; type new to make another (it has room for 20): ").strip() == "new":
         found = None
     key, identity = found or seal.new_yubikey(name, entries)
-    print(f"Key: {seal.shown(args.owner, args.kind, key)}")
+    print(f"Key: {seal.shown(args.owner, kind, key)}")
     print("It must open a test message now (PIN once, then a touch).")
     seal.prove_key(key, identity)  # the recipients file is written only after this succeeds
-    add_and_say_next(d, [(args.owner, args.kind, key)])
+    add_and_say_next(d, [(args.owner, kind, key)])
 
 
 def run_in(root, *args):
@@ -530,7 +530,7 @@ def main(argv=None):
     command("drift-rerender", cmd_drift_rerender)
     command("backup", cmd_backup, "dest")
     command("verify-backup", cmd_verify_backup, "dest")
-    command("add-yubikey", cmd_add_yubikey, "owner", "kind")
+    command("add-yubikey", cmd_add_yubikey, "owner")
     add_keys = command("add-keys", cmd_add_keys, "source")
     add_keys.add_argument("--paper", choices=("same", "own"), default="same")
     command("recovery-key", cmd_recovery_key)

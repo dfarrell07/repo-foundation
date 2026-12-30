@@ -55,8 +55,8 @@ Unlocked files are plain text on the disk: keep them out of cloud sync and lock 
 
 ## A new YubiKey
 
-`make add-yubikey {{ U }}=<unit id> OWNER=<owner> KIND=<primary or spare>`, with only this YubiKey plugged in. It is added after it opened
-a test message.
+`make add-yubikey {{ U }}=<unit id> OWNER=<owner>`, with only this YubiKey plugged in. It is added after it opened a test message: as the
+primary, or as a spare when the owner has a primary there. Both open the same.
 
 - A new one asks for its PIN (`123456` as sold) and its PUK (`12345678`), then for a PIN of your own, 6 to 8 characters, which becomes
   the PUK too. This is not the PIN that websites ask for.

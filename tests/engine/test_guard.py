@@ -811,7 +811,7 @@ class Shell(GuardCase):
         "HOUSE_CONFIG=/x make check", "cat notes/server.key", "cat identity-human.txt", "cat ~/.config/house/identity-agent.txt",
         "cat Private/A.pdf", "tar c houses/h/unlocked | wc -c",
         "make seal HOUSE=h B=human", "make unlock HOUSE=h B=human", "make remove-key HOUSE=h", "make -s lock HOUSE=h B=human",
-        "make add-yubikey OWNER=a KIND=primary", "make add-keys FROM=../other", "gmake recovery-key", "make HOUSE=h B=human seal",
+        "make add-yubikey OWNER=a", "make add-keys FROM=../other", "gmake recovery-key", "make HOUSE=h B=human seal",
         "make approve-trust", "make -s approve-trust HOUSE=h", "make unlock HOUSE=h B=inventory",
         ".venv/bin/python -m tools.foundation --house h seal human", "python3 tools/foundation/__main__.py approve",
         "echo x > houses/h/sealed/human.age", "rm houses/h/sealed/human.age", "cp x houses/h/sealed/", "tee houses/h/sealed/a < x",
