@@ -164,16 +164,25 @@ class Runs(Base):
                     os.kill(child, 0)
 
     def test_a_second_stop_signal_does_not_cut_the_clean_up_short(self):
-        real, sent = os.killpg, []
+        real, sent, waits = os.killpg, [], [subprocess.TimeoutExpired("sleep", 60)]  # the limit, without a clock: CI may be slow
+        communicate = subprocess.Popen.communicate
+
+        def wait(proc, timeout=None):
+            if waits:
+                raise waits.pop()
+            return communicate(proc, timeout=timeout)
 
         def killpg(pid, signum):
-            if not sent:  # HUP arrives before the first signal of the clean-up is out
-                sent.append(signum)
+            sent.append((pid, signum))
+            if len(sent) == 1:  # HUP arrives before the first signal of the clean-up is out
                 signal.raise_signal(signal.SIGHUP)
             real(pid, signum)
-        with mock.patch.object(runs.os, "killpg", killpg), self.assertRaises(SystemExit) as stopped:  # not only the time limit
-            runs._run(["sleep", "30"], 0.2)
-        self.assertEqual((sent, stopped.exception.code), ([signal.SIGTERM], 129))
+        with mock.patch.object(runs.os, "killpg", killpg), mock.patch.object(runs.subprocess.Popen, "communicate", wait), \
+                self.assertRaises(SystemExit) as stopped:  # not only the time limit
+            runs._run(["sleep", "30"], 60)
+        self.assertEqual(([signum for _, signum in sent], stopped.exception.code), ([signal.SIGTERM, signal.SIGKILL], 129))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(sent[0][0], 0)
 
     def test_a_child_that_left_the_group_and_holds_the_pipe_does_not_stall_the_return(self):
         began = time.monotonic()
