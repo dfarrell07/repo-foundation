@@ -67,6 +67,9 @@ Newly refused by the gate, the commit hook and CI:
 - In CI also: a move of `_commit` in `.copier-answers.yml` to anything but a newer release, any line there that is not a plain
   `key: value`, and a missing `shellcheck`.
 
+Newly refused where `private_files` is true: a push to a repository that can be read without signing in, or that is not on GitHub, and CI in a
+public repository.
+
 Newly refused by a push and by CI:
 - A change that deletes or moves an `.age` or `.recipients` file which `main` still has, unless an owner lists the unit under
   `[keys] retired` in `policy.toml` (`docs/keys-runbook.md`, "Retire a ...").

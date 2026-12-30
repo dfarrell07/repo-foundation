@@ -15,6 +15,7 @@ import unittest
 import venv
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 import yaml
 
@@ -112,6 +113,48 @@ class Render(unittest.TestCase):
             (dest / "old.recipients").write_text("")
             sh(["git", "add", "-A"], dest)
             self.assertEqual(sh(["make", "check", f"PY={sys.executable}"], dest, check=False).returncode, code)
+
+    def test_files_that_must_stay_private_are_pushed_only_to_a_private_repository(self):
+        sys.path.insert(0, str(ROOT / "template" / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template" / "tools"))
+        from foundation import policy
+        asked = []
+
+        def github(url, timeout):
+            asked.append(url)
+            if isinstance(status, OSError):
+                raise status
+            if status >= 400:
+                raise HTTPError(url, status, "", {}, None)
+            return mock.MagicMock(**{"__enter__.return_value.status": status})
+        address = "https://github.com/me/my.trips.git/info/refs?service=git-upload-pack"
+        with mock.patch("urllib.request.urlopen", github):
+            for url in ("https://github.com/me/my.trips", "https://x:tok@github.com/me/my.trips.git", "git@github.com:me/my.trips.git",
+                        "ssh://git@github.com/me/my.trips.git", "ssh://git@ssh.github.com:443/me/my.trips.git"):
+                for status, said in ((401, None), (404, None), (200, "everybody can read me/my.trips"), (500, "answered 500"), (301, "answered 301"),
+                                     (URLError("no network"), "no network")):
+                    why = policy.why_not_private(url)
+                    self.assertTrue(why is None if said is None else said in why and "tok" not in why, f"{url} {status}: {why}")
+            self.assertEqual(set(asked), {address})
+            for url in ("/backup/trips.git", "https://github.com.example.org/me/trips", "https://example.org/github.com/me/trips",
+                        "https://gitlab.com/me/trips", "work:me/trips", "https://github.com/me/trips/../../x/y", "", None):
+                self.assertIn("not on github.com", policy.why_not_private(url), url)
+            self.assertEqual(set(asked), {address})
+
+    def test_the_push_hook_asks_only_where_files_must_stay_private_and_ci_looks_too(self):
+        for private_files, allowed in (("true", False), ("false", True)):
+            dest = self.hook_project(f"demo-{private_files}", private_files=private_files)
+            sh(["git", "init", "-q", "--bare", str(self.tmp / f"{private_files}.git")], self.tmp)
+            sh(["git", "remote", "add", "origin", str(self.tmp / f"{private_files}.git")], dest)
+            done = self.push(dest)
+            self.assertEqual((done.returncode == 0, "must stay private" in done.stderr), (allowed, not allowed), done.stderr)
+            self.assertEqual(self.scan_push(dest, f"(delete) {'0' * 40} refs/heads/old {'1' * 40}").returncode, 0)
+            steps = yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["checks"]["steps"]
+            self.assertEqual("private" in steps[0]["name"], not allowed)
+            if not allowed:
+                for private, code in (("true", 0), ("false", 1), ("", 1)):
+                    self.assertEqual(subprocess.run(["bash", "-e", "-c", steps[0]["run"]], env={**os.environ, "PRIVATE": private},
+                                                    capture_output=True, check=False).returncode, code)
 
     def test_the_gate_runs_the_projects_own_tests_and_says_so_when_there_are_none(self):
         dest = self.copy("demo", project_name="demo")

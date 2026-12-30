@@ -21,7 +21,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out the repository with its history
+{% endraw %}{% if private_files %}{% raw %}      - name: The repository is private
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          test "$PRIVATE" = true || { echo "::error::this project's files must stay private: make the repository private again"; exit 1; }
+{% endraw %}{% endif %}{% raw %}      - name: Check out the repository with its history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false

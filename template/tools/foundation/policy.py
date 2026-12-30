@@ -39,6 +39,28 @@ def load(path):
     return found
 
 
+GITHUB = re.compile(r"(?:https://(?:[^/@]*@)?|(?:ssh://)?[\w-]+@(?:ssh\.)?)github\.com(?::\d+/|[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", re.I)
+
+
+def why_not_private(url):
+    """Why files that must stay private may not be pushed to `url`, or None. GitHub is asked without signing in, as a stranger would: it
+    answers 401 or 404 for a private repository and for one that is not there. The address is not repeated: it may hold a token."""
+    found = GITHUB.fullmatch(url or "")
+    if not found:
+        return "this address is not on github.com, and only there can the hook ask who may read a repository"
+    from urllib import error, request
+    try:
+        with request.urlopen(f"https://github.com/{found[1]}.git/info/refs?service=git-upload-pack", timeout=30) as answer:
+            status = answer.status
+    except error.HTTPError as e:
+        status = e.code
+    except OSError as e:
+        return f"GitHub could not be asked whether {found[1]} is private ({e})"
+    if status in (401, 404):
+        return None
+    return f"everybody can read {found[1]}" if status == 200 else f"GitHub answered {status} when asked whether {found[1]} is private"
+
+
 def _match(pattern, path):
     """A pattern without "/" matches the basename. With "/": "**/" is zero or more directories, "**" anything including
     "/", "*" anything but "/", "?" one character but "/"."""

@@ -110,7 +110,7 @@ def report_range(base, head, main, remote=None):
 
 def cmd_scan_push(args):
     """The pre-push hook: stdin lines are `<local ref> <local sha> <remote ref> <remote sha>`; scan every commit each adds."""
-    status = 0
+    status, asked = 0, not policy.answers()["private_files"]
     for line in sys.stdin.read().splitlines():
         if not line.strip():
             continue
@@ -122,6 +122,11 @@ def cmd_scan_push(args):
         _, local, ref, remote = fields
         if history.ZERO.fullmatch(local):
             continue  # a deletion pushes no commits
+        if not asked:
+            asked, why = True, policy.why_not_private(args.url)
+            if why:
+                print(f"refused: the files of this project must stay private, but {why}.", file=sys.stderr)
+                return 1
         status |= report_range(remote, local, "refs/remotes/origin/main", args.remote)
         for kind in scan.scan_name(re.sub("^refs/(?:heads|tags)/", "", ref), scan_words(), ROOT):
             print(f"refused: the branch or tag name holds {kind} (never printed). Rename it, then push.", file=sys.stderr)
@@ -402,7 +407,9 @@ def main(argv=None):
             parser.add_argument(flag, action="store_true")
     command("check", cmd_check, "--content-root")  # an exported copy of the index (the commit hook)
     command("scan-message", cmd_scan_message, "file")
-    command("scan-push", cmd_scan_push).add_argument("remote", nargs="?")
+    push = command("scan-push", cmd_scan_push)
+    for argument in ("remote", "url"):
+        push.add_argument(argument, nargs="?")
     command("scan-range", cmd_scan_range, "base", "head")
     command("drift-rerender", cmd_drift_rerender)
     command("foundation-update", cmd_foundation_update, "--ref")
