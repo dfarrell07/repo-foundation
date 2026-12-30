@@ -973,6 +973,52 @@ class Shell(GuardCase):
                     self.assert_allowed("Bash", {"command": command}, cwd)
         self.assert_allowed("Bash", {"command": "echo x > a.md && rm a.md"}, self.root / "notes")
 
+    def test_a_command_that_leaves_venv_out_does_not_write_to_it(self):
+        for command in (
+                "find . -not -path './.venv/*' -exec sed -i s/a/b/ {} +",
+                'find . -type f -name \'*.md\' -not -path "./.venv/*" -exec sed -i \'s/a b/c/\' {} \\;',
+                "find . ! -path './.venv/*' -name '*.md' -exec sed -i s/a/b/ {} + && git diff",
+                "find . -path ./.venv -prune -o -name '*.md' -exec sed -i s/a/b/ {} +",
+                'rsync -a --exclude=.venv . /tmp/x',
+                "rsync -a --exclude '.venv/' a /tmp/x",
+                'tar --exclude .venv -czf /tmp/x.tgz .',
+                'tar -czf /tmp/x.tgz --exclude=./.venv docs',
+                '.venv/bin/pytest -k "touch and not slow"',
+                ".venv/bin/python -m pytest -q tests -k 'touch and not slow' -x",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
+    def test_the_words_that_leave_venv_out_may_also_pick_it(self):
+        """Another order, a bracket or a second action turns them around."""
+        for command in (
+                "find . -not -path './.venv/*' -exec rm -rf {} +",
+                "find . -not -path './.venv/*' -o -exec sed -i s/a/b/ {} +",
+                "find . -not -path './.venv/*' -exec sed -i s/a/b/ {} + -o -exec sed -i s/a/b/ {} +",
+                "find . -not -path './.venv/*' -exec sed -i s/a/b/ {} \\; -o -exec rm {} \\;",
+                "find . -not -not -path './.venv/*' -exec sed -i s/a/b/ {} +",
+                "find . ! \\( -not -path './.venv/*' \\) -exec sed -i s/a/b/ {} +",
+                "find . -path './.venv/*' -exec sed -i s/a/b/ {} +",
+                'find . -path ./.venv -prune -exec sed -i s/a/b/ {} +',
+                'find . \\( -path ./.venv -prune -o -name x \\) -exec sed -i s/a/b/ {} +',
+                'find . -path ./.venv -prune -o -name x -delete',
+                "find .venv -not -path './.venv/*' -exec sed -i s/a/b/ {} +",
+                "find . -not -path './.venv/*' -exec sed -i s/a/b/ .venv/x {} +",
+                "cd .venv && find . -not -path './.venv/*' -exec sed -i s/a/b/ {} +",
+                'rsync -a --exclude=.venv --delete-excluded a/ .',
+                'rsync -a --exclude=.venv a .venv/',
+                'rsync -a --exclude=x .venv/ a',
+                'tar --exclude .venv --remove-files -czf /tmp/x.tgz .',
+                'tar --exclude .venv --remove -czf /tmp/x.tgz .',
+                'tar --exclude .venv -xf x.tgz -C .venv',
+                '.venv/bin/pytest -k "touch and not slow" && touch .venv/x',
+                '.venv/bin/pytest -k "x" ; rm .venv/y',
+                'bash -c "touch .venv/x"',
+                'cp --exclude .venv a b',
+        ):
+            with self.subTest(command=command):
+                self.assertIn(".venv by `make install`", self.why("Bash", {"command": command}) or "")
+
     def test_a_folder_above_a_protected_one_reaches_it_by_a_short_name(self):
         """Whether the session stands there, or the command goes there first."""
         (self.root / "tools" / "demo").mkdir()
@@ -991,7 +1037,8 @@ class Shell(GuardCase):
         self.assert_allowed("Bash", {"command": "echo x > foundation/a.md"}, self.root / "notes")
 
     def test_a_long_command_is_read_in_a_moment(self):
-        for body in ("Run git status, then git push. make it so.\n" * 2500, "make a git w/ report age x " * 4000):
+        for body in ("Run git status, then git push. make it so.\n" * 2500, "make a git w/ report age x " * 4000,
+                     "leave out .venv: find . -path ./.venv -prune -o -exec sed " * 1500, "pytest tar .venv " * 5000):
             start = time.monotonic()
             self.assert_allowed("Bash", {"command": f"cat > docs/x.md <<'EOF'\n{body}\nEOF"})
             self.assertLess(time.monotonic() - start, 3)

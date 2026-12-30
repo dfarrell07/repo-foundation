@@ -458,6 +458,7 @@ def writes_self(text, inside=False):
     names it (or that follows a `cd` into it, or runs `inside` it). Reading it is fine: cat, sed -n, git diff, running the guard on an
     event."""
     in_venv, above = False, ""
+    text = without_left_out_venv(text)
     for segment in SEGMENT_END.split(text):
         if above:
             segment = SHORTER[above].sub(f"{above}/", segment)
@@ -475,6 +476,25 @@ def writes_self(text, inside=False):
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
             return segment
     return text if re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text) else None
+
+
+def without_left_out_venv(text):
+    """A command without the words by which `find ... -exec sed`, rsync or tar leaves .venv out, and without a pytest expression, which may
+    hold the word `touch`. In any other form such a word may pick .venv: `find . -path ./.venv -prune -exec`, `-not -path ... -o -exec`."""
+    if ".venv" not in text:
+        return text
+    text = PYTEST_K.sub(r"\1x", FIND_PAST_VENV.sub(r"\1", text))
+    return RSYNC_OR_TAR.sub(lambda found: found[0] if TAKES_AWAY.search(found[0]) else EXCLUDES_VENV.sub("", found[0]), text)
+
+
+FIND_TESTS = r"(?:-(?:i?name|type|maxdepth|mindepth|size|mtime|newer)\s+[^\s();&|$`]+\s+)*"
+FIND_PAST_VENV = re.compile(  # one find from the top, whose only action is sed, with no `-o` or bracket that turns the words around
+    rf"((?<![\w./-])find\s+\./?\s+{FIND_TESTS})(?:(?:-not|!)\s+-path\s+([\"'])\./\.venv/\*\2|-path\s+([\"']?)\./\.venv\3\s+-prune\s+-o)\s+"
+    rf"(?={FIND_TESTS}-exec\s+g?sed\s(?:(?!\{{\}}|-exec)[^;&|\n])*\{{\}}\s+(?:\+|\\;)\s*(?:$|[;&|\n]))")
+RSYNC_OR_TAR = re.compile(r"(?<![\w.-])(?:rsync|g?tar)(?=\s)[^;&|\n]*")
+TAKES_AWAY = re.compile(r"\s--(?:delete-e|rem)")  # rsync deletes what it excludes, tar what it packed; it takes a short form too
+EXCLUDES_VENV = re.compile(r"\s--exclude[= ]([\"']?)(?:\./)?\.venv/?\1(?=\s|$)")
+PYTEST_K = re.compile(r"((?<![\w.-])pytest\s(?:(?!pytest\s)[^;&|\n\"'$`<>])*?(?<=\s)-k\s+)([\"'])[\w ()]*\2(?=\s|$)")
 
 
 # A file command beside the name .venv, or a redirect into it. Running what is in it (python, ruff, pip) stays allowed, and so
