@@ -615,6 +615,30 @@ class Bundles(unittest.TestCase):
         self.git("commit", "-q", "-a", "-m", "mine")
         self.assertNotEqual(self.git("merge", "other", check=False).returncode, 0)
 
+    def test_lock_warns_while_the_ciphertext_is_in_no_commit(self):
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        args = types.SimpleNamespace(unit="x", bundle="human", discard=False)
+
+        def warned():
+            with mock.patch.object(cli, "ROOT", self.tmp), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()) as shown:
+                cli.cmd_lock(args)
+            return shown.getvalue()
+
+        self.git("init", "-q", "-b", "main")
+        self.assertIn("warning: human.age is not committed, and it is the only copy", warned())  # new
+        self.assertFalse(self.human().exists())
+        self.git("add", f"{UNITS}/x/sealed")
+        self.assertIn("warning: human.age", warned())  # staged, and already locked
+        self.git("commit", "-q", "-m", "x")
+        self.assertEqual(warned(), "")
+        age_file = self.house / "sealed" / "human.age"
+        age_file.write_bytes(age_file.read_bytes() + b"sealed again")
+        self.assertIn("warning: human.age", warned())
+        shutil.rmtree(self.tmp / ".git")
+        self.assertEqual(warned(), "")
+
     def test_unlock_refuses_while_the_ciphertext_is_unmerged_in_git(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)

@@ -89,6 +89,7 @@ Hooks and scans:
 - `make drift` (so also the commit hook) fails when a hook is not executable, which git skips without a word: `make install-git`.
 - A second push to `main` no longer cancels the scan of the first.
 - A global `core.hooksPath` from an included git config is run.
+- `make lock` warns while the sealed file is in no commit: it is then the only copy.
 - `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
 
 Guard:

@@ -923,6 +923,15 @@ def lock(unit, name, discard=False):
     return True
 
 
+def uncommitted(unit, name):
+    """Whether the ciphertext on the disk is not the one of the last commit, or git cannot say."""
+    age_path = paths(unit, name)[0]
+    if not age_path.exists() or not in_git_checkout(unit):
+        return False
+    done = _git(unit, "status", "--porcelain", "--untracked-files=all", "--ignored", "--", str(age_path))
+    return bool(done.returncode or done.stdout)
+
+
 def _replace(target, data):
     """Write one backup file whole or not at all: a full or unplugged disk must not cut short the copy already there."""
     try:

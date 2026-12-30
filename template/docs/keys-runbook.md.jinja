@@ -29,7 +29,8 @@ below is only an example id.
 
 ## Everyday
 
-- Read or edit: `make unlock {{ unit_word | upper }}=<unit id> B=human`, edit, `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`. Commit the `.age` file.
+- Read or edit: `make unlock {{ unit_word | upper }}=<unit id> B=human`, edit, `make seal {{ unit_word | upper }}=<unit id> B=human`, `make lock {{ unit_word | upper }}=<unit id> B=human`. Commit the files in `sealed/`
+  at once: after the lock they are the only copy, and `make lock` warns until they are committed.
 - Identity file for unlock: `age-plugin-yubikey --identity > ~/.config/{{ project_name }}/identity-human.txt` (public handle, not a secret).
   For `B=agent`, put the agent key from the vault in `~/.config/{{ project_name }}/identity-agent.txt` (this one is a secret: `chmod 600`).
 - Back up: `make backup DEST=/Volumes/backup/{{ project_name }}`; test a restore yearly, offline, from the paper recovery key (`docs/restore-drill.md`).

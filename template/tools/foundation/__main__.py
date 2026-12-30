@@ -339,7 +339,11 @@ def cmd_unlock(args):
 
 
 def cmd_lock(args):
-    print("locked" if seal.lock(unit_dir(ROOT, args.unit), args.bundle, args.discard) else "already locked")
+    d = unit_dir(ROOT, args.unit)
+    print("locked" if seal.lock(d, args.bundle, args.discard) else "already locked")
+    if seal.uncommitted(d, args.bundle):
+        print(f"warning: {args.bundle}.age is not committed, and it is the only copy of what you sealed: commit the files in "
+              f"{seal.units_dir(ROOT)}/{d.name}/sealed/ now", file=sys.stderr)
 
 
 def cmd_backup(args):
