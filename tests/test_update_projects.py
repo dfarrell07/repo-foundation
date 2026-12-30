@@ -428,9 +428,11 @@ class UpdateProjects(unittest.TestCase):
                                                     "`make seal|unlock|\n  agent-key|remove-owner`\nagent bundle, sealed/agent.age\nuser-agent bundles\n")
         old = self.project("old", edit, "v0.5.0")
 
-        def tests_of_its_own(work):
+        def its_own_tests_and_settings(work):
+            (work / ".claude").mkdir()
+            (work / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}\n')
             (work / "Makefile").write_text((work / "Makefile").read_text() + "\nbuild:\n\techo built\n\ntest: build ## mine\n\techo tested\n")
-        lite = self.project("lite", tests_of_its_own, "v0.5.8", ["with_engine=false"])
+        lite = self.project("lite", its_own_tests_and_settings, "v0.5.8", ["with_engine=false"])
         self.assertIn("me/old: docs/runs.md: missing here", self.run_script(code=1))  # until it merges
         self.assertTrue(self.pulls()[1]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[1]["body"][-900:])
         [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
@@ -451,6 +453,9 @@ class UpdateProjects(unittest.TestCase):
             sh(["git", "clone", "-q", "-b", "foundation-v0.6.0", str(repo), str(work)], self.tmp)
             sh(["make", "gate", f"PY={sys.executable}"], work)
         self.assertIn("- Makefile: the shared recipe replaced the project's own for test, which had: `echo tested`\n", self.pulls()[2]["body"])
+        settings = json.loads(self.show(lite, "foundation-v0.6.0", ".claude/settings.json"))
+        self.assertEqual(settings.pop("permissions")["allow"], ["Bash(ls:*)"])  # the gate below wants the shared entries
+        self.assertIn("guard.py", json.dumps(settings))
         makefile = self.show(lite, "foundation-v0.6.0", "Makefile")
         self.assertTrue("\nbuild:\n\techo built\n" in makefile and "\ntest: build\n" in makefile and "tested" not in makefile, makefile)
         self.assertNotIn("Moved once", clean)

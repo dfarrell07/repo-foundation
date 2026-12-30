@@ -52,7 +52,8 @@ def with_settings(text, old, new):
 def merged(rel, mine, was, now):
     """What the project's file `mine` becomes, from the template's files at the pinned and at the new release, and whether lines that both
     changed stayed as the project has them."""
-    text, old, new = (path.read_text() for path in (mine, was, now))
+    without = rel == owned.SETTINGS and not was.is_file()  # until v0.5.8 a project without the engine got no settings
+    text, old, new = mine.read_text(), "{}" if without else was.read_text(), now.read_text()
     if text == old:
         return new, False
     if rel in owned.BLOCKS:
