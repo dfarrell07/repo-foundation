@@ -76,13 +76,14 @@ MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
 SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",),
-                  ("GNUmakefile",), (".venv",))  # untracked, yet its python runs the hooks and the key commands
+                  ("GNUmakefile",), (".venv",),  # untracked, yet its python runs the hooks and the key commands
+                  (".git", "config"), (".git", "config.worktree"), (".git", "hooks"), (".git", "info", "scan-words"))
 
 
-SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk, .venv and the agent settings "
-            "are changed by a person")
-SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .codex, .venv, .githooks, policy.toml, guard.py, seal.py or foundation.mk next to a "
-                    "writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
+SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks and settings, policy.toml, foundation.mk, .venv and the agent "
+            "settings are changed by a person")
+SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .codex, .venv, .githooks, policy.toml, guard.py, seal.py or foundation.mk "
+                    "next to a writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
 
 
 def fold(text):
@@ -265,22 +266,25 @@ COPIER = re.compile(  # skips the downgrade check
 # git, its options (some take a value: -C dir, -c k=v), then the command. A value that is `git` or ends in `/git` is left to the match that
 # starts there, so a long line is read once.
 GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
-SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
+SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])|\*[\w.-]*\.(?:age|recipients|sealed-to)(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|codex|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
     r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
+    r"|(?<![\w.-])\.git/+(?:config|hooks|info/+scan-words)(?![\w-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation)", re.I)  # later: relative to it
+SELF_DIR = re.compile(  # later words are relative to it
+    r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation|\.git/+hooks)", re.I)
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
-    r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
+    r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])|(?<!\S)-delete(?!\S)"
     rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
     r"|(?<![\w.-])sed(?![\w.-])(?:(?!(?<![\w.-])sed\s)[^;&|\n])*\s-[A-Za-z]*i",  # up to the next `sed`: linear on a long line
     re.I,
 )
 WRITING = re.compile(
     r"(?<![\d&])>|\b(?:tee|cp|mv|rm|rmdir|sed|dd|ln|touch|install|truncate|chmod|shred|unlink|rsync|perl|awk|python3?)\b"
+    r"|(?<!\S)-delete(?!\S)"  # find
     rf"|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
     re.I,
 )

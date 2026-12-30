@@ -319,12 +319,13 @@ class Files(GuardCase):
             self.assertIsNone(self.path_why("Read", path))
         self.assertIsNotNone(self.path_why("Edit", "tools/foundation/seal.py"))  # the sealing code is as protected as the guard
         for path in ("tools/foundation/scan.py", "tools/foundation/history.py", "tools/foundation/drift.py", "policy.toml", ".githooks/pre-push",
-                     ".githooks/manifest"):  # the scans, the hooks and the policy they read are as protected as the guard
+                     ".githooks/manifest", ".git/config", ".git/hooks/pre-push", ".git/info/scan-words"):  # the scans, the hooks and the policy they read are as protected as the guard
             with self.subTest(path=path):
                 self.assertIsNotNone(self.path_why("Edit", path))
                 self.assertIsNotNone(self.path_why("Write", self.root / path))
                 self.assertIsNone(self.path_why("Read", path))
-        self.assertIsNone(self.path_why("Edit", "notes/.claude.md"))
+        for path in ("notes/.claude.md", ".git/COMMIT_EDITMSG", ".github/config"):
+            self.assertIsNone(self.path_why("Edit", path))
 
     def test_a_dollar_sign_is_refused_only_as_a_variable_reference(self):
         for path in ("notes/price$5.md", "notes/a$.md", "notes/$5", "notes/a$-b", "notes/cost$"):
@@ -740,6 +741,12 @@ class Shell(GuardCase):
         # what a shell is given to run is a command of its own
         "sh -c 'rm -rf private'", "bash -lc 'ls private'", "bash -c \"cd private && ls\"", "eval 'cat private'",
         "sudo bash -euo pipefail -c 'ls unlocked'", "bash -c \"sh -c 'cat private'\"", "ls | xargs -I{} sh -c 'cat private'", "make x; /bin/zsh -ec 'ls originals'",
+        # sealed files by a pattern, and what a `find` deletes
+        "git rm '*.age'", "git checkout HEAD~1 -- 'houses/*.recipients'", "git ls-files '*.age' | xargs rm", "find . -name '*.age' -delete",
+        "find houses/h/sealed -delete", "find .githooks -delete", "find tools -name guard.py -delete",
+        # Git's own settings and hooks, and the words that are kept out of policy.toml
+        "echo x > .git/config", "sed -i s/a/b/ .git/config", "tee ../wt/.git/config < x", "rm .git/hooks/pre-commit", "chmod -x .git/hooks/*",
+        "cd .git/hooks && rm pre-push", "> .git/info/scan-words", "sh -c 'cp x .git/config'",
     )
     ALLOWED = (
         "git status", "make test", "make gate", "make check", "make backup DEST=x", "make verify-backup DEST=x",
@@ -769,6 +776,8 @@ class Shell(GuardCase):
         "git checkout docs/..", "git restore -SW .", "git restore --staged .", "(git checkout HEAD~1 -- docs)",
         "git log -n 3 -- tools/foundation/guard.py", "git -C 'my dir' log -n 2", "git -c user.name=x commit -s -F msg", "git commit -s -m 'Docs: tools list'", "git -C . status", "make foundation-diff", "sed -n 1,5p tools/foundation/scan.py", "grep -n net policy.toml", "wc -l tests/test_guard.py",
         "sh -c 'grep -rn \"private\" docs'", "bash -lc 'make test'", "eval 'ls notes'",
+        "git ls-files '*.age' | wc -l", "git add 'houses/*.age'", "sha256sum houses/*/sealed/*.age", "jq .age x.json > y", "cat .git/config",
+        "ls .git/hooks", "rm -f .git/index.lock", "echo .github/config",
     )
 
     def test_blocked_commands(self):
