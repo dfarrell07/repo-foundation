@@ -272,6 +272,7 @@ def pattern_start(pattern):
 # defeat it; it catches the plain commands an agent writes by habit.
 NAME = "|".join(sorted(DENIED_DIRS))
 TOKEN = re.compile(r"""'[^']*'|"[^"]*"|[^\s;|&<>()]+""")
+TEMPORARY = re.compile(r"(?:/private)?(?:/var)?/(?:tmp/[^/]+|var/folders)/")  # a copy of a project may lie there
 SYSTEM_PATH = re.compile(r"/(?:tmp|var|usr|opt|etc|private/(?:var|tmp|etc))(?:/|$)")  # not this project's folders
 NOT_PLAIN = re.compile(r"[{}*?\[$~`\\'\"]")  # a word with one of these may name anything, whatever it starts with
 SEGMENT_END = re.compile(r";|&&|\|\||(?<!>)\||\n|(?<![>&])&(?![>&])")  # ; && || | newline and a lone &
@@ -321,9 +322,10 @@ SED_WRITES = re.compile(  # the command `w file` of sed, and the same after `s/a
 
 def plain_system_path(word):
     """Whether the word is a path under /tmp, /var, /usr, /opt, /etc or a macOS system folder that no `..`, brace, glob,
-    variable or `~` can bend elsewhere. (A symlink made earlier in /tmp can still lead back into a project: a soft spot.)"""
-    return (word.startswith("/") and not NOT_PLAIN.search(word) and ".." not in word.split("/")
-            and bool(SYSTEM_PATH.match(os.path.normpath(word))))
+    variable or `~` can bend elsewhere, and in no `private` of a copy in a temporary folder."""
+    path = os.path.normpath(word)
+    return (word.startswith("/") and not NOT_PLAIN.search(word) and ".." not in word.split("/") and bool(SYSTEM_PATH.match(path))
+            and not (TEMPORARY.match(path) and DENIED_DIRS & {part.casefold() for part in TEMPORARY.sub("", path, count=1).split("/")}))
 
 
 def names_denied_folder(text):
@@ -740,7 +742,11 @@ def check_text(text):
 # `rm -rf units/a`, `git clean -fdx` or `git worktree remove` does not name what it destroys. So for a command that deletes, moves or resets
 # files the disk is asked, not the text: is there something in the way that no commit holds, or that only a person changes?
 REMOVES = r"(?:\S*/)?(?:rm|mv|shred|unlink|trash)"
-CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd)")
+CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp|scp|ditto|tar|zip)")
+COPIES_FOLDERS = {  # the options with which it does
+    "cp": r"-\w*[rRa]\w*|--recursive|--archive", "scp": r"-\w*r\w*", "rsync": r"-\w*[ra]\w*|--recursive|--archive", "ditto": r".*",
+    "tar": r"-\w*[cru]\w*|--(?:create|append|update)", "zip": r"-\w*r\w*|--recurse-paths"}
+COPIED = {"copied"}  # in place of the states of files
 RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
 SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
 FIND_REMOVES = re.compile(rf"(?:.* )?(?:-delete |-(?:exec|ok)\S* (?:{REMOVES}|\S*sh -c .*\brm) )", re.S)
@@ -849,8 +855,15 @@ def clears(command, cwd, known):
                 yield None, named_paths(starts or ["."], here), [
                     f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *tests], tests, tests[1:], strict=False)
                     if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
-        elif name == "rsync":
-            yield None, named_paths(operands(args)[-1:] if any(word.startswith("--del") for word in args) else [], here), ()
+        elif name in COPIES_FOLDERS:
+            if name == "rsync" and any(word.startswith("--del") for word in args):
+                yield None, named_paths(operands(args)[-1:], here), ()
+            args = [*(re.sub(r"^(?=\w)", "-" if name == "tar" else "", word) for word in args[:1]), *args[1:]]  # `tar cf x .`
+            if any(re.fullmatch(COPIES_FOLDERS[name], word) for word in args if word[:1] == "-" or name == "ditto"):
+                start = next(named_paths([args[args.index("-C") + 1]], here), here) if "-C" in args[:-1] else here
+                paths = operands(args, "-C", "-t", "--target-directory", "--exclude")
+                into = name not in ("tar", "zip") and not (name == "cp" and any(re.match(r"-\w*t|--target", word) for word in args))
+                yield COPIED, named_paths(paths[:-1] if into else paths, start), ()  # as with `mv`, the last is where to
         elif name != "sed" or any(word.startswith(("-i", "--in-place")) for word in args):
             paths = operands(args, "-t", "--target-directory")
             into = name == "mv" and not any(word.startswith(("-t", "--target-directory")) for word in args)  # the last is where to
@@ -858,8 +871,10 @@ def clears(command, cwd, known):
 
 
 def check_clears(command, cwd, root):
-    """Refusal text for a command that deletes, moves or resets what no commit holds, or what only a person changes, or None."""
-    if not re.search(r"\b(?:rm|mv|shred|unlink|trash|find|rsync|sed|clean|worktree|stash|reset|checkout|switch|restore)\b", command):
+    """Refusal text for a command that deletes, moves or resets what no commit holds, or what only a person changes, or that copies a folder
+    with such data in it, or None."""
+    if not re.search(r"\b(?:rm|mv|shred|unlink|trash|find|rsync|sed|clean|worktree|stash|reset|checkout|switch|restore"
+                     r"|cp|scp|ditto|tar|zip)\b", command):
         return None  # most commands: the disk is not asked
     known = {os.path.realpath(path) for path in checkouts(root)}
     protected, held, lost = roots_of(root) | {fold(path) for path in known}, {}, set()
@@ -871,18 +886,22 @@ def check_clears(command, cwd, root):
 
     for states, paths, names in clears(command, os.path.realpath(cwd), known):
         for target in filter(os.path.lexists, paths):
-            inside = checkout_of(target, known)
+            inside, whole = checkout_of(target, known), states in (None, COPIED)
             if states is None and inside and target != inside and not names and (why := refusal(fold(target), protected, True)):
                 return why
-            for checkout in {inside, *(folder for folder in known if states is None and contains(target, folder))} - {None}:
+            for checkout in {inside, *(folder for folder in known if whole and contains(target, folder))} - {None}:
                 worktree = contains(target, checkout) and os.path.isfile(os.path.join(checkout, ".git"))  # one may go, the repository not
                 if states is None and not worktree and any(os.path.lexists(own) and reached(target, own, names)
                                                            for own in (os.path.join(checkout, *own) for own in SELF_PROTECTED)):
                     return SELF_WHY
                 if checkout not in held:
                     held[checkout] = list(only_here(checkout))
-                lost |= {os.path.relpath(folder, root) for state, path, folder in held[checkout]
-                         if (states is None or state in states) and reached(target, path, names)}
+                found = {os.path.relpath(folder, root) for state, path, folder in held[checkout]
+                         if (whole or state in states) and reached(target, path, names)}
+                if states == COPIED and (found := sorted(name for name in found if os.path.basename(name).casefold() in DENIED_DIRS)):
+                    return (f"this would copy what is not for an agent: {', '.join(found[:5])}. For a copy of the checkout use "
+                            "`git worktree add` or `git clone`; else name only folders without such data")
+                lost |= found if states != COPIED else set()
     return (f"this would delete, move or reset what no commit holds: files in {', '.join(sorted(lost)[:5])}. Name only what is to go, or "
             "first have an owner run make seal and make lock (unlocked), put the files away (private, originals) or commit the bundle"
             ) if lost else None

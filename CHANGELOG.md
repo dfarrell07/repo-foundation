@@ -101,6 +101,8 @@ Newly refused by the guard:
   is in no commit, with it, here or in another worktree. The refusal names the folders (`docs/guard.md`, "What a clean-up takes with it").
   `rm -f *.toml` and `rm -rf *` are refused where they reach a file that a person changes.
 - While git is missing or slow: what needs its answer (a commit, a clean-up, an edit in another checkout). The refusal says so.
+- A recursive copy (`cp -r . /tmp/x`, `rsync -a`, `tar c`, `zip -r`) that takes files in `unlocked/`, `private/` or `originals/` along, and a command
+  that names such a folder of a copy in `/tmp` (`cat /tmp/x/private/a`). A copy of the checkout: `git worktree add` or `git clone`.
 - The words in `.git/info/scan-words`, in a web request, a commit message, a branch name and a text for `gh`.
 
 Sealing:
