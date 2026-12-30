@@ -704,7 +704,8 @@ class UpdateProjects(unittest.TestCase):
         change("demo", "private_files=false", "owners=ada")
         self.assertIn("\nLoosens: yes, private_files was true and is false; owners was ada, bob and is ada\n", self.pulls()[1]["body"])
         self.edit_pulls(state="closed")
-        change("demo", "private_files=false", "unit_word=trip")  # a closed one is written over
+        change("demo", "private_files=no", "unit_word=trip")  # a closed one is written over
+        self.assertIn("\nLoosens: yes, private_files was true and is false\n", self.pulls()[2]["body"])
         self.edit_pulls(state="closed")
         change("demo", "unit_word=trip")
         self.assertIn("\nLoosens: no\n", self.pulls()[3]["body"])
@@ -720,9 +721,13 @@ class UpdateProjects(unittest.TestCase):
         sh(["git", "add", "-A"], work)
         sh(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x", "--no-verify"], work)
         sh(["git", "push", "-q", "--force", "origin", "HEAD:main"], work)
-        for word in ("units_dir=places", "sealed=false"):
+        for word in ("units_dir=places", "sealed=false", "sealed=no", "sealed=False", "sealed=0"):
             self.assertIn("me/demo holds sealed data in trips/", change("demo", word, code=1))
         self.assertEqual(len(self.pulls()), 4)
+
+        self.project("bare", answers=["sealed=true"])
+        change("bare", "sealed=no")
+        self.assertIn("they name what goes:\n- README.md names `docs/keys-runbook.md` (line 3)\n\n", self.pulls()[4]["body"])
 
     def test_a_new_project_is_one_command_that_can_be_repeated_until_it_is_done(self):
         def make(*words, code=0):

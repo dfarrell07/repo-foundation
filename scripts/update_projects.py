@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools
 
 import first_move  # noqa: E402
 import updating  # noqa: E402
-from foundation import drift  # noqa: E402
+from foundation import drift, owned  # noqa: E402
 
 TEMPLATE = drift.template()
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
@@ -156,7 +156,9 @@ def gone(root, old, new):
     if not lost:
         return []
     wanted = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, sorted(lost, key=len, reverse=True)))})(?![\w-])")
-    shared, found = {*drift.listed(new, ".foundation-managed"), ".copier-answers.yml", "docs/decisions.md"}, {}  # decisions are history
+    # decisions are history, and the shared deny rules in the settings name what a project without sealed data lacks
+    shared = {*drift.listed(new, ".foundation-managed"), ".copier-answers.yml", "docs/decisions.md", owned.SETTINGS}
+    found = {}
     for rel in tracked:
         if rel in shared or not (root / rel).is_file() or (root / rel).is_symlink():
             continue

@@ -34,12 +34,13 @@ def change(root, repo, old, wanted):
     name, units = repo["full_name"], old.get("units_dir", "units")
     if first_move.is_due(old):
         raise UpdateError(f"{name} is at {old['_commit']}: it takes a newer release first (make update-projects)")
-    if any(root.glob(f"{units}/*/sealed/*.age")) and (wanted.get("sealed") == "false" or wanted.get("units_dir", units) != units):
-        raise UpdateError(f"{name} holds sealed data in {units}/, which CI lets nobody move or leave behind")
+    holds = any(root.glob(f"{units}/*/sealed/*.age"))
     done, _, names = take(root, old["_commit"], [f"{key}={value}" for key, value in wanted.items()])
     new = drift.read_answers(root)
     if unknown := wanted.keys() - new.keys():
         raise UpdateError(f"the template does not ask {name} for {', '.join(sorted(unknown))}")
+    if holds and (new["sealed"] == "false" or new["units_dir"] != units):  # as the template reads the answer: `no` is false too
+        raise UpdateError(f"{name} holds sealed data in {units}/, which CI lets nobody move or leave behind")
     run("git", "add", "--all", "--force", cwd=root)
     if not run("git", "status", "--porcelain", cwd=root).stdout:
         raise UpdateError(f"{name} has these answers already")
