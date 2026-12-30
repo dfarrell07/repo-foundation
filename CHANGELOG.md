@@ -11,6 +11,9 @@ The engine is shorter. What a project can notice:
 - `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
   a label, or the owner's key listed twice). If a write fails midway, run it again.
 - A bundle whose `.recipients` file is gone is a problem that `make check` names, not a crash.
+- Unattended runs load only the project's settings (`setting_sources="project"`): an "always allow" answer saved in
+  `.claude/settings.local.json` no longer widens them. A project that relied on one puts the rule in `.claude/settings.json` or `allowed`.
+- The guard refuses writes into `.venv`, and the hooks' Python loads no site packages (`pre-commit` still does, for the project's own check).
 - The guard still runs when `[repo]` in `policy.toml` holds something that is not text; before, it crashed and blocked every call.
 - `make seal` and `make unlock` also refuse when a branch deleted an engine file that `main` still has.
 - An update target must descend from the pinned release, whatever its number says, also without `V=`.

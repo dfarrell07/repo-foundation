@@ -140,7 +140,7 @@ def permission_denials(out):
 
 
 def run_claude(claude, prompt, allowed, limits, cwd, out, budget="5", env=None, timeout=RUN_LIMIT,
-               setting_sources="project,local", mcp_config=None, config=None, strict_mcp=True):
+               setting_sources="project", mcp_config=None, config=None, strict_mcp=True):
     """One unattended `claude -p` run in `cwd`, its JSON result written (mode 0600) to `out`. Returns the exit status,
     124 on the time limit (the run's own, not its scheduler unit's; its child processes end too).
     `allowed` is a fixed list only when nothing else widens it, so settings and MCP servers are chosen here, not
