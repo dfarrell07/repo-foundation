@@ -57,13 +57,13 @@ def check_all(root):
                 found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
             age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
             if seal.reseal_pending(d, name) and not list_from_main(d, name):
-                if seal.missing_history(ROOT):
-                    said = seal.NO_HISTORY
+                if history.missing_history(ROOT):
+                    said = history.NO_HISTORY
                 else:
                     said = ("changed but is not sealed to the current recipients: make seal (after a merge: "
                             "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where that refuses "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
-                            f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
+                            f"keep it aside and put main's bundle back: git checkout {history.branch_bases(ROOT)[0][:12]} -- "
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")
                 found.append(f"{d.name}/{name}: {age.name} {said}")
             problems += [seal.typed(problem, d, name) for problem in found]
@@ -73,7 +73,7 @@ def check_all(root):
 def list_from_main(d, name):
     """ROOT, not the folder of the unit: the hook checks an export of the index, which has no .git."""
     age = seal.paths(d, name)[0]
-    return seal.list_from_main(ROOT, age.relative_to(d.parents[1]).as_posix(), age)
+    return history.list_from_main(ROOT, age.relative_to(d.parents[1]).as_posix(), age)
 
 
 def warn_all(root):
@@ -109,10 +109,10 @@ def report_range(base, head, main, remote=None):
     lost = []
     try:
         problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
-        touched = history.commits(ROOT, base, head, remote, seal.BUNDLE_FILES)
-        problems += seal.stale_bundles(ROOT, main, touched, head)
-        lost = history.lost_bundles(ROOT, main, head, seal.merge_bases(ROOT, main, head), retired_units())
-    except (history.HistoryError, seal.SealError) as e:
+        touched = history.commits(ROOT, base, head, remote, history.BUNDLE_FILES)
+        problems += history.stale_bundles(ROOT, main, touched, head)
+        lost = history.lost_bundles(ROOT, main, head, history.merge_bases(ROOT, main, head), retired_units())
+    except seal.SealError as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
         print("refused, a commit or tag in the range would publish data that is not allowed:", file=sys.stderr)
@@ -153,7 +153,7 @@ def cmd_scan_push(args):
 def cmd_scan_range(args):
     """CI: the commits of a pull request or a push (base..head)."""
     status = report_range(args.base, args.head, args.base)  # not origin/main: after a push to main that is `head`
-    for problem in (unsealed := seal.unsealed_lists(ROOT, args.base, args.head)):  # not in the push hook: a branch may wait for who seals
+    for problem in (unsealed := history.unsealed_lists(ROOT, args.base, args.head)):  # not in the push hook: a branch may wait for its seal
         print(f"refused: {problem}", file=sys.stderr)
     return 1 if unsealed else status
 

@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 import zlib
 from pathlib import Path
 
@@ -173,181 +172,9 @@ def post_quantum(entries):
 
 def reseal_pending(unit, name):
     """True when only the recipients changed since the last seal: the ciphertext is still the one its sidecar records. A key change
-    is committed (and an owner change merged) before a holder of a listed key can re-seal, so the gate warns and does not fail."""
+    is committed (and an owner change merged) before a holder of a listed key can re-seal, so `make check` warns and does not
+    fail. Whether the text may be published so is a question to the history (history.py)."""
     return paths(unit, name)[1].exists() and bool(sealed_to(unit, name)) and not sidecar_current(unit, name)
-
-
-def _blob(repo, commit, rel):
-    """The object id of a file at a commit, "" when there is none."""
-    return _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}:{rel}").stdout.strip()
-
-
-ORIGIN_MAIN = "refs/remotes/origin/main"
-BUNDLE_FILES = ":(glob)*/*/sealed/*"  # git's pattern for the files of every bundle, whatever the units folder is called
-NO_HISTORY = ("is not sealed to the current recipients, and this clone lacks origin/main or part of its history, which would show "
-              "whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone)")
-
-
-def merge_bases(repo, main, *heads):
-    """The commits where `heads` (more than one: the merge of them) left `main`: several after merges in both directions, none without a
-    common history."""
-    return _git(repo, "merge-base", "--all", main, *heads).stdout.split()
-
-
-BUNDLE_FILE = re.compile(rf"([^/]+/[^/]+/sealed/(?:{'|'.join(BUNDLES)}))\.(?:age|recipients|sealed-to)")
-
-
-def _git_for_each(repo, lines, *args):
-    """The output (bytes) of one git that reads `lines`: a push may hold hundreds of seals."""
-    given = "".join(f"{line}\n" for line in lines).encode()  # git skips a last line that has no line break
-    try:
-        done = subprocess.run(["git", "-C", str(repo), *args], input=given, capture_output=True, timeout=120, check=False)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise SealError(f"cannot run git ({e}); refusing") from e
-    if done.returncode:
-        raise SealError(f"git {args[0]} failed ({done.stderr.decode(errors='replace').strip()[:200]}); refusing")
-    return done.stdout
-
-
-def _objects(repo, names):
-    """{name: (id, bytes)} of every `<commit>:<path>`, ("", b"") where there is none."""
-    out, names = {}, sorted(names)
-    shown = io.BytesIO(_git_for_each(repo, names, "cat-file", "--batch"))
-    for name in names:
-        line = shown.readline()
-        found = re.fullmatch(rb"([0-9a-f]+) blob (\d+)\n", line)
-        if not (found or line.endswith(b" missing\n")):
-            raise SealError("cannot read the bundles of a commit (git cat-file); refusing")
-        out[name] = (found[1].decode(), shown.read(int(found[2]) + 1)[:-1]) if found else ("", b"")  # a line break ends each object
-    return out
-
-
-def _keys(listed):
-    return {line for line in map(bytes.strip, listed.splitlines()) if line and not line.startswith(b"#")}
-
-
-def _texts_under_removed_keys(repo, main, commits, head):
-    """(commit, bundle) for each ciphertext that one of `commits` brings, that `main` never had, and that a removed key opens: one that
-    `head` does not list, or one that `main` dropped since the commit left it. A ciphertext that does not match its sidecar, or was sealed
-    to a list that neither the range nor the commit before it has, may open with any key."""
-    touched, at = [], ""
-    for line in _git_for_each(repo, commits, "diff-tree", "--stdin", "--root", "-r", "-m", "--name-only", "--",
-                              BUNDLE_FILES).decode().splitlines():
-        found = BUNDLE_FILE.fullmatch(line)
-        if found:
-            touched.append((at, found[1]))
-        elif re.fullmatch(r"[0-9a-f]{40,64}", line):  # the id of the next commit (a merge: once for each parent)
-            at = line
-    if not touched:
-        return
-    touched = list(dict.fromkeys(touched))
-    files = _objects(repo, {f"{at}:{bundle}{end}" for commit, bundle in touched for at in (commit, head, main) for end in SEALED_SUFFIXES}
-                     | {f"{commit}^{n}:{bundle}.recipients" for commit, bundle in touched for n in (1, 2)})  # a list older than the range
-    lists = {hashlib.sha256(data).hexdigest(): _keys(data) for name, (_, data) in files.items() if name.endswith(".recipients")}
-    published = set(_git_output(repo, "log", "--full-history", "--no-show-signature", "--format=", "--root", "-m", "--raw", "--no-abbrev",
-                                main, "--", BUNDLE_FILES).split())  # the ids of every file of a bundle that main ever had
-    for commit, bundle in touched:
-        blob, text = files[f"{commit}:{bundle}.age"]
-        if not blob or blob in published:
-            continue
-        sealed_to, _, sha = files[f"{commit}:{bundle}.sealed-to"][1].decode(errors="replace").strip().partition(" ")
-        keys = lists.get(sealed_to) if sha == hashlib.sha256(text).hexdigest() else None
-        at_head, at_main = (_keys(files[f"{at}:{bundle}.recipients"][1]) for at in (head, main))  # empty: the bundle is not there
-        if keys is None or (at_head and keys - at_head):
-            yield commit, bundle
-        elif at_main and keys - at_main:  # added on this branch, or dropped on main
-            bases = [f"{base}:{bundle}.recipients" for base in merge_bases(repo, main, commit)]
-            if any((keys - at_main) & _keys(listed) for _, listed in _objects(repo, bases).values()):
-                yield commit, bundle
-
-
-def _tips(repo, head, bases):
-    """{bundle: [{suffix: (id, bytes)} at `head`, then at each of `bases`]} of every bundle that `head` has."""
-    names = map(BUNDLE_FILE.fullmatch, _git_output(repo, "ls-tree", "-r", "--name-only", head).splitlines())
-    bundles = sorted({found[1] for found in names if found})
-    files = _objects(repo, {f"{at}:{bundle}{end}" for at in (head, *bases) for bundle in bundles for end in SEALED_SUFFIXES})
-    return {bundle: [{end: files[f"{at}:{bundle}{end}"] for end in SEALED_SUFFIXES} for at in (head, *bases)] for bundle in bundles}
-
-
-def _sealed_as_listed(tip):
-    shas = [hashlib.sha256(tip[end][1]).hexdigest() for end in (".recipients", ".age")]
-    return tip[".sealed-to"][1].decode(errors="replace").split() == shas
-
-
-def stale_bundles(repo, main, commits, head):
-    """Problems for the bundles of a push or a pull request: a text that a removed key opens, in any of `commits` (those of the range that
-    touch a bundle: a new seal on top leaves it in the history), and at `head` a bundle that is neither sealed to the keys listed beside it
-    nor the one of the commit where `head` left `main` (main before the push), whose key change waits for its seal. git runs no commit
-    hook on a merge without a conflict, and once such a text is main's nothing tells it from one that main had before the key change.
-    Without a common history only `head` is judged, since an older commit whose key change waited for its seal looks the same."""
-    bases = merge_bases(repo, main, head)
-    first = {}  # each bundle once, with the first commit that has it
-    for commit, bundle in _texts_under_removed_keys(repo, main, commits, head) if bases else ():
-        first.setdefault(bundle, commit)
-    for bundle, (now, *before) in _tips(repo, head, bases).items():
-        blob = now[".age"][0]
-        if blob and not _sealed_as_listed(now) and blob not in [tip[".age"][0] for tip in before]:
-            first.setdefault(bundle, head)
-    why = ("may open with a removed key, and a new seal on top leaves it in the history: keep your edits aside, start again from "
-           "origin/main (repeat a key change of your own there), make unlock, re-apply the edits, make seal")
-    why = why if bases else NO_HISTORY
-    return [f"{commit[:10]} {unit}/{name}: {name}.age {typed(why, Path(repo, folder, unit), name)}"
-            for bundle, commit in first.items() for folder, unit, _, name in [bundle.split("/")]]
-
-
-def unsealed_lists(repo, main, head):
-    """Problems for the lists that the change from `main` to `head` alters without their new seal: until that comes, a removed key opens the
-    text and a new one does not. Only the keys of an owner who comes or leaves with this change may wait, since `make seal` wants the
-    policy.toml of main. A list that waits on main already is no matter of this change."""
-    def owners(commit):
-        return set(tomllib.loads(_git_output(repo, "show", f"{commit}:policy.toml")).get("keys", {}).get("owners", []))
-
-    out, bases = [], merge_bases(repo, main, head)
-    for bundle, (now, *before) in _tips(repo, head, bases).items():
-        lists = [tip[".recipients"][1] for tip in before]
-        if not bases or now[".recipients"][1] in lists or _sealed_as_listed(now):
-            continue
-        text, *texts = (listed.decode(errors="replace") for listed in (now[".recipients"][1], *lists))
-        listed, lists, kept = parse_recipients(text), [parse_old(old) for old in texts], [keeps_marks(old, text) for old in texts]
-        if any(set(listed) == set(old) and marks for old, marks in zip(lists, kept, strict=True)):  # only a comment is gone
-            continue
-        moved = [{"the paper" if kind == "recovery" else owner for owner, kind, _ in set(listed) ^ set(old)} for old in lists]
-        if not any(names and marks and names <= owners(head) ^ owners(base) for names, marks, base in zip(moved, kept, bases, strict=True)):
-            _, unit, _, name = bundle.split("/")
-            out.append(f"{unit}/{name}: this change alters its list of keys without the seal ({pending_change(name, lists[0], listed)}): "
-                       "make seal, and commit it in the same pull request. Only the keys of an owner whom the change adds to "
-                       "policy.toml, or takes out, go to main first (docs/keys-runbook.md)")
-    return out
-
-
-def branch_bases(repo):
-    """The commits where this branch left origin/main. During a merge: where the merge that it becomes left it."""
-    merging = _git(repo, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").stdout.split()
-    return merge_bases(repo, ORIGIN_MAIN, "HEAD", *merging)
-
-
-def missing_history(repo):
-    """Whether this clone cannot tell where a ciphertext came from: no origin/main (or one with nothing in common), or a shallow clone,
-    whose oldest commit seems to add every file."""
-    return not branch_bases(repo) or _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
-
-
-def list_from_main(repo, rel, path):
-    """The list of keys that the ciphertext at `path` was sealed to, "" unless it is the one of a commit where this branch left origin/main,
-    and was sealed to the keys listed there when it reached main. That of a key change waiting for its seal is both. One written or merged
-    since the change came from a branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only
-    while main is the first parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared
-    (stale_bundles)."""
-    ours = _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip()
-    sealed = Path(path).with_suffix(".sealed-to").read_text().split()[0]
-    for base in branch_bases(repo):
-        if not ours or _blob(repo, base, rel) != ours:
-            continue
-        reached = _git(repo, "log", "-1", "--no-show-signature", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
-        listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
-        if sealed == hashlib.sha256(listed.encode()).hexdigest():
-            return listed
-    return ""
 
 
 def pending_change(name, before, now):
@@ -894,7 +721,7 @@ def in_git_checkout(unit):
 def _git(top, *args):
     try:
         # explicit: files committed in a unit folder that look like a bare repository are not taken for this one
-        return subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-C", str(top), *args],
+        return subprocess.run(["git", "--no-replace-objects", "-c", "safe.bareRepository=explicit", "-C", str(top), *args],
                               capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as e:
         raise SealError(f"cannot run git ({e}); refusing") from e

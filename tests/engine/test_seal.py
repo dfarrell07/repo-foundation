@@ -1220,7 +1220,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(history.message_of(self.tmp, "HEAD").strip(), "sealed")
         add_key(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
         rel = f"{UNITS}/x/sealed/human.age"
-        self.assertTrue(seal.list_from_main(self.tmp, rel, self.tmp / rel))
+        self.assertTrue(history.list_from_main(self.tmp, rel, self.tmp / rel))
 
     def test_a_key_change_in_a_clone_without_the_history_of_main_names_what_is_missing(self):
         self.make()
@@ -1268,6 +1268,9 @@ class Bundles(unittest.TestCase):
         with self.assertRaises(seal.SealError) as caught:
             seal.refuse_unreviewed_engine(self.house)
         self.assertIn("origin/main", str(caught.exception))
+        git("replace", "refs/remotes/origin/main", "HEAD")  # what this computer shows in the place of main is not what was reviewed
+        with self.assertRaisesRegex(seal.SealError, "differ from origin/main"):
+            seal.refuse_unreviewed_engine(self.house)
         self.make()
         for operation in (lambda: seal.seal(self.house, "human", OWNERS), lambda: seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)):
             with self.assertRaisesRegex(seal.SealError, "HEAD's engine files differ"):
@@ -2563,10 +2566,9 @@ class Pure(unittest.TestCase):
             cli.need_person()
 
     def test_a_question_that_gets_no_answer_ends_the_step_without_a_traceback(self):
-        with mock.patch.object(cli, "need_person"), mock.patch.object(cli.seal, "key_lists", return_value=[]), \
-                mock.patch.object(cli, "unit_dir", return_value=Path("x")), mock.patch.object(cli, "approve_unit", side_effect=EOFError), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
-            self.assertEqual(cli.main(["approve"]), 1)
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=Path("x")), \
+                mock.patch.object(cli, "approve_waiting", side_effect=EOFError), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(cli.main(["unlock", "human"]), 1)
         self.assertIn("the question got no answer", said.getvalue())
 
     def test_unlock_needs_a_person_at_a_terminal(self):
