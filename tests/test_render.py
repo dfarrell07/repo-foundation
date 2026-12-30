@@ -1076,6 +1076,19 @@ class Render(unittest.TestCase):
             os.symlink(outside, dest / "vendor")
         self.map_fails("e", "tools/foundation/runs.py vendor/runs.py\n", link)
 
+    def test_a_copier_update_writes_nothing_through_a_symlinked_ancestor_of_a_missing_folder(self):
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        dest = self.copy("demo", project_name="demo")
+        os.symlink(outside, dest / "vendor")  # vendor/new does not exist yet: the check must look at the nearest folder that does
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py vendor/new/runs.py\n")
+        done = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True, check=False,
+                              env={**os.environ, "COPIER_OPERATION": "update"})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("outside the repository", done.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((dest / "tools" / "foundation" / "runs.py").exists())
+
     def test_path_map_allows_comments_with_indent_and_trailing(self):
         dest = self.copy("demo", project_name="demo")
         (dest / "tools" / "check").mkdir(parents=True)
