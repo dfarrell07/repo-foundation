@@ -75,8 +75,8 @@ MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",),
-                  (".venv",))  # untracked, yet its python runs the hooks and the key commands
+SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",),
+                  ("GNUmakefile",), (".venv",))  # untracked, yet its python runs the hooks and the key commands
 
 
 SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk, .venv and the agent settings "
@@ -271,7 +271,7 @@ SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation)", re.I)  # later words are relative to it
+SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation)", re.I)  # later: relative to it
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
