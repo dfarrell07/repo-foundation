@@ -73,7 +73,7 @@ CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
-# Shared files change only by a copier update that the owner reviews; GNUmakefile would shadow Makefile.
+# Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
 SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",))
 
 

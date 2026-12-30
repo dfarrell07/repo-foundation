@@ -63,8 +63,8 @@ for a person. Neither replaces file permissions.
   `-X GET`, `--max-time 5`, in the `--flag value` and `--flag=value` forms) and listed URLs. Any other flag is refused, so a proxy, a
   `--connect-to`, `--resolve`, config, input-file or URL flag (`-K`, `--url`, `-x`, `--socks5=...`, `wget -i`), a bare host and an extra
   word all are, and so is a command that sets a proxy variable (`ALL_PROXY=`, `https_proxy=`), `CURL_HOME=`, `XDG_CONFIG_HOME=`,
-  `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: ask the owner to
-  extend the list); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits the list.
+  `HOME=` or `WGETRC=`, or names a `.curlrc` or `.wgetrc` (a flag the guard does not list is refused even when it is harmless: extend the
+  list in repo-foundation); WebSearch needs `"websearch"` in that list; `gh gist` is always refused. A person edits `[net] allow`.
 - Protected words: a web request, or a command that commits, branches, tags, pushes, runs `gh`, `curl` or `wget`, is refused when its
   text holds a word from `[scan] words` or `[identifiers] words` in `policy.toml`, or from the untracked `.git/info/scan-words` (one on a
   line, shared by all worktrees; a file that cannot be read blocks the call), as a whole part (`_`, `-`, `.`, spaces and a
@@ -76,8 +76,8 @@ for a person. Neither replaces file permissions.
 Not stopped by the guard, so not claimed: an agent that edits `Makefile` recipes, `.github/workflows/ci.yml` or any project-owned file
 that a hook, a make target or CI later runs (a pull request controls those, see `docs/security.md`); a command that builds a file name
 at run time; and anything done through an interpreter. The backstop for a skipped or edited hook is the CI scan of the pushed range
-(`make scan-range`), run by the required check on the pull request, and the owner's review. That scan runs the code in the pull request
-itself, so it holds only while the owner reads changes to `ci.yml`, `Makefile` and `tools/foundation/`.
+(`make scan-range`; CI calls the engine itself), run by the required check on the pull request, and the review. That scan runs the code in the
+pull request itself, so it holds only while changes to `ci.yml` and `tools/foundation/` are reviewed (`docs/security.md`, Limits).
 
 The guard does not parse shell. For Bash, Monitor and PowerShell it looks at the command text and refuses a command that
 has a denied folder (`unlocked`, `private`, `originals`) as a word or as a part of a path (`ls private`, `cat a/unlocked/b`),
@@ -139,8 +139,8 @@ with or without a slash, `guard.py`) or that follows a `cd` into them are refuse
   project root missing `unlocked/`; the guard checks the search path and glob, not the files a search would find.
 - MCP and other tools that take no path field and no `file:` address are not looked at. Nor is a `file:` address in a nested object, a
   `view-source:file:` one, or a plain absolute path in a field whose name does not say that it holds a path.
-- Between the check and the use, a path can change (a race). Settings and the guard are plain files in the project; a
-  person reviews changes to them.
+- Between the check and the use, a path can change (a race). Settings and the guard are plain files in the project;
+  changes to them are reviewed (`docs/security.md`, Limits).
 - A bare unquoted word such as `private` in prose (`echo private`) is refused too, as is a shell command that names
   `make lock` in a quoted `sh -c` string.
 - The hook has no timeout setting here. If Claude Code's own hook timeout expires, or the guard cannot start in time, the

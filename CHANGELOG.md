@@ -25,6 +25,9 @@ The engine is shorter. What a project can notice:
 - `.copier-answers.yml` may hold only plain `key: value` lines, as copier writes them for this template.
 - The guard reads every `git` in a command, not only the first, when it looks for a restore of the engine.
 - `tools/foundation/scan.py` takes its rules from `guard.py`: import it as `tools.foundation.scan`, not by its path.
+- Agents merge pull requests after a review panel and green CI, whatever files they touch, updates of this template included. An owner merges
+  only what lets agents do something that is refused today, protects sealed data or keys less, or changes who can open them; with the engine, every
+  pull request says so in a line `Loosens: ...` (`docs/security.md`, Limits). The owner of all projects decided this for all of them. `AGENTS.md` is the project's: take over rules 4 and 5 and the section "Updating from the template" by hand, and drop any list of files there that waits for an owner.
 - CI refuses a pull request that moves `_commit` in `.copier-answers.yml` to anything but a newer release of the template.
 - A path in an `unlocked/` folder is refused whatever `policy.toml` says, a file or folder in `tools/foundation/` that is not the template's fails
   `make drift` (Python takes a folder `scan/` for `scan.py`), `.foundation-paths` cannot move a workflow or the

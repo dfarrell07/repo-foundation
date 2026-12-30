@@ -42,7 +42,7 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI `Gate` (shellcheck is skipped locally when not installed) |
 | `make test` | the unit tests, including the sealed-bundle and guard tests | gate, CI `Gate` |
 | commit-msg hook (`tools/foundation/scan.py`) | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
-| pre-push hook and CI `make scan-range` (`tools/foundation/history.py`) | the message, the added paths and the diff of every commit a push or pull request adds: a secret-shaped value or sealed word in a message, a path that policy.toml does not allow even if a later commit removed it, an age secret key anywhere in a diff | before a push, and CI on the full history |
+| pre-push hook, CI and `make scan-range` (`tools/foundation/history.py`) | the message, the added paths and the diff of every commit a push or pull request adds: a secret-shaped value or sealed word in a message, a path that policy.toml does not allow even if a later commit removed it, a private key or a token on any added line, a bundle's text that a removed key opens | before a push, and CI on the full history |
 | CI `Drift re-render` (`make drift-rerender`) | a shared file that differs from a fresh render of the template at the pinned commit, even when `foundation.manifest` was rewritten by hand | CI |
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI `Lint extra` (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the CI jobs above not succeeding | CI; the one required branch-protection check |
@@ -57,18 +57,31 @@ bumps come with a new repo-foundation release through `copier update`. Editing a
 - The agent guard is not a sandbox. Bash is a soft boundary: the guard reads the command text and cannot parse a shell, so a
   determined command gets past it (`docs/guard.md` lists the known holes). The hard limits are file permissions, the OS account
   boundary and the refusals of the unlock commands.
-- The real control is owner review. Any change to an engine file (`tools/foundation/`, `foundation.mk`, `.githooks/`,
-  `Makefile`, `policy.toml`, `.claude/`, `.copier-answers.yml`) can switch a protection off, so the owner reviews every pull request
-  that touches one before it merges, and `make seal` and `make unlock` refuse while those files differ from what is merged. "What is merged" is the local
+- The real control is review. Agents merge a pull request themselves, whatever files it touches, once CI is green and a review panel finds
+  nothing that blocks: at least three reviewers that did not write it, each in a session of its own, on different models where possible, on the
+  final diff. They answer one question about every change: does it loosen anything? It does when it lets agents do something that is refused today, protects
+  sealed data or keys less, or changes who can open them. "Protects less" includes code that lets unlocked data or a key reach a program,
+  a file, a log or a host that does not get it today. What counts is what the change does, not its file: a fix or a tightening of the guard, the
+  sealing, the hooks, CI or the `Makefile` is merged like any other. The pull request says `Loosens: no`, or `Loosens: yes` and what; an owner
+  merges a yes, and one where they still disagree whether it loosens. Where its opener wrote no such line (Dependabot, a release), the agent that ran the
+  panel adds it as a comment.
+- Loosening is, for example: a guard change that opens a way to sealed data, keys, the engine or a new host (to let through a command that was
+  refused by mistake, harmless in every form that the new rule accepts, is a fix); a protection check or a scan that is dropped or finds less; anything under `.claude/` that gives an agent a
+  tool or a permission (settings, an agent, a command, a skill, a hook) or takes a deny rule away; in `policy.toml` a host in `[net] allow`, a looser `[files]` or `[spec]` list or a change to `[keys] owners`; a `*.recipients` file;
+  a sealed file that no owner says they sealed; another Python for the make targets; a wider permission or a secret for a workflow; a hook that
+  only the project has; another template source; wider limits of an unattended run (`docs/runs.md`); this rule.
+- A pull request that moves `_commit` in `.copier-answers.yml` to a newer release of repo-foundation: what the release changes, in the project's own files
+  too, was settled there, and the panel judges the rest. CI refuses any other move of it (`make drift-rerender`).
+- `make seal` and `make unlock` refuse while `tools/`, the `Makefile` or any other engine file differs from what is merged. "What is merged" is the local
   `origin/main` ref, which `git fetch` updates: a person or program with write access to the checkout can move that ref
   (`git update-ref`), so this is a check against mistakes and a changed engine, not against someone who owns the account.
   The engine runs with bytecode kept in a private temporary folder, so a planted `.pyc` in the repository is not run.
-- A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change the
-  owner has read, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
-  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so the owner sees it. It renders only a GitHub template source
+- A pull request also controls `.github/workflows/ci.yml` and the `Makefile` recipes that CI runs, so CI is a check on a change that
+  was reviewed, not a gate that holds against its author. `make drift-rerender` compares the shared files with a fresh render of the
+  template at the pinned commit, and lists every file a `.foundation-paths` map keeps elsewhere so that a reviewer sees it. It renders only a GitHub template source
   and, in CI, fails when `origin/main` is missing (the job fetches the full history): the source in `.copier-answers.yml` must equal the
-  one on `origin/main`, so a pull request cannot point the render at its own template. The one exception is the adoption pull request
-  (`origin/main` has neither `.copier-answers.yml` nor the engine): its source is not compared, the owner checks it by hand, and the
+  one on `origin/main`, and the commit be the same or a newer release, so a pull request cannot point the render at its own template. The one exception is the adoption pull request
+  (`origin/main` has neither `.copier-answers.yml` nor the engine): its source is not compared, a reviewer checks that it is the owner's repo-foundation, and the
   CI log names it in a warning. An `origin/main` with the engine but no answers file is refused.
 - Nothing here protects text a person pastes into a chat or a web form. Sealed facts spoken in a session are the session's to
   keep to itself: see the rules in `AGENTS.md`.

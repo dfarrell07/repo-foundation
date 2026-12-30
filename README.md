@@ -28,8 +28,8 @@ the manifest too, so an edit of it shows as drift.
 ## Updating
 
 `make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a
-pull request with the newest release in each one that lacks it. It merges nothing: the update replaces the guard and the sealing code, so an
-owner reads and merges it, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one
+pull request with the newest release in each one that lacks it. It merges nothing: the project's agents
+review and merge it like any other change, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one
 replaces a pull request that is still open, unless somebody changed its branch. A release needs its own section in CHANGELOG.md: the pull
 requests quote it, and without one none is opened.
 
@@ -47,5 +47,5 @@ itself, or compares its files with the hash list of `make release-notes FROM=vA 
 
 The update and `make drift-rerender` (CI) render only a GitHub source (`gh:owner/name` or `https://github.com/owner/name`) at a plain ref,
 and only the source that `origin/main` names. The pull request that adopts the template has nothing to compare with: a warning names its
-source, and the owner checks it. An update to a release that does not descend from the pinned one is refused.
+source, and a reviewer checks it. An update to a release that does not descend from the pinned one is refused.
 `FOUNDATION_DRIFT_SOURCE=<source>` allows one other source, exactly as written (the tests use it).

@@ -128,7 +128,7 @@ def check_source_unchanged(root, src, commit=None):
     point the render at another template. Without an `origin/main` ref it is skipped on a developer machine, but in CI (the `CI` variable
     is set) it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template. Only when
     origin/main has neither an answers file nor the engine (the pull request that adds the foundation) is the comparison skipped, with a
-    note naming the adopted source, which the owner checks by hand; an origin/main with the engine but no answers file is refused."""
+    note naming the adopted source, which a reviewer checks; an origin/main with the engine but no answers file is refused."""
     main = "refs/remotes/origin/main"
 
     def git(*args):

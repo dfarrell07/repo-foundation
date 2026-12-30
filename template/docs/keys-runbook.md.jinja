@@ -117,7 +117,7 @@ Delete `recovery.key` and the restored files when done.
 ## Update the foundation
 
 A release arrives as a pull request on a branch `foundation-vX.Y.Z`, which the `update-projects` target of repo-foundation's own Makefile
-opens. It says what is left to do by hand. An owner reads and merges it. To do the same here by hand, `make foundation-update` (or `V=vX.Y.Z` for a named release) needs a clean working tree. It runs `copier update`, marks conflicts inline,
+opens. It says what is left to do by hand. Agents review and merge it (`docs/security.md`, Limits). To do the same here by hand, an owner runs `make foundation-update` (or `V=vX.Y.Z` for a named release) on a clean working tree. It runs `copier update`, marks conflicts inline,
 rewrites `foundation.manifest` (its first line names the template release) and then prints how the files copier never overwrites differ
 from a fresh render of the new release: `policy.toml`, `Makefile`, `.claude/settings.json`, `AGENTS.md` and the other project-owned
 files. Review `git diff`, take over by hand what you want from that diff, run `make gate`, commit. The changelog of repo-foundation names the

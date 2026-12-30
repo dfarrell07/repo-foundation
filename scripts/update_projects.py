@@ -6,7 +6,7 @@ A timer or a person runs it, signed in to `gh`. It looks through the account's o
 template, so a new project needs no entry anywhere. For each one behind the newest release tag it makes a fresh clone in a temporary
 folder, updates it there as `make foundation-update` would, carries the release's changes to project-owned files over where they merge
 cleanly, and pushes a branch foundation-vX.Y.Z with a pull request. It merges nothing, touches no checkout on this machine and runs no
-code of the project: an owner merges. A pull request that was closed is not opened again; the next release gets its own, which replaces
+code of the project. A pull request that was closed is not opened again; the next release gets its own, which replaces
 one that is still open and whose branch nobody changed. It prints only what it did or could not do. The same update always gives the same
 commit, so a run that stopped anywhere is finished by the next one.
 """
