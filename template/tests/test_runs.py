@@ -92,6 +92,25 @@ class Runs(Base):
         self.assertNotIn("--strict-mcp-config", self.log())
         self.assertIn("--mcp-config /m.json", self.log())
 
+    def test_a_result_file_that_exists_becomes_private_and_a_link_is_not_followed(self):
+        out = self.root / "out.json"
+        out.write_text("older result, much longer than the new one" * 5)
+        out.chmod(0o644)
+        self.assertEqual(runs.run_claude(self.claude, "/go", (), "x", self.root, out), 0)
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        self.assertNotIn("older result", out.read_text())
+        sentinel = self.root / "sentinel"
+        sentinel.write_text("keep")
+        sentinel.chmod(0o644)
+        link = self.root / "link.json"
+        link.symlink_to(sentinel)
+        with self.assertRaises(OSError):
+            runs.run_claude(self.claude, "/go", (), "x", self.root, link)
+        self.assertEqual(sentinel.read_text(), "keep")
+        self.assertEqual(stat.S_IMODE(sentinel.stat().st_mode), 0o644)
+        with self.assertRaises(OSError):  # not a plain file
+            runs.run_claude(self.claude, "/go", (), "x", self.root, self.root)
+
     def test_a_run_over_its_time_limit_is_124(self):
         slow = self.root / "slow"
         slow.write_text("#!/bin/sh\nsleep 5\n")
@@ -227,6 +246,19 @@ class Transcript(Base):
         self.assertEqual(self.verdict(got, *push("t4", "Urgent: look.", self.LOST),
                                       *push("t5", "Urgent: look.", self.SENT)), "failed")
         self.assertEqual(self.verdict("no notice here"), "absent")
+
+    def test_a_result_for_the_second_push_does_not_stand_for_the_first(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+
+        def call(i):
+            return row("assistant", [{"type": "tool_use", "id": i, "name": "PushNotification", "input": {"message": "Urgent: look."}}])
+
+        def result(i, text, **extra):
+            return row("user", [{"type": "tool_result", "tool_use_id": i, "content": text, **extra}])
+        self.assertEqual(self.verdict(got, call("a"), call("b"), result("b", self.SENT), result("a", self.LOST, is_error=True)),
+                         "failed")
+        self.assertEqual(self.verdict(got, call("a"), call("b"), result("b", self.SENT)), "pending")
+        self.assertEqual(self.verdict(got, call("a"), call("b"), result("a", self.SENT), result("b", self.LOST)), "confirmed")
 
     def test_odd_records_never_confirm(self):
         got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")

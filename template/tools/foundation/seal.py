@@ -469,6 +469,11 @@ def write_tree(directory, files):
     """Write the working copy into a new folder, readable by its owner only."""
     try:
         directory.mkdir(mode=0o700)
+    except FileExistsError as e:  # not ours, so not removed below: it may hold the only copy of someone's files
+        raise SealError(f"could not create the working copy ({directory} appeared meanwhile?): {e}") from e
+    except OSError as e:
+        raise SealError(f"could not create the working copy {directory}: {e}") from e
+    try:
         for rel, content in files.items():
             target = directory / rel
             private_dir(target.parent)
@@ -861,8 +866,12 @@ def seal(unit, name, owners, force=False):
                         "make lock DISCARD=1, make unlock, re-apply them, then seal")
     stamp.unlink(missing_ok=True)
     atomic_write(age_path, cipher, 0o644)
-    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {file_sha(age_path)}\n".encode(), 0o644)
-    write_stamp(stamp, files, age_path)
+    written = hashlib.sha256(cipher).hexdigest()  # the sidecar and the stamp vouch for what was written, not for what is there later
+    if file_sha(age_path) != written:  # a checkout put another one in its place: the stamp stays missing, so lock keeps the edits
+        raise SealError(f"{age_path.name} changed while it was written; the working copy is not sealed. Merge by hand: copy your edits "
+                        "out, make lock DISCARD=1, make unlock, re-apply them, then seal")
+    atomic_write(side, f"{hashlib.sha256(raw).hexdigest()} {written}\n".encode(), 0o644)
+    write_stamp(stamp, files, age_path, written)
     marker.unlink(missing_ok=True)
     return True
 
@@ -953,17 +962,40 @@ def backup(root, dest):
     root, dest = Path(root).resolve(), Path(dest).resolve()
     if dest == root or root in dest.parents:
         raise SealError("the backup folder must be outside the repository")
-    files, sums = sealed_files(root), []
-    for side in files:  # before the first copy: a lost or empty ciphertext must not replace the good one there
-        if side.suffix == ".sealed-to" and side.read_text().split()[1:] != [file_sha(side.with_suffix(".age"))]:
-            raise SealError(f"{side.with_suffix('.age')} is missing or is not the one that was sealed: put it back before a backup")
-    dest.mkdir(parents=True, exist_ok=True)
-    for src in files:
+    units = root / units_dir(root)
+    if units.is_symlink():
+        raise SealError(f"{units.name} is a link: its target would be backed up, not the checkout's own files")
+    held = []
+    for src in sealed_files(root):  # before the first copy: a link would put what it points to, maybe plaintext, in the backup
         rel = src.relative_to(root).as_posix()
+        if src.parent.is_symlink() or src.parent.parent.is_symlink():
+            raise SealError(f"{rel} is below a link: only ciphertext belongs in sealed/")
+        try:  # one read of the file that was checked: no link, no pipe, and no swap between check and copy
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                data = f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+        except OSError as e:
+            raise SealError(f"{rel} is a link or cannot be read: only ciphertext belongs in sealed/ ({e})") from e
+        if data is None:
+            raise SealError(f"{rel} is not a plain file: only ciphertext belongs in sealed/")
+        if src.suffix == ".age" and not data.startswith(MAGIC):
+            why = "is not age ciphertext (plaintext?)" if data else "is empty: it is missing or is not the one that was sealed"
+            raise SealError(f"{rel} {why}: not backing it up")
+        held.append((rel, data))
+    sha = {rel: hashlib.sha256(data).hexdigest() for rel, data in held}
+    for rel, data in held:  # a lost or empty ciphertext must not replace the good one there
+        age = str(Path(rel).with_suffix(".age"))
+        if rel.endswith(".sealed-to") and data.decode().split()[1:] != [sha.get(age)]:
+            raise SealError(f"{age} is missing or is not the one that was sealed: put it back before a backup")
+    dest.mkdir(parents=True, exist_ok=True)
+    sums = []
+    for rel, data in held:
         target = dest / rel
+        if dest not in target.parent.resolve().parents and target.parent.resolve() != dest:  # resolve follows the links that exist
+            raise SealError(f"{target.parent} leads outside the backup folder (a link?): not copying there")
         target.parent.mkdir(parents=True, exist_ok=True)
-        _replace(target, src.read_bytes())
-        sums.append(f"{file_sha(target)}  {rel}")
+        _replace(target, data)
+        sums.append(f"{sha[rel]}  {rel}")  # of what was read, so verify_backup checks the copy against it
     if not sums:
         raise SealError("nothing to back up: no sealed files yet")
     _replace(dest / "SHA256SUMS", ("\n".join(sums) + "\n").encode())

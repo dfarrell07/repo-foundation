@@ -117,6 +117,7 @@ jobs:
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
+          [ -n "$RESULTS" ] || { echo "no job result to check" >&2; exit 1; }
           for result in $RESULTS; do
             [ "$result" = success ] || { echo "a required job finished as: $result" >&2; exit 1; }
           done

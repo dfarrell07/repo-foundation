@@ -16,6 +16,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -161,7 +162,13 @@ def run_claude(claude, prompt, allowed, limits, cwd, out, budget="5", env=None, 
     env = clean_env(env)
     if config:
         env["CLAUDE_CONFIG_DIR"] = str(config)
-    with open(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    # O_NOFOLLOW: a link at `out` would send the result, and the truncation, elsewhere; O_NONBLOCK: a pipe there must not hang the open.
+    # The mode given to open applies only to a new file.
+    with open(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "w") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError(f"{out} is not a plain file")
+        os.fchmod(f.fileno(), 0o600)  # before anything is written: a file that was readable stays that way otherwise
+        f.truncate(0)
         try:
             return _run(cmd, timeout, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f).returncode
         except subprocess.TimeoutExpired:
@@ -301,7 +308,7 @@ def transcript_push(path, notice_str, push):
     earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '') or ('absent', '')."""
     if not push:
         return ("absent", "")  # an empty string is "in" every message: it would confirm any push
-    seen_notice, pushes = False, set()
+    seen_notice, first = False, None  # first: the id of the first call of these words, the only one whose result counts
     escaped = notice_str.replace("/", "\\/")
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
@@ -310,8 +317,9 @@ def transcript_push(path, notice_str, push):
                     seen_notice = (notice_str in line or escaped in line) and _json(line) is not None
                     continue
                 kind, parts = _parts(line)
-                pushes |= {i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))}
-                for part in _results(kind, parts, pushes):
+                if first is None:
+                    first = next((i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))), None)
+                for part in _results(kind, parts, {first} if first else ()):
                     text = _result_text(part.get("content"))
                     if not part.get("is_error") and PUSH_CONFIRMED in text:
                         return ("confirmed", "")

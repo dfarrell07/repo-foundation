@@ -145,6 +145,36 @@ class Bundles(unittest.TestCase):
         self.assertTrue(seal.lock(self.house, "human", discard=True))
         self.assertFalse(self.human().exists())
 
+    def test_unlock_does_not_delete_a_folder_that_appeared_while_age_ran(self):
+        self.make("v1")
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        real = seal.age
+
+        def racing(*a, **k):
+            out = real(*a, **k)
+            self.human().mkdir(parents=True)
+            (self.human() / "mine.txt").write_text("only copy")
+            return out
+        with mock.patch.object(seal, "age", racing), self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
+        self.assertEqual((self.human() / "mine.txt").read_text(), "only copy")
+
+    def test_write_tree_removes_only_what_it_created(self):
+        folder = self.tmp / "made"
+        with mock.patch.object(seal, "private_dir", side_effect=OSError(28, "No space left on device")), self.assertRaises(seal.SealError):
+            seal.write_tree(folder, {"a/b": b"x"})
+        self.assertFalse(folder.exists())
+
+    def test_write_tree_names_a_folder_that_appeared_only_for_that_error(self):
+        taken = self.tmp / "taken"
+        taken.mkdir()
+        with self.assertRaisesRegex(seal.SealError, "appeared meanwhile"):
+            seal.write_tree(taken, {"a": b"x"})
+        with self.assertRaises(seal.SealError) as cm:
+            seal.write_tree(self.tmp / "no" / "parent", {"a": b"x"})
+        self.assertNotIn("appeared meanwhile", str(cm.exception))
+
     def test_lock_after_seal_removes_plain_copy(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
@@ -495,6 +525,22 @@ class Bundles(unittest.TestCase):
         self.assertIn("backup is not complete", str(caught.exception))
         self.assertEqual({p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}, kept)
 
+    def test_a_backup_file_cut_short_by_its_copy_is_not_reported_as_verified(self):
+        """The sums are those of the ciphertext that was read, not of whatever the copy left at the destination."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        real = seal._replace
+
+        def short(target, data):
+            real(target, data if target.name == "SHA256SUMS" else data[:1])  # a copy that succeeds but writes one byte
+
+        with mock.patch.object(seal, "_replace", short):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.backup(self.tmp, dest)
+        self.assertIn("differs", str(caught.exception))
+
     def test_backup_and_verify_accept_a_unit_folder_with_an_underscore(self):
         (self.tmp / "policy.toml").write_text('[repo]\nunits_dir = "my_units"\n')
         house = self.tmp / "my_units" / "first_floor"
@@ -525,6 +571,64 @@ class Bundles(unittest.TestCase):
             seal.verify_backup(dest, self.tmp)
         self.assertIn("missing from the backup", str(caught.exception))
         self.assertIn(gone, str(caught.exception))
+
+    def test_a_backup_refuses_a_ciphertext_that_is_a_link_to_plaintext(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        age_file = self.house / "sealed" / "human.age"
+        age_file.unlink()
+        age_file.symlink_to(self.human() / "codes.yml")
+        dest = self.tmp.parent / ("bk-link-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+        self.assertFalse(any(p.is_file() and b"only copy" in p.read_bytes() for p in dest.rglob("*")) if dest.exists() else False)
+
+    def test_a_backup_refuses_a_ciphertext_without_the_age_header(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        (self.house / "sealed" / "human.age").write_bytes(b"plain text")
+        dest = self.tmp.parent / ("bk-plain-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+
+    def test_a_backup_refuses_a_linked_sealed_folder(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        real = self.tmp / "elsewhere"
+        (self.house / "sealed").rename(real)
+        (self.house / "sealed").symlink_to(real)
+        dest = self.tmp.parent / ("bk-dir-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+
+    def test_a_backup_refuses_a_linked_units_folder(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        real = self.tmp.parent / ("units-out-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, real, ignore_errors=True)
+        (self.tmp / UNITS).rename(real)
+        (self.tmp / UNITS).symlink_to(real)
+        dest = self.tmp.parent / ("bk-units-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+        self.assertFalse(dest.exists())
+
+    def test_a_backup_does_not_follow_a_linked_folder_in_its_destination(self):
+        self.make("only copy")
+        seal.seal(self.house, "human", OWNERS)
+        dest, outside = self.tmp.parent / ("bk-out-" + self.tmp.name), self.tmp.parent / ("outside-" + self.tmp.name)
+        for d in (dest / UNITS, outside):
+            d.mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        (dest / UNITS / "x").symlink_to(outside)
+        with self.assertRaises(seal.SealError):
+            seal.backup(self.tmp, dest)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_a_backup_holds_the_ciphertext_recipients_and_sealed_to_files_and_nothing_else(self):
         self.make("the codes")
@@ -969,6 +1073,24 @@ class Bundles(unittest.TestCase):
         self.assertEqual(age_file.read_bytes(), b"age-encryption.org/v1\npulled in meanwhile")
         self.assertFalse(self.marker().exists())
 
+    def test_a_ciphertext_replaced_right_after_the_write_leaves_the_edit_locked_in(self):
+        self.make("v1")
+        seal.seal(self.house, "human", OWNERS)
+        age_file = self.house / "sealed" / "human.age"
+        old = age_file.read_bytes()
+        (self.human() / "codes.yml").write_text("v2")
+        real = seal.atomic_write
+
+        def racing(path, data, *a, **k):
+            real(path, data, *a, **k)
+            if path == age_file:
+                age_file.write_bytes(old)  # a checkout puts the older ciphertext back at once
+        with mock.patch.object(seal, "atomic_write", racing), self.assertRaises(seal.SealError):
+            seal.seal(self.house, "human", OWNERS)
+        with self.assertRaises(seal.SealError):
+            seal.lock(self.house, "human")
+        self.assertEqual((self.human() / "codes.yml").read_text(), "v2")
+
     def test_a_no_op_seal_removes_the_marker(self):
         self.make("v1")
         seal.seal(self.house, "human", OWNERS)
@@ -1311,6 +1433,53 @@ class Bundles(unittest.TestCase):
                 found = [p for p in cli.check_all(root) if "human" in p]
                 self.assertEqual(len(found), 1, found)
                 self.assertIn("lacks origin/main or part of its history", found[0])
+
+    def test_an_owner_who_leaves_follows_the_runbook_with_a_gate_that_stays_green(self):
+        """The change (keys and policy.toml) is merged first: the gate only warns while the bundle waits for its seal."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        seal.lock(self.house, "human")
+        self.policy_with_owners()
+        git = self.git_checkout()
+        git("add", "policy.toml", UNITS)
+        git("commit", "-q", "-m", "sealed")
+        git("push", "-q", "origin", "main")
+        git("checkout", "-q", "-b", "leave")
+        seal.remove_owner(self.tmp, "beta")
+        git("add", "policy.toml", UNITS)
+        git("commit", "-q", "-m", "beta leaves")
+
+        def gate():  # the whole gate: its owners are read from policy.toml, and every problem it finds counts
+            shown = io.StringIO()
+            with contextlib.redirect_stderr(shown), mock.patch.object(cli, "ROOT", self.tmp):
+                return cli.check_all(self.tmp), shown.getvalue()
+
+        git("fetch", "-q", "origin")
+        problems, shown = gate()
+        self.assertEqual(problems, [])
+        self.assertIn("still sealed to the old keys", shown)
+        seal.approve(self.house, "human", ["alpha"])
+        with self.assertRaises(seal.SealError) as caught:  # the engine file policy.toml is not on main yet
+            seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
+        self.assertIn("merge the reviewed change into main", str(caught.exception))
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--ff-only", "leave")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        self.assertEqual(gate()[0], [])
+        seal.approve(self.house, "human", ["alpha"])
+        seal.unlock(self.house, "human", self.keys["alpha"][0], ["alpha"])
+        self.assertTrue(seal.seal(self.house, "human", ["alpha"]))
+        seal.lock(self.house, "human")
+        git("add", "policy.toml", UNITS)
+        git("commit", "-q", "-m", "resealed")
+        git("push", "-q", "origin", "main")
+        git("fetch", "-q", "origin")
+        problems, shown = gate()
+        self.assertEqual(problems, [])
+        self.assertNotIn("still sealed to the old keys", shown)
+        with self.assertRaises(seal.SealError):
+            seal.unlock(self.house, "human", self.keys["beta"][0], ["alpha"])
 
     def test_seal_and_unlock_refuse_changed_or_unreviewed_engine_files(self):
         git = self.git_checkout()

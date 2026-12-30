@@ -22,9 +22,9 @@ for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "G
     os.environ.pop(_name, None)  # set by a hook or `git rebase --exec` in a worktree: the tests' git would write to the real repository
 
 
-def sh(cmd, cwd, check=True):
+def sh(cmd, cwd, check=True, timeout=None):
     # no global git config: a developer's own hooks, templates and identity stay out of the tests
-    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, check=False)
     if check and done.returncode:
         raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
@@ -449,12 +449,8 @@ class Render(unittest.TestCase):
         return config, log
 
     def hermetic(self, cmd, cwd, check=True):
-        """Like sh(), but with no global git config: the developer's own hooks and identity stay out."""
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120,
-                              env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, check=False)
-        if check and done.returncode:
-            raise AssertionError(f"{cmd} failed:\n{done.stdout[-800:]}\n{done.stderr[-1500:]}")
-        return done
+        """sh() with a time limit: a hung hook or gate fails the test instead of the run."""
+        return sh(cmd, cwd, check, timeout=120)
 
     def remote_for(self, dest):
         bare = self.tmp / "origin.git"
@@ -772,9 +768,10 @@ class Render(unittest.TestCase):
                         + (stat.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(evil))
         status = sh(["git", "status", "--porcelain", "--ignored", "tools"], dest).stdout
         self.assertIn("__pycache__", status)  # the planted file is ignored by git, so a plain status does not show it
-        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"]):
-            self.hermetic(cmd, dest, check=False)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted bytecode stays unread"], dest, check=False)
+        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"],
+                    ["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted bytecode stays unread"]):
+            done = self.hermetic(cmd, dest, check=False)  # each must have run the real checker, or the sentinel proves nothing
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(planted.exists(), "ignored bytecode ran in place of the source")
 
     def test_gnumakefile_and_lowercase_makefile_are_refused(self):
@@ -1080,6 +1077,14 @@ class Render(unittest.TestCase):
         self.assertIn("requirements-drift.txt", (dest / ".foundation-managed").read_text())
         self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
 
+    def test_the_security_guide_gives_agents_no_unlock_that_the_guard_refuses(self):
+        dest = self.copy("demo", project_name="demo")
+        guard = (dest / "docs" / "guard.md").read_text()
+        self.assertIn("make seal|unlock|lock", guard)  # the guard refuses an agent the unlock command ...
+        tiers = (dest / "docs" / "security.md").read_text().split("## Tiers")[1].split("\n\n")[1]
+        self.assertNotIn("Agents may unlock", tiers)  # ... so the guide cannot say that agents may
+        self.assertIn("guard", tiers.split("T2")[0])  # and says what keeps them from it
+
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
         text = (dest / ".github" / "dependabot.yml").read_text()
@@ -1198,6 +1203,19 @@ class Render(unittest.TestCase):
             (dest / "tools" / "foundation" / "runs.py").unlink()
             os.symlink(outside, dest / "vendor")
         self.map_fails("e", "tools/foundation/runs.py vendor/runs.py\n", link)
+
+    def test_a_copier_update_writes_nothing_through_a_symlinked_ancestor_of_a_missing_folder(self):
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        dest = self.copy("demo", project_name="demo")
+        os.symlink(outside, dest / "vendor")  # vendor/new does not exist yet: the check must look at the nearest folder that does
+        (dest / ".foundation-paths").write_text("tools/foundation/runs.py vendor/new/runs.py\n")
+        done = subprocess.run(["sh", ".githooks/manifest", "update"], cwd=dest, capture_output=True, text=True, check=False,
+                              env={**os.environ, "COPIER_OPERATION": "update"})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("outside the repository", done.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((dest / "tools" / "foundation" / "runs.py").exists())
 
     def test_path_map_allows_comments_with_indent_and_trailing(self):
         dest = self.copy("demo", project_name="demo")
@@ -1390,7 +1408,7 @@ class HouseScanCompat(unittest.TestCase):
         workflow = (ROOT / "template" / ".github" / "workflows" / "ci.yml").read_text()
         script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.DOTALL).group(1)
         script = "\n".join(line[10:] for line in script.splitlines())
-        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):
+        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 1)):  # no result at all: nothing was checked
             done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True, check=False)
             self.assertEqual(done.returncode, code, results)
 

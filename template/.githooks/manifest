@@ -35,8 +35,11 @@ elif [ -e "$map" ]; then
         //*|*/../*|*/-*) echo "manifest: $map: unsafe target $to" >&2; exit 1 ;;
         esac
         if [ -L "$to" ]; then echo "manifest: $map: $to is a symlink" >&2; exit 1; fi
-        # a symlinked parent directory must not lead outside the repository
-        if parent=$(cd "$(dirname "$to")" 2>/dev/null && pwd -P); then
+        # a symlinked parent directory must not lead outside the repository: judged at the nearest folder that exists, since
+        # mkdir -p will create the missing ones below it
+        dir=$(dirname "$to")
+        while [ ! -d "$dir" ] && [ "$dir" != . ]; do dir=$(dirname "$dir"); done
+        if parent=$(cd "$dir" 2>/dev/null && pwd -P); then
             case $parent/ in "$toppath"/*) ;; *) echo "manifest: $map: $to resolves outside the repository" >&2; exit 1 ;; esac
         fi
     done || exit 1

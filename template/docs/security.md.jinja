@@ -7,7 +7,9 @@ reach the repository, today and in its history. Keep that in mind before any com
 
 - T0, public: code, tooling and docs that are safe for anyone to read. Tracked in plain text.
 - T1, sealed for agents: the agent bundle (`{{ units_dir }}/<unit id>/sealed/agent.age`). Anything an agent may read; losing
-  it costs little. Agents may unlock it.
+  it costs little. The engine does not refuse its unlock while an agent program runs, but the guard refuses an agent session
+  `make unlock` and direct Read calls of `unlocked/` in Claude Code (`docs/guard.md` lists the shell and search limits): an owner
+  unlocks it, at a terminal.
 - T2, sealed for people: the human bundle (`human.age`), sealed to the owners' YubiKeys and the offline recovery key. The optional inventory bundle (`inventory.age`) is the same class, sealed apart.
   Unlock needs a person, a terminal and a touch, and refuses while an agent program runs.
 
