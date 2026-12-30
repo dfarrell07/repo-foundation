@@ -12,7 +12,7 @@ from pathlib import Path
 BLOCKS = ("AGENTS.md", ".gitignore", ".gitattributes")
 SETTINGS = ".claude/settings.json"
 BLOCK = re.compile(r"^(?:#|<!--) foundation: shared\b.*?^(?:#|<!--) foundation: end\b[^\n]*\n", re.MULTILINE | re.DOTALL)
-RULE = re.compile(r"([^#:=]+):(?!:*=)([^=;]*;)?")  # its targets, and whether a recipe follows in the same line
+RULE = re.compile(r"([^#:=]+):(?!:*=)([^=;#]*;)?")  # its targets, and whether a recipe follows in the same line
 OFF_SWITCHES = {"defaultMode", "disableAllHooks"}
 # Permissions for any command at all: `*`, `Bash`, `Bash(*)`, and any command behind a shell or sudo
 OPENS_ALL = re.compile(r"\*+|(?:Bash|PowerShell|Monitor)(?:\([\s:*]*\))?|Bash\((?:(?:ba|z)?sh|eval|sudo)(?: -\w+)?[\s:]*\*\)")
@@ -74,5 +74,6 @@ def lost_recipes(root):
     """The project's recipes that make would leave out with only a warning: its tests may be one."""
     mine, shared = (recipes(path.read_text(errors="replace")) if (path := Path(root) / name).is_file() else set()
                     for name in ("Makefile", "foundation.mk"))
-    return [f"Makefile: its recipe for `{name}` never runs, since foundation.mk has one: call it `my-{name}` and add the line "
-            f"`{name}: my-{name}`" for name in sorted(mine & shared)]
+    return [f"Makefile: its recipe for `{name}` never runs, since foundation.mk has one: "
+            + ("name its packages in requirements-dev.in, then `make lock-deps` (what `install` depends on runs before there is a .venv)"
+               if name == "install" else f"call it `my-{name}` and add the line `{name}: my-{name}`") for name in sorted(mine & shared)]

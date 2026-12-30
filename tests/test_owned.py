@@ -98,7 +98,7 @@ class Owned(unittest.TestCase):
         (self.tmp / "foundation.mk").write_text((self.dest / "foundation.mk").read_text())
         for text, lost in (("test:\n\tpytest\n", ["test"]), ("test: build ## mine\n\n# why\n\tpytest\n", ["test"]), ("test: ; pytest\n", ["test"]),
                            ("check \\\n  test: a \\\n  b\n\tpytest\n", ["check", "test"]), ("lint :\nifndef ODD\n\truff\nendif\n", ["lint"]),
-                           ("test: my-test\nmy-test:\n\tpytest\n", []), ("test: my-test\n\nmy-test: ; pytest\ngate: more\n", []),
+                           ("test: my-test\nmy-test:\n\tpytest\n", []), ("test: my-test ## fast; all\n", []), ("test: my-test\n\nmy-test: ; pytest\ngate: more\n", []),
                            ("test: X = a;b\nlint := x\nA = $(B:.c=.o)\nserve:\n\t@echo test: x\n", []), ("gate: more\n\techo\n", [])):
             with self.subTest(text=text):
                 (self.tmp / "Makefile").write_text(f"{text}\ninclude foundation.mk\n")
@@ -107,6 +107,8 @@ class Owned(unittest.TestCase):
                 said = sh(["make", "-n", "help"], self.tmp, check=False).stderr  # what make itself says of it
                 self.assertEqual(sorted(re.findall(r"overriding (?:recipe|commands) for target ['`](\w+)'", said)), lost)
         self.assertEqual(self.owned.lost_recipes(self.dest), [])
+        (self.tmp / "Makefile").write_text("install:\n\tpip install x\n")
+        self.assertIn("name its packages in requirements-dev.in", self.owned.lost_recipes(self.tmp)[0])
         makefile = self.dest / "Makefile"
         self.addCleanup(makefile.write_text, makefile.read_text())
         makefile.write_text(f"check:\n\ttrue\n{makefile.read_text()}")
