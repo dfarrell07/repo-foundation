@@ -161,6 +161,7 @@ Keys:
   on this computer that still have it, and leaves a `# removed` line: `make add-keys` cannot bring the key back, `make seal` refuses it in every
   list of the checkout, and `make check` names it.
 - Fingerprints are 20 characters in groups of four (12 before): 48 bits were few enough to make a second key for.
+- `make add-inventory` is gone: it was a `cp` of the list of keys (`docs/keys-runbook.md`, Inventory).
 - `B=` is `human` unless you say `B=inventory`, and the printed next steps hold the `UNIT=` and `B=` that they need.
 - The key commands say what a list still lacks instead of "Next: make approve", and `make approve` checks that before it asks.
 - An agent that commits a changed `.age` for an owner writes "Sealed by <owner> on <date>" into the pull request's text. Without it the change

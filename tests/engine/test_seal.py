@@ -1639,7 +1639,7 @@ class Bundles(unittest.TestCase):
         self.make()
         seal.seal(self.house, "human", OWNERS)
         seal.lock(self.house, "human")
-        self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
+        self.rec_path().write_bytes(self.rec_path("human").read_bytes())
         seal.approve(self.house, "inventory", OWNERS)
         plain = self.house / "unlocked" / "inventory"
         plain.mkdir(parents=True)
@@ -1649,41 +1649,6 @@ class Bundles(unittest.TestCase):
 
     def rec_path(self, name="inventory"):
         return self.house / "sealed" / f"{name}.recipients"
-
-    def test_add_inventory_copies_the_human_keys_and_still_needs_an_approval(self):
-        self.policy_with_owners()
-        self.make()
-        out = self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
-        self.assertEqual(out, [])
-        self.assertEqual(self.rec_path().read_bytes(), self.rec_path("human").read_bytes())
-        self.assertFalse(seal.approved(self.house, "inventory"))
-        (self.house / "unlocked" / "inventory").mkdir(parents=True)
-        (self.house / "unlocked" / "inventory" / "boxes.yml").write_text("a: 1\n")
-        with self.assertRaises(seal.SealError):
-            seal.seal(self.house, "inventory", OWNERS)
-        with self.assertRaises(seal.SealError):  # it exists already
-            self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
-        self.run_cli_step(cli.cmd_approve, mock.Mock(unit="x", all=False), ["yes"])
-        self.assertTrue(seal.approved(self.house, "inventory"))
-
-    def test_add_inventory_refuses_without_good_human_keys_and_writes_nothing(self):
-        self.policy_with_owners('owners = ["alpha", "beta", "gamma"]')  # the human keys lack a primary for gamma
-        with mock.patch.object(cli, "owners", return_value=["alpha", "beta", "gamma"]), mock.patch.object(cli, "need_person"), \
-                mock.patch.object(cli, "unit_dir", return_value=self.house):
-            with self.assertRaises(seal.SealError):
-                cli.cmd_add_inventory(mock.Mock(unit="x"))
-            self.assertFalse(self.rec_path().exists())
-            self.rec_path("human").unlink()
-            with self.assertRaises(seal.SealError):
-                cli.cmd_add_inventory(mock.Mock(unit="x"))
-        self.assertFalse(self.rec_path().exists())
-
-    def test_add_inventory_is_for_a_person(self):
-        self.make()
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), mock.patch.object(cli, "unit_dir", return_value=self.house):
-            with self.assertRaises(seal.SealError):
-                cli.cmd_add_inventory(mock.Mock(unit="x"))
-        self.assertFalse(self.rec_path().exists())
 
     def test_unlock_of_inventory_is_refused_under_an_agent_session(self):
         self.policy_with_owners()
@@ -2057,7 +2022,8 @@ class OneSetOfKeys(unittest.TestCase):
     def test_a_printed_step_works_when_it_is_typed(self):
         """It names the unit where there are several, and the bundle unless it is human, which `make` takes by itself."""
         self.first_unit()
-        self.assertNotIn("UNIT=", self.step(cli.cmd_add_inventory, self.first) + self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        self.assertNotIn("UNIT=", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
         self.unit(self.one, "second")
         steps = ((cli.cmd_add_yubikey, {"owner": "beta", "kind": "spare"}, "Next: make approve UNIT=first"),
                  (cli.cmd_seal, {"bundle": "human", "force": False}, "make unlock UNIT=first, or"),
@@ -2186,7 +2152,7 @@ class OneSetOfKeys(unittest.TestCase):
         add_key(self.first, ["human"], "offline", "recovery", self.paper)
         for owner in ("alpha", "beta"):
             self.enroll(self.first, owner)
-        self.step(cli.cmd_add_inventory, self.first)
+        (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
         second = self.unit(self.one, "second")
         self.take(second, "first")
         for unit, name in ((self.first, "human"), (self.first, "inventory"), (second, "human")):

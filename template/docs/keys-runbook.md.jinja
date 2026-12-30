@@ -165,8 +165,8 @@ that the holders of that paper must not read; then `make recovery-key`.
 ## Inventory
 
 An optional second bundle with the same keys, for what is stored where: finding a cable does not open the rest.
-`make add-inventory`, `make approve`, files into `unlocked/inventory/`, then seal and lock with `B=inventory`. Key commands change both
-bundles; `make check` fails when their keys differ.
+In the {{ unit_word }}'s `sealed/`, `cp human.recipients inventory.recipients`; then `make approve`, files into `unlocked/inventory/`, seal and lock with
+`B=inventory`. Key commands change both bundles; `make check` fails when their keys differ: the same `cp`, `make reseal`.
 
 ## Two owners edit
 

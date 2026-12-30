@@ -83,7 +83,7 @@ UNIT_WORD = load_policy(Path(__file__).resolve().parents[2]).get("repo", {}).get
 IDENTITY_ENV = f"{ENV_PREFIX}_IDENTITY"  # names the identity file `unlock` uses
 
 
-MAKE_STEP = re.compile(r"\bmake (seal|unlock|lock|approve|add-inventory|add-yubikey|add-keys|recovery-key)\b(?! (?:UNIT|B)=)")
+MAKE_STEP = re.compile(r"\bmake (seal|unlock|lock|approve|add-yubikey|add-keys|recovery-key)\b(?! (?:UNIT|B)=)")
 
 
 def typed(text, unit, name="human"):

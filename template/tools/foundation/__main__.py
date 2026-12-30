@@ -225,25 +225,6 @@ def add_and_say_next(unit, entries):
     print(seal.typed(said, unit))
 
 
-def cmd_add_inventory(args):
-    """Start the optional inventory bundle of a unit: the keys of the human bundle, copied as they are. It is sealed only after
-    the usual approval on this computer."""
-    need_person()
-    d = unit_dir(ROOT, args.unit)
-    age_path, rec, _, _ = seal.paths(d, "inventory")
-    if age_path.exists() or rec.exists():
-        raise seal.SealError("this unit already has an inventory bundle")
-    if not seal.paths(d, "human")[1].exists():
-        raise seal.SealError(seal.typed("no human.recipients to copy: make add-yubikey, or make add-keys", d))
-    raw = seal.read_recipients(d, "human")
-    problems = seal.check_recipients("inventory", seal.parse_recipients(raw.decode(errors="replace")), owners())
-    if problems:
-        raise seal.SealError("; ".join(problems))
-    seal.atomic_write(rec, raw, 0o644)
-    print(seal.typed("Wrote inventory.recipients with the keys of human.recipients. Next: make approve, put the data into "
-                     "unlocked/inventory/, make seal, make lock. Commit.", d, "inventory"))
-
-
 def cmd_add_yubikey(args):
     need_person()
     d = unit_dir(ROOT, args.unit)
@@ -525,7 +506,6 @@ def main(argv=None):
     add_keys = command("add-keys", cmd_add_keys, "source")
     add_keys.add_argument("--paper", choices=("same", "own"), default="same")
     command("recovery-key", cmd_recovery_key)
-    command("add-inventory", cmd_add_inventory)
     for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("approve", cmd_approve), command("reseal", cmd_reseal)):
         parser.add_argument("--all", action="store_true", help="and in every other project that has a list approved on this computer")
     args = ap.parse_args(argv)
