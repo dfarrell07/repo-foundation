@@ -600,7 +600,7 @@ READER = re.compile(  # commands with a name that can write, which here only rea
     r"|tools/foundation/launch\.py tools\.(?:foundation check|(?!(?i:foundation))\w+ (?:check|report)))"
     r"|cp(?: -[ap]+)? [\w./][\w./-]* /tmp/[\w-]+\.(?:py|toml|json|mk|md|txt|bak)")
 NESTED = re.compile(rf"(?:~/|/)?(?:(?!(?:{NAME})/)[\w.-]+/)*\.claude/(?:worktrees|projects)/[\w-][\w.-]*(?=(?:/[^*?]*)?$)", re.I)
-IN_GIT = re.compile(r"(?:^|[/=])\.git(?:/(?!\*)|$)", re.I)  # Git's own files hold messages, settings and hooks
+IN_GIT = re.compile(r"(?!--exclude-dir=\.git$)(?:^|.*[/=])\.git(?:/(?!\*)|$)", re.I | re.S)  # its files hold messages and settings
 SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re.I)  # a redirect out of the folder or into such settings
 
 COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies below a worktree
@@ -692,7 +692,7 @@ def carried(words, texts):
 def said(command):
     """What the checks read of a command: the command as it is written, or a plain one without what it only names or carries."""
     commands = plain_commands(command)
-    if commands is None or any(any(".." in value.split("/") or IN_GIT.search(value) for _, value in words) or any(map(SETS_UP.search, into))
+    if commands is None or any(any(".." in value.split("/") or IN_GIT.match(value) for _, value in words) or any(map(SETS_UP.search, into))
                                for _, words, into, _, _ in commands):
         return command
     plain = [" ".join(value for _, value in words) for _, words, _, _, _ in commands]
@@ -807,11 +807,13 @@ def check_text(text, inside=None):
 # `rm -rf units/a`, `git clean -fdx` or `git worktree remove` does not name what it destroys. So for a command that deletes, moves or resets
 # files the disk is asked, not the text: is there something in the way that no commit holds, or that only a person changes?
 REMOVES = r"(?:\S*/)?(?:rm|mv|shred|unlink|trash)"
-CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp|scp|ditto|tar|zip|patch)")
+CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp|scp|ditto|tar|zip|patch|[ef]?grep|rg)")
 COPIES_FOLDERS = {  # the options with which it does
     "cp": r"-\w*[rRa]\w*|--recursive|--archive", "scp": r"-\w*r\w*", "rsync": r"-\w*[ra]\w*|--recursive|--archive", "ditto": r".*",
     "tar": r"-?\w*[cru]\w*|--(?:create|append|update)", "zip": r"-\w*r\w*|--recurse-paths"}
-COPIED, PATCHED, RESTORED = {"copied"}, {"patched"}, {"restored"}  # in place of the states of files
+GREP_RUNS = r"-[A-Za-z]*[rR]\w*|--(?:dereference-)?recursive"
+SEARCHES = {"grep": GREP_RUNS, "egrep": GREP_RUNS, "fgrep": GREP_RUNS, "rg": r"-[A-Za-z]*u|--no-ignore\S*"}  # rg skips what git ignores
+COPIED, PATCHED, RESTORED, READ = {"copied"}, {"patched"}, {"restored"}, {"read"}  # in place of the states of files
 PATCH_HEADER = re.compile(rb"^(diff --git|---|\+\+\+|rename to|copy to) (.+)", re.M)
 RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
 SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
@@ -883,8 +885,8 @@ def patched(args, here, top, command):
 
 
 def brought_back(command, rest, here, top):
-    """The paths that `git restore --source=<rev>` or `git checkout <rev> <path>` puts back as another revision has them. Where no revision is
-    named, git finds none either, and there are none."""
+    """The paths that `git restore --source=<rev>` or `git checkout <rev> <path>` puts back as another revision has them. With none named,
+    git finds none either, and nothing is returned."""
     end = rest.index("--") if "--" in rest else len(rest)
     named, paths = operands(rest[:end]), operands(rest[end:])
     if command == "restore":
@@ -1011,6 +1013,14 @@ def clears(command, cwd, known):
                 args = [word for word in args if word not in ("-H", "-L", "-P")]
                 starts = list(itertools.takewhile(lambda word: word[:1] not in ("-", "!", "("), args))
                 yield None, named_paths(starts or ["."], here), (), find_names(args, piped)
+        elif name in SEARCHES:
+            if any(re.fullmatch(SEARCHES[name], word) for word in args):
+                end = args.index("--") if "--" in args else len(args)
+                valued = [word for word in args if re.fullmatch(r"-\w*[efmABCgt]|--(?:include|exclude|exclude-dir|regexp|file)", word)]
+                paths = operands(args[:end], *valued) + args[end + 1:]
+                paths = paths if any(re.match(r"-\w*[ef]$|-[ef]|--(?:regexp|file)", word) for word in args) else paths[1:]
+                left_out = re.findall(r"--exclude-dir[= ](\S+)", " ".join(args))
+                yield READ, named_paths(paths or ["."], here), left_out, ()
         elif name in COPIES_FOLDERS:
             if name == "rsync" and any(word.startswith("--del") for word in args):
                 yield None, named_paths(operands(args)[-1:], here), (), ()
@@ -1029,7 +1039,8 @@ def check_clears(command, cwd, root):
     """Refusal text for a command that deletes, moves or resets what no commit holds, or what only a person changes, or that copies a folder
     with such data in it, or None."""
     if not re.search(r"\b(?:rm|mv|shred|unlink|trash|find|rsync|sed|clean|worktree|stash|reset|checkout|switch|restore"
-                     r"|cp|scp|ditto|tar|zip|apply|am|patch)\b", command):
+                     r"|cp|scp|ditto|tar|zip|apply|am|patch)\b", command) and not (
+            re.search(r"\b(?:[ef]?grep|rg)\s", command) and re.search(r"\s-(?:[A-Za-z]*[rRu]|-\S*recursive|-no-ignore)", command)):
         return None  # most commands: the disk is not asked
     known = {os.path.realpath(path) for path in checkouts(root)}
     protected, held, lost = roots_of(root) | {fold(path) for path in known}, {}, set()
@@ -1047,6 +1058,14 @@ def check_clears(command, cwd, root):
                 return (f"the patch changes {shown}: {why}. Take that file out of the patch" if states == PATCHED else
                         f"this puts {shown} back as another revision has it: {why}. Name only the other files")
             if states in (PATCHED, RESTORED) or not os.path.lexists(target):
+                continue
+            if states == READ:  # only while something is unlocked: private/ may always be there, and a search from the top is daily work
+                below = [folder for checkout in known for folder in protected_dirs(checkout) if contains(target, folder)]
+                found = [os.path.relpath(folder, root) for folder in below
+                         if folder.endswith("unlocked") and any(files for _, _, files in os.walk(folder))]
+                if found and "unlocked" not in kept:
+                    return (f"this would read what a person unlocked: {', '.join(found[:5])}. Search with `git grep`, or leave it out: "
+                            "`grep -r --exclude-dir=unlocked`")
                 continue
             inside, whole = checkout_of(target, known), states in (None, COPIED)
             for store in filter(os.path.isdir, config_dirs()) if whole else ():

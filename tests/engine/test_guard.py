@@ -1065,7 +1065,7 @@ class Shell(GuardCase):
         ".venv/bin/python -I -P tools/foundation/launch.py tools.demo check", "grep -n curl docs/guard.md", "which curl jq",
         "command -v wget", "git commit -s -m 'Docs: curl flags'", "sudo apt-get install -y curl", "grep -rn 'make seal' docs/",
         "rg -n 'private/' docs", "git grep -n unlocked", "grep -n -- '--no-verify' docs/guard.md", "ls --ignore=private",
-        "grep -rn --exclude-dir=private TODO .", "find . -name '*.md' -not -path './private/*'", "git check-ignore -v private",
+        "grep -rn --exclude-dir=private TODO notes", "find . -name '*.md' -not -path './private/*'", "git check-ignore -v private",
         "sha256sum houses/h/sealed/*.age > /tmp/sums", "git log -- houses/h/sealed/ > /tmp/hist", "jq '.items[] | {k: .a.key}' x.json",
         "jq -r 'to_entries[] | .value.key' x.json", "git commit -m 'Docs: the private/ folder'",
         'git commit -sm "Docs: describe the private/ folder"', "git commit -m 'a' -m 'b originals/'", "git tag -a v1 -m 'private/ notes'",
@@ -1083,7 +1083,7 @@ class Shell(GuardCase):
         "source .venv/bin/activate && git commit -m 'Docs: explain make unlock'",
         "git add source/x.py && git commit -m 'Docs: explain make unlock'", "cp policy.toml /tmp/policy.bak",
         "cp tools/foundation/guard.py /tmp/foundation-guard.py", 'python3 -m ruff check "tools"',
-        "grep -rn --exclude-dir=private -- '--flag' .", "git diff -- docs && grep -rn --exclude-dir=private foo .",
+        "grep -rn --exclude-dir=private -- '--flag' notes", "git diff -- docs && grep -rn --exclude-dir=private foo notes",
         "python3 tools/demo/toc.py docs/a.md && git commit -m 'Docs: explain make unlock'",
         "git add -A && git commit -s -m 'Docs: explain make unlock' && git push -u origin HEAD",
         "make gate && git commit -m 'Docs: make unlock'", "cat units/h/sealed/a.age 2>err.txt", "cat units/h/sealed/a.age 2>/dev/null",
@@ -1480,6 +1480,27 @@ class CleanUps(unittest.TestCase):
         for command in self.COPIES_LITTLE:
             with self.subTest(command=command):
                 self.assertIsNone(self.why(command))
+
+    def test_a_search_through_a_folder_does_not_read_what_is_unlocked(self):
+        commands = ("grep -rn word houses", "grep -rn x .", "grep -r x", "grep -Rl x houses docs", "grep -rn houses", "grep -rne x .", "egrep -ri 'a|b' . | wc -l",
+                    "grep x --recursive .", "grep --include='*.md' -r x houses/*", "cd houses && grep -rn x", "cd docs && grep -rn x ..", "sudo grep -r x ../wt",
+                    'grep -rn "$X" .', "bash -lc 'grep -rn x .'", "rg -uu x", "rg --no-ignore x houses", "grep -rn --exclude-dir=build x .")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertRegex(self.why(command) or "", r"would read what a person unlocked: .*houses/h/unlocked.*`git grep`.*--exclude-dir=unlocked")
+        for command in ("grep -rn --exclude-dir=unlocked --exclude-dir=.git x . | head -5", "grep -r --exclude-dir unlocked x houses", "git grep -n x", "rg -n x .",
+                        "rg -trust x", "grep -rn x docs", "grep -rn houses docs", "grep -rne houses docs", "grep -r -- --flag docs", "grep -n x docs/a.md", "grep -rn x houses/*/README.md",
+                        "grep -rn x houses/h/sealed", "ls -R . | grep x"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.why(command))
+        self.files(self.other, "private/a.md")  # may always be there, and a search from the top is daily work: docs/guard.md, Limits
+        self.addCleanup(shutil.rmtree, self.other / "private")
+        (self.other / "houses/h/unlocked/human").mkdir(parents=True)  # locked again
+        self.addCleanup(shutil.rmtree, self.other / "houses/h/unlocked")
+        for command in commands:
+            if "../wt" not in command:
+                with self.subTest(command=command):
+                    self.assertIsNone(self.why(command, self.other))
 
     def test_an_older_sealed_file_does_not_come_back_with_its_folder(self):
         with tempfile.TemporaryDirectory() as folder:
