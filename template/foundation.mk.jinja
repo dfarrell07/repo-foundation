@@ -8,7 +8,7 @@ PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(VENV))
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender{% if sealed %} seal reseal unlock lock backup add-yubikey add-keys remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender{% if sealed %} seal unlock lock backup add-yubikey add-keys remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -82,21 +82,17 @@ UNIT ?= $({{ unit_word | upper }})
 NO_VENV = this checkout has no .venv: $(if $(MAIN_PY),the key and sealing steps run in the main checkout: $(subst \,,$(patsubst %/$(VENV),%,$(MAIN_PY))),make install)
 F = $(if $(filter file,$(origin PY)),$(or $(wildcard $(VENV)),$(error $(NO_VENV))),$(PY)) -I -P -S tools/foundation/launch.py tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 # FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment
-B ?= human
 typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
 everywhere = $(if $(call typed,ALL),--all)
 
-seal: ## UNIT= [B=human] [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed); asks first about keys that are new to this computer
-	$(F) seal "$(B)" $(if $(call typed,FORCE),--force)
-
-reseal: ## [UNIT=] [ALL=1]  after a change of keys: seal every bundle again whose list changed (person, with a key of the old list; opens them in memory only)
-	$(F) reseal $(everywhere)
+seal: ## [UNIT=] [B=] [ALL=1] [FORCE=1]  seal what is unlocked, and every bundle whose list of keys changed (that needs a key of the old list; asks about keys that are new to this computer)
+	$(F) seal $(if $(B),"$(B)") $(if $(call typed,FORCE),--force) $(everywhere)
 
 unlock: ## UNIT= [B=human]  decrypt a bundle (human, inventory: only with no agent programs running; needs the key)
-	$(F) unlock "$(B)"
+	$(F) unlock "$(or $(B),human)"
 
 lock: ## UNIT= [B=human] [DISCARD=1]  remove the plain working copy
-	$(F) lock "$(B)" $(if $(call typed,DISCARD),--discard)
+	$(F) lock "$(or $(B),human)" $(if $(call typed,DISCARD),--discard)
 
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums, into a folder of this project in DEST
 	$(F) backup "$(DEST)"

@@ -297,7 +297,7 @@ def stale_bundles(repo, main, commits, head):
 
 def unsealed_lists(repo, main, head):
     """Problems for the lists that the change from `main` to `head` alters without their new seal: until that comes, a removed key opens the
-    text and a new one does not. Only the keys of an owner who comes or leaves with this change may wait, since `make reseal` wants the
+    text and a new one does not. Only the keys of an owner who comes or leaves with this change may wait, since `make seal` wants the
     policy.toml of main. A list that waits on main already is no matter of this change."""
     def owners(commit):
         return set(tomllib.loads(_git_output(repo, "show", f"{commit}:policy.toml")).get("keys", {}).get("owners", []))
@@ -315,7 +315,7 @@ def unsealed_lists(repo, main, head):
         if not any(names and marks and names <= owners(head) ^ owners(base) for names, marks, base in zip(moved, kept, bases, strict=True)):
             _, unit, _, name = bundle.split("/")
             out.append(f"{unit}/{name}: this change alters its list of keys without the seal ({pending_change(name, lists[0], listed)}): "
-                       "make reseal, and commit it in the same pull request. Only the keys of an owner whom the change adds to "
+                       "make seal, and commit it in the same pull request. Only the keys of an owner whom the change adds to "
                        "policy.toml, or takes out, go to main first (docs/keys-runbook.md)")
     return out
 
@@ -372,10 +372,10 @@ def bundle_warnings(unit, name, sealed_to=""):
         text, entries = "", []  # check_bundle names it
     before = parse_old(sealed_to) if entries else []
     waits = reseal_pending(unit, name) and not (before and set(before) == set(entries) and keeps_marks(sealed_to, text))
-    pending = [f"{Path(unit).name}/{name}: {pending_change(name, before, entries)}: make reseal"] if waits else []
+    pending = [f"{Path(unit).name}/{name}: {pending_change(name, before, entries)}: make seal"] if waits else []
     if [kind for _, kind, _ in entries].count("recovery") > 1:
         return [*pending, f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
-                "(make remove-key, make reseal; docs/keys-runbook.md)"]
+                "(make remove-key, make seal; docs/keys-runbook.md)"]
     return pending
 
 
@@ -458,7 +458,7 @@ def check_bundle(unit, name, owners):
     if age.exists():
         data = age.read_bytes()
         if len(_lines(sidecar(unit, name))) > 1:
-            problems.append(f"{where}: a seal was cut short here: make reseal")
+            problems.append(f"{where}: a seal was cut short here: make seal")
         elif reseal_pending(unit, name):
             pass  # a warning: bundle_warnings
         elif not sidecar_current(unit, name):
@@ -1008,37 +1008,40 @@ def _settle(unit, name):
     return True
 
 
-settle = locked(_settle)
-
-
 @locked
-def seal(unit, name, owners, force=False):
-    """Seal unlocked/<name>/ to the bundle's recipients. Needs no secret. Returns True when the ciphertext was written.
+def seal(unit, name, owners, force=False, identity=None):
+    """Seal a bundle to the keys of its list. Returns whether there is something to commit: the working copy has other content than the
+    ciphertext, or comes from an older one, or the list changed. Needs no secret, but where only the list changed and nothing is unlocked:
+    then the files are opened in memory (`identity`: see `decrypted`) and never written.
     The check that the ciphertext is unchanged is made just before the write, not atomically with it: a small window
-    remains in which a pull can still be overwritten (the lock only stops other seal/unlock/lock runs).
-    It is rewritten when the content changed, when the recipients differ from those the ciphertext was sealed to (a key
-    added or removed), or when the ciphertext on disk is not the one the working copy came from."""
+    remains in which a pull can still be overwritten (the lock only stops other seal/unlock/lock runs)."""
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_symlinks(unit, plain)
     refuse_unmerged(unit, name)
     refuse_unreviewed_engine(unit)
     if not rec.exists():
         raise SealError(f"no {rec.name}: add keys first (make add-yubikey, or make add-keys FROM=... for keys that another list has)")
-    if not plain.is_dir():
+    settled = _settle(unit, name)
+    if not plain.is_dir() and not reseal_pending(unit, name):
+        if age_path.exists() and sidecar_current(unit, name):
+            return settled
         raise SealError(f"nothing to seal: {plain} does not exist (make unlock)")
     raw, entries = approved_list(unit, name, owners)
-    files = read_tree(plain)
-    before = file_sha(age_path)  # verified here; the write below is refused if the file is no longer this
-    came_from = any(line.endswith(":" + before) for line in _lines(stamp))
-    if age_path.exists() and not force and not came_from:
-        raise SealError(
-            f"{age_path.name} changed since you unlocked (a pull or a checkout?): sealing now would drop what it "
-            "gained. Copy your edits out, make lock DISCARD=1, unlock again, re-apply them, then seal (FORCE=1 overrides)"
-        )
-    _settle(unit, name)
-    if age_path.exists() and sidecar_current(unit, name) and in_step(stamp, files, age_path):
-        return False
-    make_unlocked(unit)  # whoever deleted the folder may have made it again by hand
+    cipher = age_path.read_bytes() if age_path.exists() else b""  # read once; the write is refused if the file is no longer this
+    before = hashlib.sha256(cipher).hexdigest() if cipher else ""
+    if plain.is_dir():
+        files = read_tree(plain)
+        if age_path.exists() and not force and not any(line.endswith(":" + before) for line in _lines(stamp)):
+            raise SealError(
+                f"{age_path.name} changed since you unlocked (a pull or a checkout?): sealing now would drop what it "
+                "gained. Copy your edits out, make lock DISCARD=1, unlock again, re-apply them, then seal (FORCE=1 overrides)"
+            )
+        if age_path.exists() and sidecar_current(unit, name) and in_step(stamp, files, age_path):
+            return settled
+        make_unlocked(unit)  # whoever deleted the folder may have made it again by hand
+    else:
+        refuse_to_open(unit, name)
+        files = decrypted(unit, name, cipher, identity)
     _write_sealed(unit, name, raw, entries, files, before)
     return True
 
@@ -1076,24 +1079,6 @@ def _write_sealed(unit, name, raw, entries, files, before):
     atomic_write(age_path, cipher, 0o644)
     for path, line, mode in records:
         atomic_write(path, f"{line}\n".encode(), mode)
-
-
-@locked
-def reseal(unit, name, identity, owners):
-    """Seal a bundle whose list of keys changed to that list, and return its entries. The files are decrypted in memory and never written.
-    A working copy without edits is sealed as it is; one with edits is for `seal`."""
-    age_path, _, plain, stamp = paths(unit, name)
-    refuse_to_open(unit, name)
-    raw, entries = approved_list(unit, name, owners)
-    cipher = age_path.read_bytes()
-    if plain.exists():
-        files = read_tree(plain)
-        if not in_step(stamp, files, age_path):
-            raise SealError(f"{name} has changes that are not sealed: make seal, make lock")
-    else:
-        files = decrypted(unit, name, cipher, identity)
-    _write_sealed(unit, name, raw, entries, files, hashlib.sha256(cipher).hexdigest())
-    return entries
 
 
 def refuse_to_open(unit, name):

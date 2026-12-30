@@ -60,7 +60,7 @@ def check_all(root):
                 if seal.missing_history(ROOT):
                     said = seal.NO_HISTORY
                 else:
-                    said = ("changed but is not sealed to the current recipients: make reseal (after a merge: "
+                    said = ("changed but is not sealed to the current recipients: make seal (after a merge: "
                             "docs/keys-runbook.md, section 'Merge conflict on a .age file'). Where that refuses "
                             "because policy.toml differs from main (an owner left), have the edit merged to main before the key change, or "
                             f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
@@ -207,7 +207,7 @@ def add_and_say_next(unit, entries):
     if missing:
         said = "The list is not complete, so do not commit it yet. " + "; ".join(missing)
     elif seal.paths(unit, "human")[0].exists():
-        said = "Next, once every list has its new keys: make reseal, which shows them for approval and seals the data again. Commit."
+        said = "Next, once every list has its new keys: make seal, which shows them for approval and seals the data again. Commit."
     else:
         said = "Next: make seal, which shows the keys for approval and makes the folder for the files."
     print(seal.typed(said, unit))
@@ -323,14 +323,14 @@ def cmd_remove_key(args):
         raise seal.SealError("not confirmed; nothing removed")
     for place, *entry, note in seal.remove_key(ROOT, key, owners(), stays):
         print(f"REMOVED {place}: {seal.shown(*entry)}  ({note})")
-    print("Next: make reseal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
+    print("Next: make seal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
     print("older backups. Change what the key could read. Another checkout of this project needs a git pull after that.")
     if stays:
         print("The other projects keep this paper. Mind where the new one goes: docs/keys-runbook.md, \"An owner leaves\".")
     elif leaves:
         print(f"{owner} may be an owner of other projects too, so the key stays there: where they leave one as well, the same in it.")
     if args.all:
-        return run_all([(ROOT, "reseal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
+        return run_all([(ROOT, "seal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
     if todo:
         print("Other projects on this computer have the same key. In each (with ALL=1, make remove-key does all of it at once):")
     print("".join(f"  {as_line(root, steps)}\n" for root, steps in todo.items()), end="")
@@ -340,7 +340,7 @@ def cmd_remove_key(args):
 
 def steps_for_lost_key(units, key, source):
     """What takes a key out of every list of another project, as arguments of this command: `add-keys` where a list lacks a key that
-    `source` has in its place, then `remove-key` and `reseal`. Nothing where no list has it."""
+    `source` has in its place, then `remove-key` and `seal`. Nothing where no list has it."""
     listed = {unit: human_keys(unit) for unit in units}
     gone = next((entry for keys in listed.values() for entry in keys if entry[2] == key), None)
     if not gone:
@@ -348,7 +348,7 @@ def steps_for_lost_key(units, key, source):
     instead = {new for owner, kind, new in human_keys(source)
                if (kind == "recovery") == (gone[1] == "recovery") and owner == gone[0] and new != key}
     short = [unit for unit, keys in listed.items() if key in {k for *_, k in keys} and instead - {k for *_, k in keys}]
-    return [*(("--unit", unit.name, "add-keys", str(source)) for unit in short), ("remove-key", key), ("reseal",)]
+    return [*(("--unit", unit.name, "add-keys", str(source)) for unit in short), ("remove-key", key), ("seal",)]
 
 
 def as_line(root, steps):
@@ -381,7 +381,7 @@ def cmd_recovery_key(args):
     print(f"The paper decrypts back to the key: {seal.shown('offline', 'recovery', pub)}")
     add_and_say_next(d, [("offline", "recovery", pub)])
     if [kind for _, kind, _ in human_keys(d)].count("recovery") > 1:
-        print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make reseal.")
+        print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make seal.")
 
 
 def approve_waiting(d):
@@ -435,39 +435,43 @@ def cmd_check(args):
 
 
 def cmd_seal(args):
-    d = unit_dir(ROOT, args.unit)
-    age, rec, plain, _ = seal.paths(d, args.bundle)
-    approve_waiting(d)
-    if rec.exists() and not age.exists() and not plain.exists():
-        seal.make_unlocked(d)  # made by hand, it would be open to others, and in Time Machine
-        raise seal.SealError(seal.typed(f"nothing to seal yet: put the files into {plain.relative_to(ROOT)}/, then make seal, make lock",
-                                        d, args.bundle))
-    print("sealed" if seal.seal(d, args.bundle, owners(), args.force) else "unchanged")
-
-
-def cmd_reseal(args):
-    """Seal every bundle again whose list of keys changed, one touch each."""
-    need_person()
-    units = [unit_dir(ROOT, args.unit)] if args.unit else sorted((ROOT / seal.units_dir(ROOT)).glob("*/"))
-    settled = [f"{d.name}/{name}" for d in units for name in seal.BUNDLES if seal.settle(d, name)]
-    print("".join(f"{place}: the seal that was cut short is finished\n" for place in settled), end="")
-    waiting = [(d, name) for d in units for name in seal.BUNDLES if seal.reseal_pending(d, name)]
-    for d, name in waiting:
-        seal.refuse_to_open(d, name)  # before any question
-    for d in dict.fromkeys(d for d, _ in waiting):
+    """Bring the bundles in step with what is unlocked and with their lists of keys. A bundle that is locked is opened only when its list
+    changed: in memory, with one touch."""
+    units = [unit_dir(ROOT, args.unit)] if args.unit or args.force else sorted((ROOT / seal.units_dir(ROOT)).glob("*/"))
+    names = [args.bundle or "human"] if args.bundle or args.force else seal.BUNDLES
+    bundles = [(d, name) for d in units for name in names if seal.paths(d, name)[1].exists()]
+    if not bundles:
+        raise seal.SealError(seal.typed("no list of keys yet: make add-yubikey, or make add-keys (from another list)",
+                                        units[0] if units else ROOT / seal.units_dir(ROOT) / "first"))
+    unlocked = [(d, name) for d, name in bundles if seal.paths(d, name)[2].exists()]
+    first = [(d, name) for d, name in bundles if (d, name) not in unlocked and not seal.paths(d, name)[0].exists()]
+    opened = [bundle for bundle in bundles if bundle not in unlocked and seal.reseal_pending(*bundle)]
+    if opened:
+        need_person()
+    for bundle in opened:
+        seal.refuse_to_open(*bundle)  # before any question
+    for d in dict.fromkeys(d for d, _ in [*unlocked, *first, *opened]):
         approve_waiting(d)
-    for d, name in waiting:
-        try:
-            entries = seal.reseal(d, name, os.environ.get(seal.IDENTITY_ENV) or None, owners())
-        except seal.SealError as e:
-            raise seal.SealError(f"{d.name}/{name}: {e}") from e
-        print(f"{d.name}/{name}: sealed again, to {seal.named(entries)}")
-    if waiting or settled:
+    for d, name in first:
+        seal.make_unlocked(d)  # made by hand, it would be open to others, and in Time Machine
+        said = f"{d.name}/{name}: put the files into {seal.paths(d, name)[2].relative_to(ROOT)}/, then make seal, make lock"
+        print(seal.typed(said, d, name))
+    wrote = False
+    for d, name in bundles:
+        if (d, name) not in first:
+            try:
+                now = seal.seal(d, name, owners(), args.force, os.environ.get(seal.IDENTITY_ENV) or None)
+            except seal.SealError as e:
+                raise seal.SealError(f"{d.name}/{name}: {e}") from e
+            if now:
+                print(f"{d.name}/{name}: sealed, to {seal.named(human_keys(d))}")
+            wrote |= now
+    if wrote:
         print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now.")
-    else:
-        print("nothing to do: each bundle is sealed to its list")
+    elif not first:
+        print("nothing to do: each bundle holds what is unlocked, and is sealed to its list")
     if args.all:
-        run_all([(root, "reseal") for root in seal.other_projects(ROOT)])
+        run_all([(root, "seal") for root in seal.other_projects(ROOT)])
 
 
 def cmd_unlock(args):
@@ -511,11 +515,12 @@ def main(argv=None):
             parser.add_argument(argument)
         return parser
 
-    for name, run, flag in (("seal", cmd_seal, "--force"), ("unlock", cmd_unlock, None), ("lock", cmd_lock, "--discard")):
-        parser = command(name, run)
+    sealing, locking = command("seal", cmd_seal), command("lock", cmd_lock)
+    sealing.add_argument("bundle", nargs="?", choices=seal.BUNDLES)
+    for parser in (command("unlock", cmd_unlock), locking):
         parser.add_argument("bundle", choices=seal.BUNDLES)
-        if flag:
-            parser.add_argument(flag, action="store_true")
+    sealing.add_argument("--force", action="store_true")
+    locking.add_argument("--discard", action="store_true")
     command("check", cmd_check, "--content-root")  # an exported copy of the index (the commit hook)
     command("scan-message", cmd_scan_message, "file")
     push = command("scan-push", cmd_scan_push)
@@ -529,7 +534,7 @@ def main(argv=None):
     add_keys = command("add-keys", cmd_add_keys, "source")
     add_keys.add_argument("--paper", choices=("same", "own"), default="same")
     command("recovery-key", cmd_recovery_key)
-    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("reseal", cmd_reseal)):
+    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), sealing):
         parser.add_argument("--all", action="store_true", help="and in every other project that has a list approved on this computer")
     args = ap.parse_args(argv)
     try:

@@ -651,7 +651,7 @@ class Bundles(unittest.TestCase):
         self.git("commit", "-q", "-m", "x")
         self.assertEqual(warned(), "")
         age_file = self.house / "sealed" / "human.age"
-        age_file.write_bytes(age_file.read_bytes() + b"sealed again")
+        age_file.write_bytes(age_file.read_bytes() + b"changed")
         self.assertIn("warning: human.age", warned())
         shutil.rmtree(self.tmp / ".git")
         self.assertEqual(warned(), "")
@@ -868,8 +868,8 @@ class Bundles(unittest.TestCase):
             with self.subTest(write=nth):
                 self.sealed_until(nth)
                 self.assertEqual(seal.check_sealed_folder(self.house), [])
-                self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: a seal was cut short here: make reseal"] * named)
-                self.assertEqual(seal.settle(self.house, "human"), named)
+                self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), ["x/human: a seal was cut short here: make seal"] * named)
+                self.assertEqual(seal._settle(self.house, "human"), named)
                 self.assertEqual(seal.check_bundle(self.house, "human", OWNERS), [])
 
     def test_a_seal_that_was_cut_short_allows_no_overwriting_of_what_the_working_copy_never_had(self):
@@ -1117,7 +1117,7 @@ class Bundles(unittest.TestCase):
         new = rec.read_text()
         problems, shown = gate()
         self.assertEqual(problems, [])
-        self.assertRegex(shown, r"^x/human: beta spare \.\.\.\w{8} was added and cannot open human.age yet: make reseal$")
+        self.assertRegex(shown, r"^x/human: beta spare \.\.\.\w{8} was added and cannot open human.age yet: make seal$")
         rec.write_text(old.replace(self.keys["beta"][1], keygen(self.tmp / "beta2.txt")))
         self.assertRegex(gate()[1], rf"beta primary \.\.\.{self.keys['beta'][1][-8:]} was removed and still opens human.age, beta primary \S+ was added")
         rec.write_text(old.replace("# beta primary", "# beta spare"))
@@ -1693,7 +1693,7 @@ class Bundles(unittest.TestCase):
         shown = self.run_cmd_remove_key(key[-8:], key)
         self.assertIn(f"alpha spare {key[:12]}...{key[-8:]}  fingerprint {seal.fingerprint(key)} from x/human?", self.asked)
         self.assertIn("REMOVED x/human: alpha spare", shown)
-        self.assertIn("make reseal", shown)
+        self.assertIn("make seal", shown)
         self.assertNotIn(key, self.recipients_text())
 
     def test_the_key_commands_refuse_bad_input_before_any_tool_runs_and_change_nothing(self):
@@ -1872,14 +1872,14 @@ class OneSetOfKeys(unittest.TestCase):
         return [self.enroll(self.first, "alpha"), self.enroll(self.first, "alpha", "spare"), self.enroll(self.first, "beta")]
 
     def test_a_first_setup_says_what_is_missing_until_the_list_is_whole(self):
-        self.assertIn("add keys first (make add-yubikey", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        self.assertIn("no list of keys yet: make add-yubikey", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
         told = self.first_unit()
         for said in told[:2]:
             self.assertIn("not complete, so do not commit it yet. human: no primary key for beta (make add-yubikey OWNER=beta", said)
             self.assertNotIn("Next: ", said)
         self.assertIn("Next: make seal, which shows the keys for approval and makes the folder", told[2])
         self.assertIn("Compare the fingerprint", self.round_trip(self.first, "one")[0])
-        self.assertIn("make reseal, which shows them for approval", self.enroll(self.first, "beta", "spare"))
+        self.assertIn("make seal, which shows them for approval", self.enroll(self.first, "beta", "spare"))
 
     def test_seal_makes_the_folder_for_the_first_files_and_approves_the_list(self):
         """`make lock` removes it, and one made by hand is open to other accounts and in Time Machine."""
@@ -1898,7 +1898,7 @@ class OneSetOfKeys(unittest.TestCase):
             self.assertEqual((mode(folder), excluded.call_args_list), (0o700, [mock.call(folder)]))
         self.round_trip(self.first, "one")
         self.assertFalse(folder.exists())
-        self.assertIn("nothing to seal", sealed())
+        self.assertIn("nothing to do", sealed())
         self.assertFalse(folder.exists())
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
         self.assertIn(f"put the files into {UNITS}/first/unlocked/inventory/", sealed("yes", bundle="inventory"))
@@ -1907,7 +1907,7 @@ class OneSetOfKeys(unittest.TestCase):
         (folder / "inventory").mkdir(parents=True)
         folder.chmod(0o755)
         (folder / "inventory" / "a.txt").write_text("cable: attic")
-        self.assertEqual(sealed(bundle="inventory"), "sealed\n")
+        self.assertIn("first/inventory: sealed, to", sealed(bundle="inventory"))
         self.assertEqual(mode(folder), 0o700)
 
     def test_unlock_asks_about_a_list_that_is_new_to_this_computer(self):
@@ -2072,8 +2072,8 @@ class OneSetOfKeys(unittest.TestCase):
             self.step(cli.cmd_remove_key, self.first, end, key=end, all=True)  # ALL=1 says that it goes everywhere
         self.assertIn("# removed offline recovery", rec.read_text())
 
-    def reseal(self, *answers):
-        return self.step(lambda _: cli.cmd_reseal(types.SimpleNamespace(unit=None, all=False)), self.first, *answers)
+    def seal_all(self, *answers):
+        return self.step(lambda _: cli.cmd_seal(types.SimpleNamespace(unit=None, bundle=None, force=False, all=False)), self.first, *answers)
 
     def two_units_after_a_key_change(self):
         """Two sealed and locked units, the first with an inventory, after an owner's only YubiKey was replaced in both. The old one is in."""
@@ -2104,18 +2104,18 @@ class OneSetOfKeys(unittest.TestCase):
             self.assertEqual((unit / "unlocked" / name / "a.txt").read_text(), f"{unit.name} {name}")
             self.step(cli.cmd_lock, unit, bundle=name, discard=False)
 
-    def test_reseal_seals_every_bundle_of_a_changed_list_again_without_plain_text_on_the_disk(self):
+    def test_seal_seals_every_bundle_of_a_changed_list_again_without_plain_text_on_the_disk(self):
         second = self.two_units_after_a_key_change()
         bundles = [(self.first, "human"), (self.first, "inventory"), (second, "human")]
         sealed = {seal.paths(*bundle)[0]: seal.paths(*bundle)[0].read_bytes() for bundle in bundles}
-        self.assertIn("refused: not approved", self.reseal("no"))
+        self.assertIn("refused: not approved", self.seal_all("no"))
         self.assertEqual({path: path.read_bytes() for path in sealed}, sealed)
         written = []
         with mock.patch.object(seal, "_stage", side_effect=lambda path, data, real=seal._stage: written.append(data) or real(path, data)), \
                 mock.patch.object(seal, "write_tree", side_effect=AssertionError("plain text on the disk")):
-            said = self.reseal("yes", "yes")  # each unit's list once: the keys are new to this computer
+            said = self.seal_all("yes", "yes")  # each unit's list once: the keys are new to this computer
         for unit, name in bundles:
-            self.assertIn(f"{unit.name}/{name}: sealed again, to offline recovery, beta primary, alpha primary", said)
+            self.assertIn(f"{unit.name}/{name}: sealed, to offline recovery, beta primary, alpha primary", said)
             self.assertFalse((unit / "unlocked" / name).exists())
             self.assertFalse(seal.paths(unit, name)[3].exists())
             self.assertFalse(any(f"{unit.name} {name}".encode() in data for data in written))
@@ -2125,9 +2125,9 @@ class OneSetOfKeys(unittest.TestCase):
         for unit, name in bundles:
             self.assert_opens(unit, name, "alpha-spare")
             self.assert_opens(unit, name, "alpha-primary", opens=False)
-        self.assertIn("nothing to do", self.reseal())
+        self.assertIn("nothing to do", self.seal_all())
 
-    def test_a_reseal_that_was_cut_short_is_finished_by_the_next_one(self):
+    def test_a_seal_after_a_key_change_that_was_cut_short_is_finished_by_the_next_one(self):
         second = self.two_units_after_a_key_change()
         real = seal.atomic_write
         for nth in (1, 2, 4):  # the sidecar with both ciphertexts, the ciphertext; the sidecar with the new one, after what the 2 left
@@ -2142,16 +2142,16 @@ class OneSetOfKeys(unittest.TestCase):
 
             with self.subTest(write=nth):
                 with mock.patch.object(seal, "atomic_write", killed), self.assertRaises(RuntimeError):
-                    self.reseal("yes", "yes")
+                    self.seal_all("yes", "yes")
                 said = "\n".join(cli.check_all(self.one) + cli.warn_all(self.one))
-                self.assertIn("make reseal", said)
+                self.assertIn("make seal", said)
                 self.assertNotIn("FORCE", said)
         plug_in(self.tmp, "alpha-spare")  # what was written opens with the new key
-        self.assertIn("second/human: the seal that was cut short is finished", self.reseal())
+        self.assertIn("second/human: sealed, to", self.seal_all())
         self.assertEqual(cli.check_all(self.one) + cli.warn_all(self.one), [])
         self.assert_opens(second, "human", "alpha-spare")
 
-    def test_reseal_leaves_edits_alone_and_keeps_a_working_copy_without_any_in_step(self):
+    def test_one_seal_covers_what_is_unlocked_and_every_changed_list(self):
         second = self.two_units_after_a_key_change()
         for unit in (self.first, second):
             self.approve(unit, "yes")
@@ -2159,21 +2159,24 @@ class OneSetOfKeys(unittest.TestCase):
         note = second / "unlocked" / "human" / "a.txt"
         note.write_text("an edit")
         before = seal.paths(second, "human")[0].read_bytes()
-        self.assertIn("second/human: human has changes that are not sealed: make seal UNIT=second", self.reseal())
-        self.assertEqual((note.read_text(), seal.paths(second, "human")[0].read_bytes()), ("an edit", before))
-        note.write_text("second human")
-        self.assertIn("second/human: sealed again", self.reseal())
+        said = self.seal_all()
+        self.assertTrue("first/human: sealed, to" in said and "second/human: sealed, to" in said, said)
+        self.assertEqual(note.read_text(), "an edit")
+        self.assertNotEqual(seal.paths(second, "human")[0].read_bytes(), before)
+        self.assertIn("nothing to do", self.seal_all())
         self.assertEqual(self.step(cli.cmd_lock, second, bundle="human", discard=False), "locked\n")
-        self.assert_opens(second, "human", "alpha-spare")
+        plug_in(self.tmp, "alpha-spare")
+        self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, second, bundle="human"))
+        self.assertEqual(note.read_text(), "an edit")
 
-    def test_reseal_refuses_what_unlock_and_seal_refuse(self):
+    def test_a_seal_that_opens_the_data_refuses_what_unlock_refuses(self):
         self.two_units_after_a_key_change()
         with mock.patch.object(seal, "agents_running", return_value=["claude"]):
-            self.assertIn("agent programs run", self.reseal())  # before the first question, for which this test has no answer
+            self.assertIn("agent programs run", self.seal_all())  # before the first question, for which this test has no answer
         owners = ["alpha", "beta"]
         before = seal.paths(self.first, "human")[0].read_bytes()
         with self.assertRaisesRegex(seal.SealError, "was not approved on this computer"):
-            seal.reseal(self.first, "human", None, owners)
+            seal.seal(self.first, "human", owners)
         self.approve(self.first, "yes")
         refusals = (("agents_running", {"return_value": ["claude"]}, "agent programs run"),
                     ("refuse_unmerged", {"side_effect": seal.SealError("unmerged")}, "unmerged"),
@@ -2181,11 +2184,11 @@ class OneSetOfKeys(unittest.TestCase):
                     ("refuse_oversized", {"side_effect": seal.SealError("too large")}, "too large"))
         for name, does, said in refusals:
             with self.subTest(refuses=name), mock.patch.object(seal, name, **does), self.assertRaisesRegex(seal.SealError, said):
-                seal.reseal(self.first, "human", None, owners)
+                seal.seal(self.first, "human", owners)
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaisesRegex(seal.SealError, "agent session"):
-            seal.reseal(self.first, "human", None, owners)
+            seal.seal(self.first, "human", owners)
         with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")):
-            self.assertIn("refused: for a person", self.reseal())
+            self.assertIn("refused: for a person", self.seal_all())
         self.assertEqual(seal.paths(self.first, "human")[0].read_bytes(), before)
 
     def test_a_key_is_removed_from_every_unit_at_once_or_from_none(self):
@@ -2209,7 +2212,7 @@ class OneSetOfKeys(unittest.TestCase):
         for unit in (self.first, second):
             self.assertIn(f"REMOVED {unit.name}/human: alpha primary", said)
             self.assertNotIn(lost, [key for *_, key in cli.human_keys(unit)])
-            self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)  # the spare is there already
+            self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make seal\n", said)  # the spare is there already
 
     def test_an_owner_who_leaves_one_project_stays_one_in_the_others(self):
         """No mark calls the key lost, which every other list that has it would believe; `[keys] owners` keeps it out here."""
@@ -2236,7 +2239,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("first/human: human: unknown owner beta", cli.check_all(self.one))
         plug_in(self.tmp, "beta-primary")
         steps, said = self.type_for_all("remove-key", left[2][-8:], answers=[[left[2][-8:]], ["yes"]])
-        self.assertEqual(steps, ["one: reseal"], said)
+        self.assertEqual(steps, ["one: seal"], said)
 
     def test_a_key_that_a_list_of_the_checkout_marks_as_removed_is_not_sealed_to(self):
         self.first_unit()
@@ -2274,7 +2277,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.enroll(self.first, "alpha", "spare")
         self.take(a, self.first)
         said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
-        self.assertIn(f"\n  cd '{spaced}' && make add-keys UNIT=b FROM={self.first} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
+        self.assertIn(f"\n  cd '{spaced}' && make add-keys UNIT=b FROM={self.first} && make remove-key KEY={lost[-8:]} && make seal\n", said)
         self.assertNotIn(f"cd {clone.parents[1]}", said)
         self.assertIn("git pull", said)
 
@@ -2318,8 +2321,8 @@ class OneSetOfKeys(unittest.TestCase):
         end = lost[-8:]
         plug_in(self.tmp, "alpha-spare")
         steps, said = self.type_for_all("remove-key", end, answers=[[end], ["yes"], [], [end], ["yes", "yes"], [end], ["yes"]])
-        self.assertEqual(steps, ["one: reseal", f"three: --unit c add-keys {self.first}", f"three: remove-key {lost}", "three: reseal",
-                                 f"two: remove-key {lost}", "two: reseal"], said)
+        self.assertEqual(steps, ["one: seal", f"three: --unit c add-keys {self.first}", f"three: remove-key {lost}", "three: seal",
+                                 f"two: remove-key {lost}", "two: seal"], said)
 
     def test_a_list_that_cannot_be_read_holds_up_no_other_project(self):
         """remove-key cannot be typed again here once the key is gone, so it reads the others first and says what is left as commands."""
@@ -2329,9 +2332,9 @@ class OneSetOfKeys(unittest.TestCase):
         rec.write_text("# paper: bank box\n" + rec.read_text())
         plug_in(self.tmp, "alpha-spare")
         steps, said = self.type_for_all("remove-key", end, answers=[[end], ["no"], [end], ["yes", "yes"]])
-        self.assertEqual(steps, ["one: reseal", f"three: remove-key {lost}", "three: reseal"])
+        self.assertEqual(steps, ["one: seal", f"three: remove-key {lost}", "three: seal"])
         left = said.split("not finished:\n")[1].splitlines()
-        self.assertEqual(left[0], f"  cd {self.one} && make reseal")
+        self.assertEqual(left[0], f"  cd {self.one} && make seal")
         self.assertIn(f"  {rec}: recipients line 1: ", left[1])
         self.assertIn(f"correct it, then there, if it has this key: make remove-key KEY={end}", left[1])
         self.assertNotIn(lost, [key for *_, key in cli.human_keys(self.first)])
@@ -2345,10 +2348,10 @@ class OneSetOfKeys(unittest.TestCase):
 
     def test_ctrl_c_in_one_project_says_what_is_left_in_all(self):
         one, two = self.tmp / "one", self.tmp / "my two"
-        steps = [(one, "remove-key", "age1x"), (one, "reseal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
+        steps = [(one, "remove-key", "age1x"), (one, "seal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
         with mock.patch.object(cli, "run_in", side_effect=[True, KeyboardInterrupt]), self.assertRaises(seal.SealError) as refused:
             cli.run_all(steps)
-        self.assertEqual(str(refused.exception), f"not finished:\n  cd {one} && make reseal\n  cd '{two}' && make add-keys UNIT=a FROM='/x y' "
+        self.assertEqual(str(refused.exception), f"not finished:\n  cd {one} && make seal\n  cd '{two}' && make add-keys UNIT=a FROM='/x y' "
                                                  "PAPER=own && make remove-key KEY=kkkkkkkk")
 
     def test_a_new_spare_reaches_every_list_of_the_same_owners(self):
@@ -2368,12 +2371,12 @@ class OneSetOfKeys(unittest.TestCase):
                          ["three: --unit b", "three: --unit c"])
         self.assertEqual([len(self.listed(unit)) for unit in units], [6, 5, 6, 6])
         plug_in(self.tmp, "alpha-primary")
-        steps, said = self.type_for_all("reseal", answers=[["yes"], ["yes", "yes"], ["no"]])
-        self.assertEqual(steps, ["three: reseal", "two: reseal"])
-        self.assertIn(f"not finished:\n  cd {self.two} && make reseal\n", said)
+        steps, said = self.type_for_all("seal", answers=[["yes"], ["yes", "yes"], ["no"]])
+        self.assertEqual(steps, ["three: seal", "two: seal"])
+        self.assertIn(f"not finished:\n  cd {self.two} && make seal\n", said)
         plug_in(self.tmp, "beta-primary")
-        steps, said = self.type_for_all("reseal", answers=[[], [], ["yes"]])
-        self.assertEqual(steps, ["three: reseal", "two: reseal"], said)
+        steps, said = self.type_for_all("seal", answers=[[], [], ["yes"]])
+        self.assertEqual(steps, ["three: seal", "two: seal"], said)
         for unit in units:
             self.assertFalse(seal.reseal_pending(unit, "human"), unit)
 
@@ -2384,7 +2387,7 @@ class OneSetOfKeys(unittest.TestCase):
                                                                   f"['tools.foundation', 'seal', {str(other)!r}])\n")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertTrue(cli.run_in(other, "seal"))
-            self.assertFalse(cli.run_in(other, "reseal"))
+            self.assertFalse(cli.run_in(other, "lock"))
         self.assertIn(f"{other}: seal", out.getvalue())
 
     def project_with(self, listed):
@@ -2403,14 +2406,14 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("KEY= is a key of this project or its last 8 characters: \n  offline recovery", self.step(cli.cmd_remove_key, self.first, key=""))
         said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         self.assertIn("promoted alpha's spare", said)
-        self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
+        self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make seal\n", said)
         self.assertNotIn(f"cd {self.one}", said)
         approval = self.approve(self.first, "no")  # the new primary was compared when it was the spare
         self.assertIn("(was alpha spare)", approval)
         self.assertNotIn("Compare the fingerprint", approval)
         self.enroll(self.first, "alpha", "spare")  # in another slot of the YubiKey that is now the primary
         self.round_trip(self.first, "one again")
-        self.assertIn("make reseal, which shows", self.take(other, self.one))
+        self.assertIn("make seal, which shows", self.take(other, self.one))
         self.assertNotIn("same key is still", self.step(cli.cmd_remove_key, other, lost[-8:], key=lost))
         self.assertEqual(sorted(self.listed(other)), sorted(self.listed(self.first)))
         self.round_trip(other, "two again")
@@ -2433,7 +2436,7 @@ class OneSetOfKeys(unittest.TestCase):
         with (self.tmp / "alpha-primary").open("a") as held:
             held.write("\nmade-for-something-else")  # age asks the plugin about each key of the YubiKey
         self.assertIn("unlocked 1 files", self.step(cli.cmd_unlock, self.first, bundle="human"))
-        self.assertEqual(self.step(cli.cmd_seal, self.first, bundle="human", force=False), "sealed\n")
+        self.assertIn("first/human: sealed, to", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
         self.step(cli.cmd_lock, self.first, bundle="human", discard=False)
         self.assertIn("refused: age failed", self.step(cli.cmd_unlock, self.first, bundle="human"))
         plug_in(self.tmp, "alpha-spare")

@@ -44,7 +44,7 @@ Newly allowed:
   merges only what loosens something (`docs/security.md`, Limits); every pull request says so in a line `Loosens: ...`. The owner of all
   projects decided this. A pull request from anybody but an owner's account, its agents or Dependabot is not merged.
 - The required check passes four things that v0.5.8 refused: the keys of an owner who comes or leaves with the change, without the new seal;
-  any other change while that seal waits on `main` (until `make reseal` a removed key still opens the text, and `make check` warns); a
+  any other change while that seal waits on `main` (until `make seal` a removed key still opens the text, and `make check` warns); a
   comment taken out of a list of keys; and the commit that removes a leaked key. A merge that brings a published key in is still refused:
   rebase.
 - `make unlock` no longer takes a program in a folder such as `claude-flow/` for an agent.
@@ -110,17 +110,17 @@ What moved:
   require it.
 
 Sealing and keys (`docs/keys-runbook.md`):
-- `make reseal` seals every bundle whose list changed again, one touch each.
+- `make seal` seals every unit that is unlocked, without `UNIT=`, and every bundle whose list of keys changed: those with one touch each.
 - `make add-keys FROM=<unit or checkout>` takes over the owners' keys and the paper, so nobody enrolls a YubiKey twice.
   `make remove-key KEY=<last 8 characters>` takes a key out of every unit or of none, and names the other projects that have it. With
-  `ALL=1`, these and `make reseal` do every project on the computer, and print as commands what they could not finish.
-- `make approve` is gone: `make unlock`, `seal` and `reseal` show a list that is new to the computer and ask, and mark a key that was
+  `ALL=1`, these and `make seal` do every project on the computer, and print as commands what they could not finish.
+- `make approve` is gone: `make unlock` and `make seal` show a list that is new to the computer and ask, and mark a key that was
   approved there before for the same owners.
 - An owner who leaves: take the name out of `[keys] owners`, then `make remove-key` for each key. For a paper it asks whether that is lost
   or only leaves this project; Enter means lost.
 - `make unlock` needs a terminal, as the key commands do.
 - New lists are post-quantum, the paper key too. A list that has classic keys goes on with classic ones. Fingerprints are 20 characters.
-- A `make seal` or `make reseal` that was cut short only has to run again, also after more edits: it no longer leaves a `.sealing` file or
+- A `make seal` that was cut short only has to run again, also after more edits: it no longer leaves a `.sealing` file or
   asks for `FORCE=1`.
 - `make add-yubikey` works again.
 - `make backup DEST=<folder>` writes into `<folder>/<project>/`: until now a second project with a unit of the same name replaced the backup

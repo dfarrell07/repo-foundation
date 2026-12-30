@@ -215,7 +215,7 @@ class Render(unittest.TestCase):
             self.assertIn(text, (dest / path).read_text(), path)
         code = "from tools.foundation import seal, guard\nprint(seal.CONFIG_ENV, seal.IDENTITY_ENV, seal.config_dir().name, guard.CONFIG_ENV)"
         self.assertEqual(sh([sys.executable, "-c", code], dest).stdout, "ACME_CONFIG ACME_IDENTITY acme-app ACME_CONFIG\n")
-        self.assertIn('--unit "x" seal "human"', sh(["make", "-n", "seal", "CASE=x", f"PY={sys.executable}"], dest).stdout)
+        self.assertIn('--unit "x" seal ', sh(["make", "-n", "seal", "CASE=x", f"PY={sys.executable}"], dest).stdout)
         for unit in ("first", "second"):
             (dest / "plots" / unit).mkdir(parents=True)
         self.assertIn("which case? UNIT=<first or second>", sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False).stderr)
@@ -583,7 +583,7 @@ class Render(unittest.TestCase):
         dest = self.copy("demo", project_name="demo")
         (dest / ".venv" / "bin").mkdir(parents=True)
         (dest / ".venv" / "bin" / "python").symlink_to(sys.executable)
-        for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("reseal", "remove-key", "add-keys"))):
+        for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("seal", "remove-key", "add-keys"))):
             for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
                 with self.subTest(target=target, typed=typed, exported=exported):
                     env = {k: v for k, v in os.environ.items() if k != name} | ({name: exported} if exported else {})

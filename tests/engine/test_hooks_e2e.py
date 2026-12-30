@@ -453,7 +453,7 @@ class PrePush(HookCase):
                     continue
                 self.assertEqual((done.returncode == 0, refused in done.stderr), (passes, not passes), done.stderr)
                 if not passes:
-                    self.assertIn("make reseal", done.stderr)
+                    self.assertIn("make seal", done.stderr)
                     self.assertNotIn("Fix it in the history", done.stderr)
                     self.assertEqual(self.a.git("push", "-q", "-f", "--dry-run", "origin", "work").returncode, 0)  # the hook lets it wait
         branch(["alpha", "gamma"], (old + joins,))
@@ -475,7 +475,7 @@ class PrePush(HookCase):
                 self.assertIn("human: recipients line", self.a.check().stderr)
                 self.bundle(self.a, listed)
                 self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
-                self.assertNotIn("make reseal", self.a.check().stderr)
+                self.assertNotIn("make seal", self.a.check().stderr)
                 self.bundle(self.a, listed.replace("primary", "spare"))
                 self.assertIn("alters its list of keys", self.scan(self.a, "origin/main").stderr)
 
@@ -488,7 +488,7 @@ class PrePush(HookCase):
         self.a.ok("push", "-q", "--no-verify", "origin", "main")
         self.bundle(self.a, listed + mark)
         self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
-        self.assertNotIn("make reseal", self.a.check().stderr)
+        self.assertNotIn("make seal", self.a.check().stderr)
         self.bundle(self.a, listed)
         said = "a `# removed` line in its list changed after the seal"
         self.assertIn(said, self.scan(self.a, "origin/main").stderr)

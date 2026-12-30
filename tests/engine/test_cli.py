@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / "tools" / "foundation" / "launch.py"
 TIMEOUT = 60
-COMMANDS = ("seal", "reseal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "backup", "verify-backup", "remove-key",
+COMMANDS = ("seal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "backup", "verify-backup", "remove-key",
             "add-yubikey", "add-keys", "recovery-key")
 
 
@@ -58,7 +58,7 @@ class Entry(unittest.TestCase):
             self.assertEqual(run("tools.foundation", name, "--help").returncode, 0, name)
 
     def test_an_unknown_command_or_a_missing_argument_is_a_usage_error(self):
-        for args in (("nonsense",), ("scan-range", "onlyone"), ("seal",), ("seal", "nobundle"), ("unlock", "agent")):
+        for args in (("nonsense",), ("scan-range", "onlyone"), ("lock",), ("seal", "nobundle"), ("unlock", "agent")):
             done = run("tools.foundation", *args)
             self.assertEqual(done.returncode, 2, args)
             self.assertIn("usage:", done.stderr)
