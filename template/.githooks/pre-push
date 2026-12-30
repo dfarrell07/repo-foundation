@@ -5,7 +5,6 @@
 top=$(git rev-parse --show-toplevel) || exit 1
 cd "$top" || exit 1
 . ./.githooks/pyfind
-[ -n "$venvpy" ] || { echo "pre-push: no .venv with Python 3.12 or later (here or in the main checkout); run make install" >&2; exit 1; }
 refs=$(cat)
-printf '%s\n' "$refs" | "$venvpy" -I -S -P tools/foundation/launch.py tools.foundation scan-push "$1" "$2" || exit 1
+printf '%s\n' "$refs" | "$py" -I -S -P tools/foundation/launch.py tools.foundation scan-push "$1" "$2" || exit 1
 printf '%s\n' "$refs" | CHAIN_HOOK=pre-push sh .githooks/chain "$@"

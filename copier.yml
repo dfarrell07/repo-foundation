@@ -85,6 +85,6 @@ units_dir:
 
 env_prefix:
   type: str
-  help: "Upper-case prefix of the environment variable naming the repo for hooks (ACME gives ACME_REPO)"
+  help: "Upper-case prefix of two environment variables of the sealing commands (ACME gives ACME_CONFIG and ACME_IDENTITY)"
   default: "{{ project_name | upper | replace('-', '_') }}"
   when: "{{ sealed }}"

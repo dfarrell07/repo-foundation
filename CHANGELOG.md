@@ -26,6 +26,8 @@ To do, only where it applies:
   `.claude/settings.local.json` gets the rule in `.claude/settings.json` or in `allowed`. TERM or HUP to a runner ends its run too (exit
   status 143 or 129), and a refused login or a rate limit is an "error", not "success". No run and no alert starts while a sealed bundle is
   unlocked in any project on the computer: status 75, and `failed(out)` says so.
+- A hook of the project's own that sources `.githooks/pyfind`: `$py` is the project's `.venv` now, or the hook ends; `pyrun`, `$venvpy` and
+  `<PREFIX>_REPO` are gone.
 - `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
