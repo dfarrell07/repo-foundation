@@ -113,68 +113,20 @@ def mapped_notes(root):
     return [f"{rel} is kept at {to} (.foundation-paths)" for rel, to in sorted(mapped(root).items())]
 
 
-_NAME = r"(?!\.\.?(?:/|\Z))[A-Za-z0-9._-]+"  # not "." or ".."
-SOURCE = re.compile(rf"(?:gh:|https://github\.com/){_NAME}/{_NAME}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
+def template():
+    """The one source that is rendered: copier runs its code (--trust), and the answers file is part of the pull request. The tests name
+    their own."""
+    return os.environ.get("FOUNDATION_DRIFT_SOURCE") or "https://github.com/dfarrell07/repo-foundation"
+
+
 def check_source(src, commit):
-    """The render runs with --trust and the answers file is part of the pull request: only a GitHub template source and a plain ref are
-    rendered (no local path, no other host, nothing copier or git could read as an option)."""
-    if not src or (not SOURCE.fullmatch(src) and os.environ.get("FOUNDATION_DRIFT_SOURCE") != src):  # one other, exact
-        raise SealError(f"drift: _src_path {src!r} is not a GitHub template (gh:owner/name or https://github.com/owner/name); "
-                        "refusing to render it (FOUNDATION_DRIFT_SOURCE=<that source> allows one other source)")
+    if not src or re.sub("^gh:", "https://github.com/", src).removesuffix(".git") != template().removesuffix(".git"):
+        raise SealError(f"drift: _src_path {src!r} is not {template()}; refusing to render it")
     if not REF.fullmatch(commit or ""):
         raise SealError(f"drift: _commit {commit!r} is not a plain commit, tag or branch name; refusing")
-
-
-def check_source_unchanged(root, src, commit=None):
-    """Where origin/main (the reviewed branch) has an answers file, its single _src_path must be the one rendered: a pull request cannot
-    point the render at another template. Without an `origin/main` ref it is skipped on a developer machine, but in CI (the `CI` variable
-    is set) it fails: the job must fetch the full history (`fetch-depth: 0`), or a pull request could name its own template. Only when
-    origin/main has neither an answers file nor the engine (the pull request that adds the foundation) is the comparison skipped, with a
-    note naming the adopted source, which a reviewer checks; an origin/main with the engine but no answers file is refused."""
-    main = "refs/remotes/origin/main"
-
-    def git(*args):
-        try:
-            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace", check=False,
-                                  timeout=60)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise SealError(f"drift: git {args[0]} failed ({type(exc).__name__}), so the template source cannot be compared "
-                            "with origin/main; refusing") from exc
-
-    have = git("rev-parse", "--verify", "--quiet", main)
-    if have.returncode:
-        if os.environ.get("CI"):
-            raise SealError("drift: origin/main is not available, so the template source cannot be compared with the reviewed branch "
-                            "(check out with fetch-depth: 0); refusing")
-        return
-
-    def listed(*paths):
-        done = git("ls-tree", "--name-only", main, "--", *paths)
-        if done.returncode:
-            raise SealError("drift: git could not list origin/main, so the template source cannot be compared with it; refusing")
-        return bool(done.stdout.strip())
-
-    if not listed(".copier-answers.yml"):
-        if listed("tools/foundation", "foundation.manifest"):
-            raise SealError("drift: origin/main has the foundation engine but no .copier-answers.yml, so the template source cannot be "
-                            "compared with it; restore the file on main first; refusing")
-        note = (f"drift: origin/main has no .copier-answers.yml (adoption): this change adopts {src} at {commit}; "
-                "confirm that is the intended template")
-        print(f"::warning::{note}" if os.environ.get("GITHUB_ACTIONS") else note, file=sys.stderr)
-        return
-    done = git("show", f"{main}:.copier-answers.yml")
-    if done.returncode:
-        raise SealError("drift: git could not read .copier-answers.yml on origin/main, so the template source cannot be compared with it; "
-                        "refusing")
-    wanted = parse_answers(done.stdout, "origin/main's .copier-answers.yml").get("_src_path")
-    if wanted is None:
-        raise SealError("drift: origin/main's .copier-answers.yml has no _src_path, so the template source cannot be compared "
-                        "with it; refusing")
-    if wanted != src:
-        raise SealError("drift: _src_path differs from origin/main's: the template source is not changed in a pull request; refusing")
 
 
 def rerender(root):
@@ -188,12 +140,27 @@ def rerender(root):
 
 def check_release(root):
     """A pull request moves the pin only forward, to a release: what a release loosens was judged in the template, an older one brings back
-    its holes, and nobody has judged another branch. Where origin/main has no answers file there is no pin to compare with."""
-    done = subprocess.run(["git", "-C", str(root), "show", "refs/remotes/origin/main:.copier-answers.yml"], capture_output=True, text=True,
-                          errors="replace", check=False, timeout=60)
-    if done.returncode:
+    its holes, and nobody has judged another branch. The pull request that adopts the template has no pin to compare with."""
+    main = "refs/remotes/origin/main"
+
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace", check=False,
+                                  timeout=60)
+        except (OSError, subprocess.SubprocessError) as err:
+            raise SealError(f"drift: git {args[0]} failed ({type(err).__name__}): the pin cannot be compared with origin/main") from err
+
+    if git("rev-parse", "--verify", "--quiet", main).returncode:
+        if os.environ.get("CI"):
+            raise SealError("drift: origin/main is not here to compare the pin with (check out with fetch-depth: 0); refusing")
         return
-    pinned, now = parse_answers(done.stdout, "origin/main's .copier-answers.yml").get("_commit"), read_answers(root)
+    shown = git("show", f"{main}:.copier-answers.yml")
+    if shown.returncode:
+        engine = git("ls-tree", "--name-only", main, "--", "tools/foundation", "foundation.manifest")
+        if engine.returncode or engine.stdout.strip():
+            raise SealError("drift: origin/main has the engine but no .copier-answers.yml to compare the pin with: restore it there first")
+        return
+    pinned, now = parse_answers(shown.stdout, "origin/main's .copier-answers.yml").get("_commit"), read_answers(root)
     commit = now["_commit"]
     if commit != pinned and not (pinned and re.fullmatch(r"v\d+\.\d+\.\d+", commit) and descends(now["_src_path"], pinned, commit, "HEAD")):
         raise SealError(f"drift: {commit} is not shown to be a release of the template that is newer than origin/main's {pinned}; refusing")
@@ -209,7 +176,6 @@ def fresh_render(root, fresh):
     if not src or not commit:
         raise SealError("drift: .copier-answers.yml has no _src_path or _commit (was this project made with copier?)")
     check_source(src, commit)
-    check_source_unchanged(root, src, commit)
     cmd = [*COPIER, "copy", "--trust", "--skip-tasks", "--defaults", "--overwrite", "--quiet",
            "--vcs-ref", commit, "--data-file", str(Path(root) / ".copier-answers.yml"), src, str(fresh)]
     try:
@@ -266,7 +232,6 @@ def update(root, ref=None, carry_over=owned.carry_over):
     check_source(src, pinned)
     if ref:
         check_source(src, ref)
-    check_source_unchanged(root, src, ref or pinned)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
     if status.returncode or status.stdout.strip():
         raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")

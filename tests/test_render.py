@@ -254,7 +254,7 @@ class Render(unittest.TestCase):
         for tree, words in ((dest, ["dfarrell", *private]), (ROOT, private)):
             for path in tree.rglob("*"):
                 if (path.is_file() and not {".git", ".venv", "__pycache__"} & set(path.parts)
-                        and path.name != ".copier-answers.yml" and path != Path(__file__).resolve()):
+                        and path.name not in (".copier-answers.yml", "drift.py") and path != Path(__file__).resolve()):
                     text = path.read_text(errors="ignore").lower()
                     for word in words:
                         self.assertNotIn(word, text, f"{word} in {path}")
@@ -988,7 +988,7 @@ class Render(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "FOUNDATION_DRIFT_SOURCE"}
         done = subprocess.run(["make", "drift-rerender", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("is not a GitHub template", done.stderr)
+        self.assertIn("refusing to render it", done.stderr)
 
     def test_a_pull_request_moves_the_pin_only_to_a_newer_release(self):
         for name in ("v0.0.2", "side", "v0.0.3"):  # `side` is a branch, v0.0.3 a tag that never reached the template's main

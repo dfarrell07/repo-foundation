@@ -78,7 +78,5 @@ still at v0.5.8 or older takes the pull request instead: only the script knows h
 too, or compares its files with the hash list of `make release-notes FROM=vA TO=vB HASHES=1` (to compare with
 `git show vB:template/<path>`).
 
-The update and `make drift-rerender` (CI) render only a GitHub source (`gh:owner/name` or `https://github.com/owner/name`) at a plain ref,
-and only the source that `origin/main` names. The pull request that adopts the template has nothing to compare with: a warning names its
-source, and a reviewer checks it. An update to a release that does not descend from the pinned one is refused.
-`FOUNDATION_DRIFT_SOURCE=<source>` allows one other source, exactly as written (the tests use it).
+The update and `make drift-rerender` (CI) render only this repository at a plain ref (`FOUNDATION_DRIFT_SOURCE=<source>` names another one for
+the tests), and an update to a release that does not descend from the pinned one is refused.

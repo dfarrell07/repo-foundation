@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools
 import first_move  # noqa: E402
 from foundation import drift  # noqa: E402
 
-TEMPLATE = os.environ.get("FOUNDATION_DRIFT_SOURCE") or "https://github.com/dfarrell07/repo-foundation"
+TEMPLATE = drift.template()
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 BRANCH = "foundation-"
 FIRST = "foundation-first"  # the GitHub topic of a project that tries each release before the others get it
