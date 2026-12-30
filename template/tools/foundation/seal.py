@@ -1212,7 +1212,11 @@ def lock(unit, name, discard=False):
     if not discard and not stamp.exists() and age_path.exists() and not sealing_marker(unit, name).exists():
         raise SealError(f"{plain.name}: files may be missing here (an earlier lock or unlock was cut short?). Do not seal it: copy out any "
                         "edits, make lock DISCARD=1, then make unlock")
-    if not discard and not in_step(stamp, read_tree(plain), age_path):
+    if not discard and not in_step(stamp, files := read_tree(plain), age_path):
+        if stamp.exists() and stamp.read_text().startswith(digest(files) + ":"):  # the copy is as it was unlocked or sealed last
+            raise SealError(f"{plain.name} has no edit, but {age_path.name} is another one than it came from or went into (a pull or a "
+                            "checkout?). If the ciphertext is the newer of the two: make lock DISCARD=1, then make unlock. If the copy "
+                            "is: make seal FORCE=1")
         raise SealError(f"{plain.name} has changes that are not sealed (make seal), or discard them: make lock DISCARD=1")
     stamp.unlink(missing_ok=True)  # first: a lock cut short leaves half a working copy, which seal must not take for the whole
     shutil.rmtree(plain)

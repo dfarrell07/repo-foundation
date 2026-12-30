@@ -299,7 +299,10 @@ class Bundles(unittest.TestCase):
         (self.human() / "codes.yml").write_text("v2")
         seal.seal(self.house, "human", OWNERS)
         (self.house / "sealed" / "human.age").write_bytes(old)  # a checkout put the older ciphertext back
-        with self.assertRaises(seal.SealError):
+        with self.assertRaisesRegex(seal.SealError, "human has no edit, but human.age is another one"):  # not "make seal", which refuses
+            seal.lock(self.house, "human")
+        (self.human() / "codes.yml").write_text("v3")
+        with self.assertRaisesRegex(seal.SealError, "has changes that are not sealed"):
             seal.lock(self.house, "human")
         self.assertTrue(self.human().exists())
 
