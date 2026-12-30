@@ -100,7 +100,6 @@ def max_bytes(files_policy):
 def violations(paths, files_policy, root=None):
     """Problems for these repo-relative paths: not allowed, denied, or over the size cap. Case-insensitive globs."""
     allow = [a.lower() for a in files_policy["allow"]]
-    deny = [d.lower() for d in files_policy["deny"]]
     cap = max_bytes(files_policy)
     out = []
     for p in paths:
@@ -109,8 +108,8 @@ def violations(paths, files_policy, root=None):
             out.append(f"{p}: denied by policy (make reads it before Makefile)")
         elif low.startswith(".venv/"):
             out.append(f"{p}: denied by policy (each checkout makes its own .venv, and what is in it runs with every command)")
-        elif any(_match(d, low) for d in deny):
-            out.append(f"{p}: denied by policy")
+        elif hit := next((d for d in files_policy["deny"] if _match(d.lower(), low)), None):
+            out.append(f"{p}: denied by policy ({hit}): such a file stays out of git")
         elif not any(_match(a, low) for a in allow):
             kind = "*" + Path(p).suffix if Path(p).suffix else p
             out.append(f"{p}: not allowed by policy.toml: if files like it belong here, "

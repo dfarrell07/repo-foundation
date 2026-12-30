@@ -140,7 +140,8 @@ def bullets(title, items):
 
 def description(what, loosens, done, touched=(), changelog=""):
     """The text of a pull request that brings `done` (updating.Update)."""
-    return (f"{what} CI compares every shared file with the release.\n\nLoosens: {loosens}\n\n"  # AGENTS.md, rule 3
+    return (f"{what} CI compares every shared file with the release. Where a check is red, or something below is to be corrected, commit "
+            f"that to this branch.\n\nLoosens: {loosens}\n\n"  # AGENTS.md, rule 3
             + bullets("To fix before merging, by taking the release's version:", done.problems)
             + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
                       [f"the project's edit of {rel} was dropped" for rel in done.dropped])
