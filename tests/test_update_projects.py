@@ -143,14 +143,14 @@ class UpdateProjects(unittest.TestCase):
     def test_a_project_behind_gets_one_pull_request_with_the_release_and_its_own_changes(self):
         def edit(work):
             (work / "policy.toml").write_text((work / "policy.toml").read_text().replace("\n", "\n# mine\n", 1))
-            (work / "SECURITY.md").write_text((work / "SECURITY.md").read_text() + "mine\n")
-            (work / "requirements-lint.txt").write_text("# mine\n" + (work / "requirements-lint.txt").read_text())
+            (work / "Makefile").write_text((work / "Makefile").read_text() + "# mine\n")
+            (work / "requirements-dev.txt").write_text("# mine\n" + (work / "requirements-dev.txt").read_text())
             (work / ".gitattributes").unlink()
             (work / "AGENTS.md").unlink()
             (work / "AGENTS.md").symlink_to(self.tmp / "only-on-the-owners-machine.md")
             (work / ".gitignore").write_text((work / ".gitignore").read_text() + "*.added\n")
-            (work / "requirements-audit.txt").rename(outside)
-            (work / "requirements-audit.txt").symlink_to(outside)
+            (work / ".github" / "dependabot.yml").rename(outside)
+            (work / ".github" / "dependabot.yml").symlink_to(outside)
         outside = self.tmp / "outside"
         demo = self.project("demo", edit)
         self.project("shelved", archived=True)
@@ -160,8 +160,8 @@ class UpdateProjects(unittest.TestCase):
         side = sh(["git", "commit-tree", "-m", "side", "HEAD^{tree}"], self.tpl).stdout.strip()
         sh(["git", "tag", "v9.0.0", side], self.tpl)  # not on the main branch: not a release
         self.assertEqual(self.run_script(), "")  # nothing to do, nothing to say
-        self.release("v0.0.2", {"tools/foundation/seal.py": "# new", "policy.toml.jinja": "# new", "SECURITY.md.jinja": "new",
-                                "requirements-lint.txt": "# new", "requirements-audit.txt": "# new", "docs/new.added": "new"})
+        self.release("v0.0.2", {"tools/foundation/seal.py": "# new", "policy.toml.jinja": "# new", "Makefile.jinja": "# new",
+                                "requirements-dev.txt": "# new", ".github/dependabot.yml": "# new", "docs/new.added": "new"})
 
         self.assertIn("would open a pull request for v0.0.2", self.run_script("--dry-run"))
         self.assertEqual((self.pulls(), sh(["git", "branch", "--list", "foundation-*"], demo).stdout), ([], ""))
@@ -176,13 +176,13 @@ class UpdateProjects(unittest.TestCase):
         self.assertTrue("# mine" in policy and "# new" in policy, "both changes to a file of the project's own merge")
         by_hand, taken = pull["body"].split("take over what fits")[1].split("took the release's change:")
         # a lock file is taken whole or not at all, and nothing is written through a symlink out of the clone
-        self.assertIn("- SECURITY.md\n- requirements-lint.txt\n- requirements-audit.txt\n", by_hand)
+        self.assertIn("- Makefile\n- .github/dependabot.yml\n- requirements-dev.txt\n", by_hand)
         self.assertNotIn("# new", outside.read_text())
         self.assertIn("- policy.toml\n", taken)
         self.assertEqual(self.show(demo, "foundation-v0.0.2", "docs/new.added"), "new\n")  # also what the project's .gitignore covers
         diff = pull["body"].split("````diff")[1]
-        self.assertTrue("\n+new\n" in diff and "requirements" not in diff and "mine" not in pull["body"], diff)
-        self.assertEqual(self.show(demo, "foundation-v0.0.2", "SECURITY.md"), self.show(demo, "main", "SECURITY.md"))
+        self.assertTrue("\n+# new\n" in diff and "requirements" not in diff and "mine" not in pull["body"], diff)
+        self.assertEqual(self.show(demo, "foundation-v0.0.2", "Makefile"), self.show(demo, "main", "Makefile"))
         self.assertNotIn(".gitattributes", sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split())
         self.assertIn("AGENTS.md", sh(["git", "ls-tree", "--name-only", "foundation-v0.0.2"], demo).stdout.split())  # a link to nowhere here
         self.assertEqual(sh(["git", "rev-parse", "main"], demo).stdout, before)

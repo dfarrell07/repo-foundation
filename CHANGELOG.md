@@ -7,6 +7,10 @@ newest first. A release that changed no shared file says so, and needs no diff r
 
 Releases arrive as pull requests that `make update-projects` in repo-foundation opens (its README, "Updating").
 
+A release no longer needs an edit by hand:
+- `SECURITY.md`, `CLAUDE.md` (one line, `@AGENTS.md`), `requirements-lint.txt` and `requirements-audit.txt` are shared files now, which an update
+  rewrites; Dependabot leaves the two pins alone (`exclude-paths`). `requirements-lint.in` and `requirements-audit.in` are gone.
+
 The engine is shorter. What a project can notice:
 - `make remove-owner` reads and checks every recipients file before it changes the first, and names the one it cannot edit (a key without
   a label, or the owner's key listed twice). If a write fails midway, run it again.

@@ -18,7 +18,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "template/"
-NOT_SHIPPED = {PREFIX + "requirements-drift.in"}  # copier.yml excludes it: only this repository compiles requirements-drift.txt
+NOT_SHIPPED = {f"{PREFIX}requirements-{name}.in" for name in ("audit", "drift", "lint")}  # excluded in copier.yml
 
 
 def git(*args):

@@ -224,12 +224,10 @@ class Render(unittest.TestCase):
         dest = self.copy("demo", project_name="demo")
         managed = (dest / ".foundation-managed").read_text()
         for name in (".github/workflows/ci.yml", ".github/workflows/monthly.yml", ".githooks/commit-msg", "ruff.toml",
-                     "tools/foundation/scan.py"):
+                     "tools/foundation/scan.py", "SECURITY.md", "CLAUDE.md", "requirements-lint.txt", "requirements-audit.txt"):
             self.assertTrue((dest / name).is_file(), name)
             self.assertIn(name, managed)
-        for name in ("SECURITY.md", ".gitattributes", ".github/dependabot.yml", "requirements-lint.txt", "requirements-lint.in",
-                     "requirements-audit.txt", "requirements-audit.in"):
-            self.assertTrue((dest / name).is_file(), name)
+        self.assertEqual([p.name for p in dest.glob("requirements*.in")], [])  # only this repository compiles the shared pins
         for hook in ("pre-commit", "commit-msg", "chain"):
             self.assertTrue(os.access(dest / ".githooks" / hook, os.X_OK), f"{hook} is not executable")
         agents = (dest / "AGENTS.md").read_text()
@@ -1089,7 +1087,7 @@ class Render(unittest.TestCase):
         # a pinned requirements file is either the project's own or kept out of Dependabot: a bump of a shared one fails the drift check
         managed = (dest / ".foundation-managed").read_text().split()
         shared = {p.name for p in dest.glob("requirements*") if p.name in managed}
-        self.assertEqual(shared, {"requirements-drift.txt"})
+        self.assertEqual(shared, {"requirements-audit.txt", "requirements-drift.txt", "requirements-lint.txt"})
         excluded = yaml.safe_load(text)["updates"][0]["exclude-paths"]
         self.assertEqual(set(excluded), shared)
 

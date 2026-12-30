@@ -9,7 +9,7 @@ _exclude:
   - __pycache__
   - .git
   - .DS_Store
-  - requirements-drift.in  # only this repository compiles requirements-drift.txt
+  - "requirements-*.in"  # only this repository compiles the shared pins
   - "{% if not with_engine %}tools{% endif %}"
   - "{% if not with_engine %}tests{% endif %}"
   - "{% if not with_engine %}policy.toml{% endif %}"  # only the engine reads it
@@ -28,26 +28,18 @@ _exclude:
   - "{% if not with_engine %}ruff.toml{% endif %}"
   - "{% if not with_engine %}requirements-drift.txt{% endif %}"
   - "{% if not with_engine %}SECURITY.md{% endif %}"
-  - "{% if not with_engine %}requirements-lint.in{% endif %}"
   - "{% if not with_engine %}requirements-lint.txt{% endif %}"
-  - "{% if not with_engine %}requirements-audit.in{% endif %}"
   - "{% if not with_engine %}requirements-audit.txt{% endif %}"
 
 # Files the project owns: written once, never overwritten by `copier update`. A leading / : only at the top, not in any folder.
 _skip_if_exists:
   - /foundation.manifest  # the task below writes it; merging the old lines back in conflicts
   - /AGENTS.md
-  - /CLAUDE.md
   - /README.md
   - /policy.toml
   - /Makefile
   - /.gitignore
   - /requirements-dev.txt
-  - /requirements-lint.in
-  - /requirements-lint.txt
-  - /requirements-audit.in
-  - /requirements-audit.txt
-  - /SECURITY.md
   - /.gitattributes
   - /.github/dependabot.yml
   - /docs/decisions.md
