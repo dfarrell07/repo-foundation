@@ -142,6 +142,28 @@ class Spellings(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_shifts_options_and_find_order_hide_nothing(self):
+        for command in (
+            "x=$((1<<n))\nrm -f pol''icy.toml", "echo $((1 << 4))\nrm -f *.toml", "cat <<'E F'\nhi\nE F\nrm -f *.toml",
+            "cat <<EOF\n$(rm -f *.toml)\nEOF", "source /dev/stdin <<EOF\nrm -f *.toml\nEOF", "mv -t /tmp/x hous*",
+            "mv --target-directory=/tmp/x hous*", "rsync -a --delete /tmp/empty/ hous*/", 'rsync -a --delete /tmp/empty/ "./"',
+            "find . -delete -name '*.pyc'", "find . -type f -exec rm {} + -name '*.pyc'", "find . -name '[^z]olicy.toml' -delete",
+            "RM -rf hous*", "echo `rm -rf hous*`",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_build_folders_and_narrow_finds_stay_allowed(self):
+        (self.root / ".venv/lib").mkdir(parents=True, exist_ok=True)
+        (self.root / ".venv/lib/cacert.pem").write_text("x")
+        for command in (
+            'rm -rf ".venv"', "find . -name '*.tmp' ! -type d -delete",
+            "find . -maxdepth 1 -name '*.tmp' -not -name keep.tmp -delete",
+            "bash x.sh\ncat <<'EOF' > notes/n.md\nrm *.toml here\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_ordinary_cleanups_stay_allowed(self):
         for command in (
             "rm -f notes/*.md", "rm -f notes/a.{md,txt}", "rm -rf tools/oth?r", "find notes -name '*.md' -delete",
