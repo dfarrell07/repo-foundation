@@ -57,20 +57,20 @@ private_files:
 
 github:
   type: str
-  help: "GitHub names of the owners, comma-separated: agents merge nobody else's pull requests (empty: the account that the repository belongs to)"
+  help: "Only with a second person: GitHub names of all owners, comma-separated; agents merge nobody else's pull requests (empty: the account that the repository belongs to)"
   default: ""
   validator: "{% if github and not github|regex_search('^\\s*[A-Za-z0-9-]+\\s*(,\\s*[A-Za-z0-9-]+\\s*)*$') %}comma-separated GitHub names{% endif %}"
 
 owners:
   type: str
-  help: "Owners who each need a primary key, comma-separated lowercase names (empty: name them later in policy.toml)"
+  help: "Who may open the sealed data, each with a YubiKey: comma-separated lowercase names, one is fine (empty: name them later in policy.toml)"
   default: ""
   when: "{{ sealed }}"
   validator: "{% if owners and not owners|regex_search('^\\s*[a-z]+\\s*(,\\s*[a-z]+\\s*)*$') %}comma-separated lowercase letters{% endif %}"
 
 unit_word:
   type: str
-  help: "What one sealed unit is called (a house, a patient, a case): used in make variables (CASE=<id>) and messages"
+  help: "The word for a sealed folder with a list of keys of its own, in make variables (UNIT=<id>). One such folder is enough for most projects: keep the default"
   default: unit
   when: "{{ sealed }}"
   # its upper-case form is a make variable: not one that the environment or the make targets already use
