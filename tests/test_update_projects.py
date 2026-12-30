@@ -1,4 +1,4 @@
-"""The script that opens update pull requests, run from a snapshot of this template on made-up projects, with a stand-in for `gh`."""
+"""The scripts that look after the projects, run from a snapshot of this template on made-up projects, with a stand-in for `gh`."""
 
 import json
 import os
@@ -120,8 +120,8 @@ class UpdateProjects(unittest.TestCase):
         sh(["git", "commit", "-qm", tag], self.tpl)
         sh(["git", "tag", "--force", tag], self.tpl)
 
-    def run_script(self, *args, code=0):
-        done = subprocess.run([sys.executable, str(self.tpl / "scripts" / "update_projects.py"), *args], cwd=self.tmp, capture_output=True,
+    def run_script(self, *args, code=0, script="update_projects.py"):
+        done = subprocess.run([sys.executable, str(self.tpl / "scripts" / script), *args], cwd=self.tmp, capture_output=True,
                               text=True, env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", **self.env}, check=False)
         self.assertEqual(done.returncode, code, done.stdout[-1500:] + done.stderr[-1500:])
         return done.stdout + done.stderr
@@ -410,6 +410,31 @@ class UpdateProjects(unittest.TestCase):
         sh(["git", "tag", "v0.0.2"], self.tpl)
         self.assertIn("no section", self.run_script(code=1))
         self.assertFalse((self.state / "calls").exists())
+
+    def test_a_rehearsal_runs_each_gate_on_the_local_template_and_can_push_nothing(self):
+        def edit(work, gate="grep -q local docs/new.md"):
+            answers = work / ".copier-answers.yml"
+            answers.write_text(answers.read_text().replace(str(self.tpl), url))
+            (work / "Makefile").write_text(f"install:\n\tenv > '{seen}'\n\t! git push origin HEAD:refs/heads/pushed\n"
+                                           f"\t! git ls-remote {url} 2> '{asked}'\ngate:\n\t{gate}\n")
+        url, seen, asked = "https://example.invalid/foundation.git", self.tmp / "seen", self.tmp / "asked"
+        demo = self.project("demo", edit)
+        self.project("red", lambda work: edit(work, "echo it is broken; exit 1"))
+        self.env.update(FOUNDATION_DRIFT_SOURCE=url, GH_TOKEN="secret", SSH_AUTH_SOCK="secret")
+        self.release("v0.0.2", {"docs/new.md": "local", "SECURITY.md.jinja": "new"})
+        refs = sh(["git", "for-each-ref"], demo).stdout
+
+        self.assertIn(f"\n{demo}: passes\n", self.run_script("HEAD", str(demo), script="rehearse.py"))
+        variables = dict(line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line)
+        self.assertNotIn("secret", variables.values())
+        self.assertFalse({name for name in variables if name.startswith("GIT_CONFIG")}, "the owner's login helper is set there")
+        self.assertNotEqual(variables["HOME"], os.environ["HOME"])
+        self.assertIn("'https' not allowed", asked.read_text())
+        said = self.run_script("v0.0.2", script="rehearse.py", code=1)
+        self.assertIn("it is broken", said)
+        self.assertIn("me/demo: passes\nme/red: FAILS", said)
+        self.assertEqual((sh(["git", "for-each-ref"], demo).stdout, self.pulls()), (refs, []))
+        self.assertIn("not the newest release", self.run_script("v0.0.1", str(demo), script="rehearse.py", code=1))
 
 
 if __name__ == "__main__":

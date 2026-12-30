@@ -37,19 +37,33 @@ one `template-path project-path` per line (no spaces; `#` comments). Targets are
 and workflows cannot be moved. An update moves the new copy to the project path, and the check fails while both exist. The map is hashed in
 the manifest too, so an edit of it shows as drift.
 
+## Releasing
+
+1. A pull request renames "Next release" in CHANGELOG.md to `## vX.Y.Z (date)`; the section says what a project has to look at, and the
+   projects' pull requests quote it.
+2. On the merged `main`: `make test`, then `git tag -a vX.Y.Z -m "<what it brings>"`. Do not push the tag yet.
+3. `make rehearse V=vX.Y.Z` updates a throwaway clone of each project to that tag and runs its gate. It names what fails and what
+   the pull request will ask somebody to look over, and can push nothing. If something fails, delete the local tag, fix it and start again.
+   Without `V=` it tries the last commit, on any branch; `REPO=owner/name` tries one project (a public one without a login).
+4. `git push origin vX.Y.Z`. The timer opens the pull request in the projects with the GitHub topic `foundation-first`, and in the others once
+   all of those have merged it. A pull request closed in a first project stops the release everywhere, and each run says so.
+
+To undo a release, never delete or move its pushed tag: the projects that took it pin it, and they refuse an older one. Close its pull
+request in the first project if it is still open there. The fix, or the old content, goes out under the next number. When the guard blocks
+everything in a project, repair that project from a session outside it.
+
 ## Updating
 
 `make update-projects` finds the account's repositories that were made from this template (their `.copier-answers.yml` names it) and opens a
 pull request with the newest release in each one that lacks it. It merges nothing: the project's agents
 review and merge it like any other change, and CI there compares every shared file with the release. Closing a pull request skips that release. The next one
-replaces a pull request that is still open, unless somebody changed its branch. Give one or more projects the GitHub topic `foundation-first`,
-and the others get a release only once all of those have merged it; a pull request closed there stops it everywhere. A release needs its own section in CHANGELOG.md: the pull
-requests quote it, and without one none is opened.
+replaces a pull request that is still open, unless somebody changed its branch. A release without
+its own section in CHANGELOG.md is sent to nobody.
 
 It works in fresh clones in a temporary folder and runs none of the projects' code. It needs `gh`, signed in with the `repo` and `workflow`
 scopes, and a git `user.name` and `user.email`. Run it on a timer from a clone of its own:
-`git pull -q --ff-only && make -s install update-projects`. It prints only what it did, and fails when a project could not be updated; the
-next run tries again. `DRY_RUN=1` opens nothing. It is not a workflow in each project: GitHub's token there may not change workflow files,
+`git pull -q --ff-only && make -s install update-projects`. It prints only what it did or could not do, and fails when a project could not be updated; the next run tries again. `DRY_RUN=1` opens
+nothing. It is not a workflow in each project: GitHub's token there may not change workflow files,
 and its pull requests start no CI.
 
 By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has. A project

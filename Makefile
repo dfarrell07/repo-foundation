@@ -1,4 +1,4 @@
-.PHONY: install test release-notes update-projects
+.PHONY: install test rehearse release-notes update-projects
 
 install: ## venv with the pinned copier
 	python3 -m venv .venv
@@ -6,6 +6,9 @@ install: ## venv with the pinned copier
 
 test: ## the template's tests, and the engine's in a rendered project
 	.venv/bin/python scripts/run_tests.py
+
+rehearse: ## try the last commit, or a local tag, on every project before the tag is pushed: [V=v0.5.9] [REPO=owner/name]
+	.venv/bin/python scripts/rehearse.py "$(or $(V),HEAD)" $(if $(REPO),"$(REPO)")
 
 release-notes: ## draft the note for a tag: make release-notes FROM=v0.5.4 TO=v0.5.5 [HASHES=1]
 	@test -n "$(FROM)" -a -n "$(TO)" || { echo "usage: make release-notes FROM=vA TO=vB [HASHES=1]"; exit 2; }

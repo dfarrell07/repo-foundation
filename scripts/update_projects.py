@@ -157,6 +157,12 @@ def lacks(answers, template, release):
     return done.returncode != 0
 
 
+def take(root, release):
+    """Update the clone at `root`: what drift.update says, and what the one move of an old project leaves to look over."""
+    moved = []
+    return drift.update(root, release, lambda *folders: first_move.carry_over(*folders, moved)), moved
+
+
 def update(repo, answers, template, release, dry_run):
     """One project that lacks the release: what was done, in a line, or None."""
     name, branch, pinned = repo["full_name"], BRANCH + release, answers.get("_commit", "")
@@ -172,8 +178,7 @@ def update(repo, answers, template, release, dry_run):
         # A branch without a pull request is left from a run that stopped: the same update of the same commit makes the push below a no-op.
         base = run("git", "merge-base", "HEAD", f"origin/{branch}", cwd=root, check=False).stdout.strip()
         run("git", "reset", "--quiet", "--hard", base or "HEAD", cwd=root)
-        moved = []
-        done = drift.update(root, release, lambda *folders: first_move.carry_over(*folders, moved))
+        done, moved = take(root, release)
         if dry_run:
             return f"would open a pull request for {release}; to fix by hand: {', '.join(done.problems) or 'nothing'}"
         title = f"Chore: take repo-foundation {release}"
