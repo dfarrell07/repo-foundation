@@ -14,7 +14,7 @@ from pathlib import Path
 
 import first_move
 from new_project import given
-from update_projects import AS_COMMIT, LONGEST, UpdateError, answers_of, api, bullets, drift, newest_pull, run, sealed_off, updating
+from update_projects import UpdateError, answers_of, api, description, drift, newest_pull, run, sealed_off, updating
 
 BRANCH = "change-answers"
 
@@ -41,17 +41,10 @@ def change(root, repo, old, wanted):
         raise UpdateError(f"{name} has these answers already")
     said = ", ".join(f"{key}: {new[key] or 'empty'}" for key in wanted)
     run("git", "commit", "--quiet", "--signoff", "-m", f"Chore: answer the template anew ({said})", cwd=root)
-    commit, why = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip(), loosens(old, new)
-    body = (f"New answers to the questions of repo-foundation, at the release that this project has ({old['_commit']}): {said}. Opened by "
-            f"`make change-answers` there, {AS_COMMIT.format(commit)}.\n\nLoosens: {'yes, ' + '; '.join(why) if why else 'no'}\n\n"
-            + bullets("To fix before merging, by taking the release's version:", done.problems)
-            + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
-                      [f"the project's edit of {rel} was dropped" for rel in done.dropped])
-            + bullets("Correct these files, they name what goes:", done.names)
-            + bullets("Changed only where the project has no lines of its own. Put in by hand what is missing of what follows "
-                      "(policy.toml: a person does):",
-                      done.kept)
-            + (f"````diff\n{done.diff}````" if done.diff else ""))[:LONGEST]
+    why = "; ".join(loosens(old, new))
+    what = (f"New answers to the questions of repo-foundation, at the release that this project has ({old['_commit']}): {said}. Opened by "
+            "`make change-answers` there.")
+    body = description(what, f"yes, {why}" if why else "no", done)
     run("git", "push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{BRANCH}", cwd=root)  # nothing open is on that branch
     fields = {"title": f"Chore: {said}", "head": BRANCH, "base": repo["default_branch"], "body": body}
     return api(f"repos/{name}/pulls", fields=fields)["html_url"]

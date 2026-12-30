@@ -138,21 +138,17 @@ def bullets(title, items):
     return "\n".join([title, *(f"- {i}" for i in items), "", ""]) if items else ""
 
 
-def description(answers, release, commit, touched, changelog, done):
-    what = f"From {answers['_commit']} to {release} of the shared template"
-    if release == answers["_commit"]:
-        what = f"Somebody edited shared files here; this puts back those of {release}, the release that this project has"
-    text = (f"{what}, opened by `make update-projects` in repo-foundation {AS_COMMIT.format(commit)}. While that is the branch's last "
-            "commit, the next release's pull request replaces this one. CI compares every shared file with the release.")
-    return (text + "\n\nLoosens: no, since what a release loosens was settled in repo-foundation\n\n"  # AGENTS.md, rule 3
+def description(what, loosens, done, touched=(), changelog=""):
+    """The text of a pull request that brings `done` (updating.Update)."""
+    return (f"{what} CI compares every shared file with the release.\n\nLoosens: {loosens}\n\n"  # AGENTS.md, rule 3
             + bullets("To fix before merging, by taking the release's version:", done.problems)
             + bullets("Shared files change in repo-foundation: propose there what is needed of this.",
                       [f"the project's edit of {rel} was dropped" for rel in done.dropped])
             + bullets("Older updates that somebody changed (take over what is not here, then close it):", [f"#{n}" for n in touched])
-            + bullets("This release no longer has what these files of the project name; correct them here:", done.names)
+            + bullets("These files of the project name what is gone now; correct them here:", done.names)
             + bullets("Moved once, since this release shares more; look it over and trim it here or later:", done.moved)
-            + bullets("Files of the project that took the release's change:", done.taken)
-            + bullets("Files of the project that changed the same lines: its lines stay, which works (the release's change is at the end):",
+            + bullets("Files of the project that took the template's change:", done.taken)
+            + bullets("Files of the project that changed the same lines: its lines stay, which works (the template's change is below):",
                       done.kept)
             + (f"The changelog:\n\n{changelog}" if changelog else "")
             + (f"\n\n````diff\n{done.diff}````" if done.diff else ""))[:LONGEST]
@@ -234,7 +230,12 @@ def offer(root, repo, answers, template, release, pull, dry_run):
     changelog = notes(template, pinned, release)
     if first_move.is_due(answers):
         changelog = first_move.to_do(changelog)
-    body = description(answers, release, commit, touched, changelog, done)
+    what = f"From {pinned} to {release} of the shared template"
+    if release == pinned:
+        what = f"Somebody edited shared files here; this puts back those of {release}, the release that this project has"
+    what += (f", opened by `make update-projects` in repo-foundation {AS_COMMIT.format(commit)}. While that is the branch's last commit, "
+             "the next release's pull request replaces this one.")
+    body = description(what, "no, since what a release loosens was settled in repo-foundation", done, touched, changelog)
     push = ["git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"]  # refused if the branch holds somebody's work
     if pull:  # the text first, naming both commits: a run that stops in between leaves a pull request that the next one still knows
         was = pull["head"]["sha"]

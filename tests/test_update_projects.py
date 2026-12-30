@@ -327,7 +327,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("# new", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
         policy = self.show(demo, "foundation-v0.0.2", "policy.toml")
         self.assertTrue("# mine" in policy and "# new" in policy, "both changes to a file of the project's own merge")
-        taken, kept = pull["body"].split("took the release's change:")[1].split("changed the same lines")
+        taken, kept = pull["body"].split("took the template's change:")[1].split("changed the same lines")
         # a lock file is taken whole or not at all, and nothing is written through a symlink out of the clone
         self.assertIn("- Makefile\n- .github/dependabot.yml\n- requirements-dev.txt\n", kept)
         self.assertIn("- AGENTS.md: its shared block differs", pull["body"].split("To fix before merging")[1].split("\n\n")[0])
@@ -454,7 +454,7 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual(moved.split("correct them here:\n")[1].split("\n\n")[0],
                          "- docs/own.md names `agent bundle` (line 5)\n- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1, 4)\n"
                          "- docs/own.md names `make remove-owner` (line 4)")
-        self.assertNotIn("no longer has", clean)
+        self.assertNotIn("what is gone now", clean)
         looked = moved.split("Moved once")[1].split("\n\n")[0]
         self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- docs/runs.md", "- AGENTS.md", "- Makefile", "- policy.toml"])
         self.assertIn("- the project's edit of SECURITY.md was dropped\n", moved)
@@ -719,7 +719,8 @@ class UpdateProjects(unittest.TestCase):
         [pull] = self.pulls()
         self.assertEqual((pull["head"]["ref"], pull["base"]), ("change-answers", "main"))
         self.assertIn("\nLoosens: no\n", pull["body"])
-        self.assertNotIn("\n- ", pull["body"])  # no edit that nobody made, nothing left to do by hand
+        for line in ("was dropped", "To fix before merging", "its lines stay"):  # no edit that nobody made, nothing left to do by hand
+            self.assertNotIn(line, pull["body"])
         self.assertIn("is open: merge or close it first", change("demo", "sealed=true", code=1))
         self.merge(demo, "change-answers")
         self.edit_pulls(state="closed", merged_at="2026-01-01T00:00:00Z")
@@ -759,7 +760,7 @@ class UpdateProjects(unittest.TestCase):
 
         self.project("bare", answers=["sealed=true"])
         change("bare", "sealed=no")
-        self.assertIn("they name what goes:\n- README.md names `docs/keys-runbook.md` (line 3)\n\n", self.pulls()[4]["body"])
+        self.assertIn("correct them here:\n- README.md names `docs/keys-runbook.md` (line 3)\n\n", self.pulls()[4]["body"])
 
     def test_a_new_project_is_one_command_that_can_be_repeated_until_it_is_done(self):
         def make(*words, code=0):
