@@ -61,29 +61,15 @@ def why_not_private(url):
     return f"everybody can read {found[1]}" if status == 200 else f"GitHub answered {status} when asked whether {found[1]} is private"
 
 
+WILD = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+
+
 def _match(pattern, path):
-    """A pattern without "/" matches the basename. With "/": "**/" is zero or more directories, "**" anything including
-    "/", "*" anything but "/", "?" one character but "/"."""
+    """Whether a glob, as the comment above ALLOW explains it, matches the path."""
     if "/" not in pattern:
         return fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], pattern)
-    out, i = "", 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out += "(?:.*/)?"
-            i += 3
-        elif pattern.startswith("**", i):
-            out += ".*"
-            i += 2
-        elif pattern[i] == "*":
-            out += "[^/]*"
-            i += 1
-        elif pattern[i] == "?":
-            out += "[^/]"
-            i += 1
-        else:
-            out += re.escape(pattern[i])
-            i += 1
-    return re.fullmatch(out, path, re.S) is not None  # re.S: a file name may hold a newline
+    regex = re.sub(r"\*\*/|\*\*|[*?]|[^*?]+", lambda part: WILD.get(part[0]) or re.escape(part[0]), pattern)
+    return re.fullmatch(regex, path, re.S) is not None  # re.S: a file name may hold a newline
 
 
 def tracked(root):
