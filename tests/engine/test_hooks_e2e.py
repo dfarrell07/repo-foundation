@@ -149,6 +149,17 @@ class CommitHook(HookCase):
         self.a.ok("add", "-f", "data/readings.dat")
         self.refused(self.a, "data/readings.dat: not allowed")
 
+    def test_a_worktree_with_its_own_venv_is_checked_by_that_one_and_else_by_that_of_the_main_checkout(self):
+        self.a.ok("worktree", "add", "-q", "-b", "side", str(self.tmp / "side"))
+        side = Repo(self.tmp / "side", self.tmp / "home")
+        side.ok("commit", "-q", "--allow-empty", "-m", "Docs: with the main one")
+        own, main = (repo.path / ".venv" / "bin" / "python" for repo in (side, self.a))
+        own.parent.mkdir(parents=True)
+        shutil.copy2(main, own)
+        main.write_text(main.read_text().replace("exec", 'case "$*" in *launch.py*) echo "a package is missing" >&2; exit 1;; esac\nexec'))
+        side.ok("commit", "-q", "--allow-empty", "-m", "Docs: with its own")
+        self.assertIn("a package is missing", self.a.commit("e2e", "--allow-empty").stderr)
+
     def test_the_hook_checks_the_index_not_the_working_tree(self):
         rel = "notes/big.md"
         self.a.write(rel, b"x" * (MAX_BYTES + 1))

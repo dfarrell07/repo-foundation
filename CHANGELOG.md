@@ -53,6 +53,7 @@ What moved:
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.
 - `make install` no longer installs copier: `make foundation-update` and `make drift-rerender` do it when they need it.
 - In a git worktree without a `.venv`, `make gate` and every other target but the sealing ones use the main checkout's.
+  With one, the git hooks take it too, as make does.
 - `SECURITY.md`, `CLAUDE.md`, `requirements-lint.txt` and `requirements-audit.txt` are shared files. The two `.in` files are gone.
 - The engine's tests run in repo-foundation only, on Linux and macOS, and the update deletes them. The gate runs lint, then the project's
   own tests, and says so when there are none. The monthly workflow audits only `requirements-dev.txt`.
