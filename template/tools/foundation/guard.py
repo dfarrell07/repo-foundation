@@ -471,7 +471,9 @@ def writes_self(text, inside=False):
 VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
 VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
 FILE_COMMAND = re.compile(
-    r"(?:(?<![\w./-])|(?<=bin/))(?:tee|cp|mv|rm|rmdir|ln|dd|touch|truncate|chmod|shred|rsync|patch|sponge|unlink|tar|unzip|curl|wget)(?![\w.-])"
+    r"(?:(?<![\w./=-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=[\s<>]|$)"
+    # words that are also everyday arguments (`pytest -k patch`): only as the command
+    r"|(?:^\s*|[({`]\s*|(?<![\w-])(?:sudo(?:\s+-n)?|env|command|then|do|-exec|xargs(?:\s+-\S+)*)\s+)(?:\S*/)?g?(?:patch|shred|sponge|rmdir)(?=[\s<>]|$)"
     r"|^\s*(?:(?:sudo(?:\s+-n)?|env|command|then|do|xargs)\s+)?(?:\S*/)?g?install(?=\s)"  # as the command, not `pip install`
     r"|(?<!\S)-delete(?!\S)"  # find
     r"|(?<![\w.-])g?sed(?=\s)(?:(?!(?<![\w.-])g?sed\s)[^;&|\n])*?\s(?:-[A-Za-z]*i|--in-place)", re.I)
@@ -1262,9 +1264,11 @@ def decide(event, root=ROOT):
     if tool == "ExitWorktree":
         return check_clears(f'git worktree remove "{TOP}"', cwd, root) if tool_input.get("action") == "remove" else None
     # an unlisted tool that carries a command (Codex has several) is a shell too
-    # every such field, a list of words joined: one must not hide another
-    typed = [value if isinstance(value, str) else shlex.join(value) for value in map(tool_input.get, ("command", "cmd", "chars"))
-             if isinstance(value, str) or (isinstance(value, list) and value and all(isinstance(word, str) for word in value))]
+    # every such field (a list of words joined), each checked by itself: one must not hide another
+    values = [tool_input[key] for key in ("command", "cmd", "chars") if isinstance(tool_input.get(key), (str, list))]
+    if any(isinstance(value, list) and not all(isinstance(word, str) for word in value) for value in values):
+        raise ValueError("a command list holds something that is not text")
+    typed = [value if isinstance(value, str) else shlex.join(value) for value in values if value != []]
     patched = tool == "apply_patch" or (tool == "Edit" and "file_path" not in tool_input
                                         and str(tool_input.get("command", "")).startswith("*** Begin Patch"))
     if not (patched or tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS):
@@ -1274,9 +1278,11 @@ def decide(event, root=ROOT):
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
     if patched:  # the files are named in the patch's header lines
-        patch = text_field(tool_input, "command" if "command" in tool_input else "input")
+        patches = [text_field(tool_input, key) for key in ("command", "input") if key in tool_input] or [text_field(tool_input, "input")]
         folder = os.path.join(cwd, os.path.expanduser(text_field(tool_input, "workdir", required=False) or ""))
-        return check_patch(patch, folder, root) if PATCH_FILE.search(patch) else "the patch names no file"
+        if not any(PATCH_FILE.search(patch) for patch in patches):
+            return "the patch names no file"
+        return next(filter(None, (check_patch(patch, folder, root) for patch in patches)), None)
     if tool in PATH_FIELD:
         return check_path(text_field(tool_input, PATH_FIELD[tool]), cwd, tool in WRITE_TOOLS, root)
     if tool in SEARCH_TOOLS:
@@ -1293,18 +1299,26 @@ def decide(event, root=ROOT):
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     own = tool in ("Bash", "Monitor", "PowerShell")
-    command = text_field(tool_input, "command") if own or not typed else "\n".join(typed)
-    workdir = None if tool in ("Bash", "Monitor", "PowerShell") else text_field(tool_input, "workdir", required=False)
+    workdir = None if own else text_field(tool_input, "workdir", required=False)
+    if not own and len(typed) > 1:
+        one = ({**event, "tool_input": {"command": text, **({"workdir": workdir} if workdir else {})}} for text in typed)
+        return next(filter(None, (decide(event, root) for event in one)), None)
+    command = text_field(tool_input, "command") if own or not typed else typed[0]
     if workdir:  # Codex: where the command runs, so judged as a `cd` there
         command = f"cd {shlex.quote(workdir)} && {command}"
     if "*** Begin Patch" in command:  # a patch handed to a shell: its paths count from every folder the command goes through
-        folder = cwd
-        for target in ("", *(m[1] or m[2] or m[3] for m in CD_TARGET.finditer(command))):
-            target = os.path.expanduser(target)
-            folder = os.path.join(folder, target)  # after the cds before it, or (one was in a subshell) from the start
-            found = check_patch(command, folder, root) or check_patch(command, os.path.join(cwd, target), root)
-            if found:
-                return found
+        targets = [os.path.expanduser(m[1] or m[2] or m[3]) for m in CD_TARGET.finditer(command)]
+        if len(targets) > 12:  # each folder is checked: a hook that runs out of time lets the call through
+            return "too many folder changes beside a patch: run them apart"
+        folders = {cwd: None}
+        for start in range(len(targets)):  # the earlier cds may have been in a subshell
+            folder = cwd
+            for target in targets[start:]:
+                folder = os.path.join(folder, target)
+                folders[folder] = None
+        found = next(filter(None, (check_patch(command, folder, root) for folder in folders)), None)
+        if found:
+            return found
     text = command if tool == "PowerShell" else said(command)
     wrapped = WRAPPED_POWERSHELL if tool == "PowerShell" else WRAPPED
     readings = [(command, text)]
