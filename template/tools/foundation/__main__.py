@@ -468,6 +468,7 @@ def cmd_reseal(args):
 
 
 def cmd_unlock(args):
+    need_person()
     files = seal.unlock(unit_dir(ROOT, args.unit), args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
     print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
 

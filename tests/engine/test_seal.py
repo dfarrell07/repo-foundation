@@ -2664,6 +2664,10 @@ class Pure(unittest.TestCase):
         with mock.patch.object(cli.sys.stdin, "isatty", return_value=False), self.assertRaises(seal.SealError):
             cli.need_person()
 
+    def test_unlock_needs_a_person_at_a_terminal(self):
+        with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")), self.assertRaisesRegex(seal.SealError, "for a person"):
+            cli.cmd_unlock(types.SimpleNamespace(unit="x", bundle="human"))
+
     def test_missing_tools_are_a_clear_error_not_a_traceback(self):
         for system, brew, said in (("darwin", None, "brew install age"), ("linux", "/x/brew", "brew install age"),
                                    ("linux", None, "docs/keys-runbook.md, section 'A new computer'")):
