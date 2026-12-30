@@ -99,7 +99,7 @@ class Render(unittest.TestCase):
                                  {"sealed": sealed, "private_files": private_files})
                 self.assertEqual((dest / "docs" / "keys-runbook.md").exists(), sealed)
                 self.assertEqual("  unlock  " in sh(["make"], dest).stdout, sealed)
-                self.assertEqual("owners" in (dest / "policy.toml").read_text(), sealed)
+                self.assertEqual("[keys]" in (dest / "policy.toml").read_text(), sealed)
                 self.assertEqual("key-lists" in yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"], sealed)
                 for page in ("AGENTS.md", "README.md", "SECURITY.md", "docs/security.md"):
                     text = (dest / page).read_text()
@@ -262,13 +262,14 @@ class Render(unittest.TestCase):
 
     def test_policy_allows_gitattributes_and_requirements_in(self):
         dest = self.copy("demo", project_name="demo")
-        self.assertIn("owners = []", (dest / "policy.toml").read_text())
+        self.assertTrue({"owners = []", "github = []"} <= set((dest / "policy.toml").read_text().splitlines()))
         (dest / "requirements-dev.in").write_text("PyYAML\n")
         sh(["git", "add", "-A"], dest)
         sh(["make", "check", f"PY={sys.executable}"], dest)
 
     def test_owners_come_from_a_question(self):
-        dest = self.copy("demo", project_name="demo", owners="alpha, beta")
+        dest = self.copy("demo", project_name="demo", owners="alpha, beta", github="Alpha-1,beta")
+        self.assertEqual(tomllib.loads((dest / "policy.toml").read_text())["repo"]["github"], ["Alpha-1", "beta"])
         self.assertIn('owners = ["alpha", "beta"]', (dest / "policy.toml").read_text())
         bad = self.tmp / "badowners"
         bad.mkdir()

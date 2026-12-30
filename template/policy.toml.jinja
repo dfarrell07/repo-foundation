@@ -2,6 +2,8 @@
 
 [repo]
 name = "{{ project_name }}"
+# The owners' GitHub accounts, whose pull requests agents may merge (AGENTS.md, rule 4). Empty: the account that the repository belongs to.
+github = [{% for name in github.split(',') | map('trim') | reject('equalto', '') %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 {% if sealed %}# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
 # config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
 env_prefix = "{{ env_prefix }}"

@@ -55,6 +55,12 @@ private_files:
   help: "Will it hold private data that agents may read? (then the repository must stay private: a push to a public one is refused)"
   default: "{{ not with_engine|default(false) }}"  # `true`, as above
 
+github:
+  type: str
+  help: "GitHub names of the owners, comma-separated: agents merge nobody else's pull requests (empty: the account that the repository belongs to)"
+  default: ""
+  validator: "{% if github and not github|regex_search('^\\s*[A-Za-z0-9-]+\\s*(,\\s*[A-Za-z0-9-]+\\s*)*$') %}comma-separated GitHub names{% endif %}"
+
 owners:
   type: str
   help: "Owners who each need a primary key, comma-separated lowercase names (empty: name them later in policy.toml)"

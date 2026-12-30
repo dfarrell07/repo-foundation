@@ -37,6 +37,8 @@ What moved:
 - Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read, in a
   repository that must stay private). A project with the engine becomes `sealed` without `private_files` and keeps its lists and rules. One
   without it now gets the guard, the hooks, the scan and CI too, and `private_files`. The answers are in `tools/foundation/project.toml`.
+- The shared rules in `AGENTS.md` are a third shorter. `[repo] github` in `policy.toml` names the owners' GitHub accounts, whose pull requests agents
+  merge; without it, the account that the repository belongs to.
 - `foundation.mk` has `help`, `install`, `check` and `test` too. The `Makefile`
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.
 - `make install` no longer installs copier: `make foundation-update` and `make drift-rerender` do it when they need it.
