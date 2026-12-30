@@ -844,7 +844,8 @@ def check_words(words, cwd, scan, root):
     for at, text in enumerate(texts):
         if text.rsplit("/", 1)[-1] == "find" and (why := find_removes(words[at + 1 :], cwd, scan)):
             return why
-    if program in SHELLS:  # the script of `sh -c` and `eval`
+    named = {t.rsplit("/", 1)[-1] for t in texts}  # any word: `sudo -u x rm`, `xargs -0 sh -c`
+    if named & SHELLS:  # the script of `sh -c` and `eval`
         for text in texts[1:]:
             if " " in text and (why := check_resolved(text, cwd, root)):
                 return why
@@ -867,8 +868,8 @@ def check_words(words, cwd, scan, root):
                 full = os.path.join(cwd, path)
                 if "\0" not in path and protected(full, scan.roots):  # a name as it is: no `$VAR` in it is expanded
                     return SELF_WHY
-                into = program in ("mv", "rsync") and word is words[-1]  # a destination is added to, not replaced
-                if program in TREE_PROGRAMS and not into and "\0" not in path and os.path.isdir(full) \
+                into = bool(named & {"mv", "rsync"}) and word is words[-1]  # a destination is added to, not replaced
+                if named & TREE_PROGRAMS and not into and "\0" not in path and os.path.isdir(full) \
                         and (below := protected_files(full, scan)) != []:
                     return TOO_MANY if below is None else SELF_WHY
     return None

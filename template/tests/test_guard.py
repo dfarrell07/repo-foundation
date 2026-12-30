@@ -127,6 +127,7 @@ class Spellings(GuardCase):
             "bash <<'EOF'\nrm pol*\nEOF", "find . -type d -o -type f -delete", "find . ! -type d -delete",
             "find . -type d , -type f -delete", "find . -name '*.pyc' , -delete", "find . -name x -o -type f -delete",
             "find . \\( -name x -o -type f \\) -delete",
+            'sudo -u nobody rm -rf "tools"', "nice -n 5 rm -rf tool?",
         ):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
