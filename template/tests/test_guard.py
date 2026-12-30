@@ -62,7 +62,98 @@ class GuardCase(unittest.TestCase):
         self.assertIsNone(self.why(tool, tool_input, cwd), (tool, tool_input))
 
 
+class Codex(GuardCase):
+    """Codex edits files by patch (the paths are in its header lines) and runs commands through exec_command."""
+
+    def patch(self, *headers):
+        return {"command": "*** Begin Patch\n" + "".join(f"*** {h}\n+x\n" for h in headers) + "*** End Patch\n"}
+
+    def test_a_patch_is_checked_by_every_file_it_names(self):
+        for headers in (("Update File: policy.toml",), ("Update File: notes/a.md", "Move to: .githooks/pre-commit"),
+                        ("Delete File: private/a.pdf",), ("Update File: notes/a.md", "Add File: tools/foundation/guard.py")):
+            with self.subTest(headers=headers):
+                self.assert_blocked("apply_patch", self.patch(*headers))
+        self.assert_allowed("apply_patch", self.patch("Update File: notes/a.md", "Move to: notes/b.md"))
+        self.assert_allowed("Edit", self.patch("Update File: notes/a.md"))  # Codex may name it Edit
+        self.assert_blocked("apply_patch", {"command": "no headers"})
+        indented = self.patch("Add File: notes/a.md", "Delete File: notes/b.md")["command"].replace(
+            "*** Delete File: notes/b.md", "  *** Update File: policy.toml")
+        self.assert_blocked("apply_patch", {"command": indented})
+        self.assert_blocked("exec_command", {"cmd": f"apply_patch <<'EOF'\n{indented}EOF"})
+
+    def test_an_unlisted_tool_has_its_paths_checked_beside_its_command(self):
+        self.assert_blocked("mcp__files__text_editor", {"command": "create", "path": "policy.toml", "file_text": "x"})
+        self.assert_allowed("mcp__files__text_editor", {"command": "create", "path": "notes/a.md", "file_text": "x"})
+
+    def test_the_folder_a_command_runs_in_counts(self):
+        self.assert_blocked("exec_command", {"cmd": "rm pre-commit", "workdir": ".githooks"})
+        self.assert_blocked("exec_command", {"cmd": "rm python3", "workdir": ".venv/bin"})
+        patch = "*** Begin Patch\n*** Update File:%sx\n+x\n*** End Patch\n"
+        for gap in ("  .venv/", " \t.venv/", "  policy.toml\n*** Update File: ", " .venv/", "  /../private/"):
+            self.assert_blocked("apply_patch", {"command": patch % gap})
+        self.assert_blocked("apply_patch", {"command": patch % " ", "workdir": ".githooks"})
+        inner = "apply_patch <<'EOF'\n" + patch % " " + "EOF"
+        for before in ("# *** Begin Patch\ncd .venv/bin && ", "(cd notes) && cd .venv/bin && "):
+            self.assert_blocked("exec_command", {"cmd": before + inner})
+        self.assert_blocked("NotebookEdit", {"notebook_path": "private/a.ipynb", "command": patch % " notes/"})
+        self.assert_blocked("exec_command", {"command": "true", "cmd": "rm -rf .venv"})
+        self.assert_blocked("mcp__shell__run", {"command": ["rm", "-rf", ".venv"]})
+        self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
+        for command in ("bash -c 'patch .venv/pyvenv.cfg < p'", "FOO=1 patch .venv/pyvenv.cfg", "time shred .venv/x",
+                        "timeout 10 patch .venv/x", "sudo -E patch .venv/x", "if ! patch .venv/x; then :; fi",
+                        "ls | xargs -n 1 rmdir .venv", "ls | xargs -I {} shred .venv/{}",
+                        "find .venv -execdir rmdir {} +", '"rm" -rf .venv', "python3 -c \"subprocess.run(['rm','.venv/x'])\""):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        self.assert_blocked("mcp__shell__run", {"command": ["bash", "-lc", "patch .venv/x < p"]})
+        body = "*** Begin Patch\n*** Update File: notes/a.md\n" + "+cd notes\n" * 13 + "*** End Patch\n"
+        self.assert_allowed("Bash", {"command": f"apply_patch <<'E'\n{body}E\n"})
+        # one field must not hide another: a heredoc or a quote opened in one reaches into no other
+        self.assert_blocked("exec_command", {"command": "cat <<'X'", "cmd": "rm -rf .venv", "chars": "X"})
+        self.assert_blocked("exec_command", {"command": "echo '", "cmd": "rm -rf .venv"})
+        self.assert_blocked("apply_patch", {"command": patch % " notes/", "input": patch % " .venv/"})
+        with self.assertRaises(ValueError):
+            self.why("mcp__shell__run", {"command": ["rm", "-rf", ".venv", 1]})
+        self.assert_blocked("exec_command", {"cmd": "(cd notes) && cd tools && cd foundation && " + inner})
+        patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: pre-commit\n+x\n*** End Patch\nEOF"
+        self.assert_blocked("exec_command", {"cmd": patch, "workdir": ".githooks"})
+        self.assert_blocked("Bash", {"command": f"cd .githooks && {patch}"})
+        self.assert_allowed("exec_command", {"cmd": patch, "workdir": "notes"})
+        self.assert_blocked("Bash", {"command": f"cd -- .githooks 2>/dev/null && {patch}"})
+        self.assert_blocked("exec_command", {"cmd": "echo x > python3", "workdir": ".venv/bin"})
+
+    def test_exec_command_and_any_tool_carrying_a_command_is_a_shell(self):
+        self.assert_blocked("exec_command", {"cmd": "git commit --no-verify -m x"})
+        self.assert_allowed("exec_command", {"cmd": "git status"})
+        self.assert_blocked("write_stdin", {"chars": "git push --no-verify\n"})
+        self.assert_allowed("write_stdin", {"chars": "ls\n"})
+
+
 class Files(GuardCase):
+    def test_the_venv_is_not_written_even_through_a_link_that_leaves_the_project(self):
+        (self.root / ".venv" / "bin").mkdir(parents=True)
+        (self.root / ".venv" / "bin" / "python3").symlink_to(sys.executable)
+        for path in (".venv/lib/python3.12/site-packages/x.pth", ".venv/bin/python3"):
+            self.assert_blocked("Write", {"file_path": str(self.root / path)})
+        for command in ("ln -sf /usr/bin/true .venv/bin/python3", "cp notes/a.md .venv/bin/python3", "rm .venv/bin/python3",
+                        "echo x > .venv/x.pth", "rm -rf .venv", "/bin/cp notes/a.md .venv/bin/python3", "/bin/rm -rf .venv",
+                        "install -m755 notes/a.md .venv/bin/python3", "sed -i s/a/b/ .venv/pyvenv.cfg", "find .venv -delete",
+                        "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3",
+                        "cd .venv/bin && echo x > python3", "cd .venv && echo x >> pyvenv.cfg", "curl -o.venv/x.pth $MIRROR",
+                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "/bin/RM -rf .venv",
+                        "patch .venv/pyvenv.cfg < notes/p", "echo x | sponge .venv/x.pth", "shred -u .venv/bin/python3",
+                        "cd .venv && find . | xargs rm", "ginstall notes/a.md .venv/bin/python3",
+                        "true\ninstall notes/a.md .venv/bin/python3", "command install notes/a.md .venv/bin/python3"):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt", ".venv/bin/pip install ruff",
+                        ".venv/bin/python -m pytest -k patch", ".venv/bin/ruff check patch/",
+                        ".venv/bin/python -m pytest --ignore=touch", ".venv/bin/pytest -k 'shred or sponge'",
+                        "sed -n 1p .venv/pyvenv.cfg", "cd .venv && ls", "cd .venv && ls 2>&1",
+                        "uv pip install --python .venv/bin/python ruff"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_denied_places_for_every_file_tool(self):
         for tool in ("Read", "Write", "Edit", "NotebookEdit"):
             for path in (

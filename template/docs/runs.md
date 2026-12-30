@@ -11,7 +11,8 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
    denial by widening the list (loosening limits is the owner's decision). Tell the run its limits up front with
    `limits_text(examples)` through `--append-system-prompt`, and name allowed commands as examples.
 2. `run_claude` drops `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDECODE`, `CLAUDE_CONFIG_DIR` and `ENABLE_CLAUDEAI_MCP_SERVERS` from the environment (a
-   run uses the login; pass `config=` for a non-default profile). It loads only `--setting-sources project,local`, and
+   run uses the login; pass `config=` for a non-default profile). It loads only `--setting-sources project`, not the
+   answers saved in `settings.local.json`, and
    only the MCP servers of `mcp_config` (`--strict-mcp-config`): `ALLOWED` is fixed only when nothing else widens it.
    A project whose `ALLOWED` names account connectors (claude.ai ones) may pass `strict_mcp=False`, but that loads
    EVERY MCP source (all account connectors and the user's and project's `.mcp.json` servers, which run code), not just

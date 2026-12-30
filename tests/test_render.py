@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import venv
 from pathlib import Path
 from unittest import mock
 
@@ -342,6 +343,17 @@ class Render(unittest.TestCase):
         clean = self.commit(dest, "Docs: describe the private-repo rule\n\nWhy: public history is permanent.")
         self.assertEqual(clean.returncode, 0, clean.stderr)
         self.assertEqual(self.commit(dest, "Docs: an alarmist note on cityscapes").returncode, 0)  # whole parts only
+
+    def test_a_pth_planted_in_the_venv_does_not_run_from_a_hook(self):
+        dest = self.hook_project()
+        venv.create(dest / ".venv", clear=True, symlinks=True)
+        site = next((dest / ".venv" / "lib").glob("python*")) / "site-packages"
+        ran = self.tmp / "ran"
+        (site / "x.pth").write_text(f"import pathlib; pathlib.Path({str(ran)!r}).touch()\n")
+        (dest / "msg.txt").write_text("Docs: a note\n")
+        done = sh([".githooks/commit-msg", "msg.txt"], dest)  # alone: pre-commit runs the project's code, which may need its packages
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(ran.exists())
 
     def test_commit_msg_hook_reads_project_words_and_ignores_comment_lines(self):
         dest = self.hook_project()

@@ -17,6 +17,7 @@ Standard library only; run it as `python3 -I tools/foundation/guard.py < event.j
 """
 
 import fnmatch
+import functools
 import glob
 import json
 import os
@@ -35,8 +36,9 @@ PATH_FIELD = {
     "LSP": "filePath",
 }
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+PATCH_FILE = re.compile(r"^[^\S\n]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.*\S)", re.M)  # a Codex apply_patch header
 SEARCH_TOOLS = {"Glob", "Grep"}
-SHELL_TOOLS = {"Bash", "Monitor", "PowerShell"}
+SHELL_TOOLS = {"Bash", "Monitor", "PowerShell", "exec_command"}  # exec_command: Codex
 # An unrecognised tool is named for writing by a piece of its name, the server's too (`mcp__text-editor__open`), or by a word of its last
 # part, and for reading by the first word there (`mcp__fs__read_file`, `git_diff`, `directory_tree`). With neither it counts as writing.
 WRITING_PIECE = re.compile(r"writ|edit|save|create|delete|remove|move|rename|append|patch|put", re.I)
@@ -74,12 +76,15 @@ MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",), ("GNUmakefile",))
+SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",),
+                  ("foundation.mk",), ("GNUmakefile",),
+                  (".venv",))  # untracked, yet its python runs the hooks and the key commands
 
 
-SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk and the agent settings "
+SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk, .venv and the agent settings "
             "are changed by a person")
-SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .githooks, policy.toml, guard.py, seal.py or foundation.mk next to a "
+SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .codex, .venv, .githooks, policy.toml, "
+                    "guard.py, seal.py or foundation.mk next to a "
                     "writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
 
 
@@ -186,6 +191,7 @@ def check_pattern(text):
 GLOB_CHARS = re.compile(r"[*?\[{]")
 
 
+@functools.cache  # one listing per event: decide() clears it, and a long patch asks for every file
 def checkouts(root):
     """This checkout and its other git worktrees (a missing git, or no repository, leaves just this one)."""
     found = {os.path.normpath(str(root)), os.path.realpath(str(root))}
@@ -265,12 +271,13 @@ COPIER = re.compile(  # skips the downgrade check
 GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
 SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
-    r"(?<![\w.-])\.(?:claude|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
+    r"(?<![\w.-])\.(?:claude|codex|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
     r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.githooks|tools/foundation)", re.I)  # later words are relative to it
-SELF_RUN = re.compile(r"^\s*python3?\s+(?:-I\s+)?\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
+# the words after such a cd are relative to it
+SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation)", re.I)
+SELF_RUN = re.compile(r"^\s*python3?\s+(?:-[ISP]\s+)*\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
     r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
     rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
@@ -400,20 +407,39 @@ def glob_names_engine(segment):
 def writes_self(text):
     """Whether a command writes to the guard or `.claude/`: a redirect into it, or a writing command in a segment that names it
     (or that follows a `cd` into it). Reading it (cat, sed -n, git diff, running the guard on an event) is fine."""
-    inside = False
+    inside = in_venv = False
     for segment in SEGMENT_END.split(text):
         inside = inside or bool(SELF_DIR.search(segment))
+        in_venv = in_venv or bool(VENV_DIR.search(segment))
         named = inside or bool(SELF_WORD.search(segment))
         for target in re.findall(r">+\|?\s*(\S+)", segment):
-            if SELF_WORD.search(target) or (inside and not target.startswith("&") and target != "/dev/null"):
+            if SELF_WORD.search(target) or ((inside or in_venv) and not target.startswith("&") and target != "/dev/null"):
                 return True
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
+            return True
+        if VENV_REDIRECT.search(segment) or ((in_venv or VENV_WORD.search(segment)) and FILE_COMMAND.search(segment)):
             return True
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
             return True
     return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text))
 
 
+# A file command beside the name .venv, or a redirect into it. Running what is in it (python, ruff, pip) stays allowed, and so
+# does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
+VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
+VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
+# Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers.
+AS_COMMAND = (r"(?:^|[({`!]|(?<![\w-])-[a-z]{0,3}c\s+[\"']"
+              r"|(?<![\w-])(?=(?:sudo|env|command|then|do|-exec|-execdir|xargs)\s))\s*(?:(?:\w+=\S*|sudo(?:\s+-\S+)*|env|command|time|timeout(?:\s+-\S+)*\s+\S+"
+              r"|nice|nohup|if|then|do|else|while|!|-exec(?:dir)?|xargs(?:\s+-\S+(?:\s+(?:\d+|\{\}))?)*)\s+)*(?:[\w./-]{0,200}/)?")
+FILE_COMMAND = re.compile(
+    r"(?:(?<![\w./=-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=[\s<>]|$)"
+    # words that are also everyday arguments (`pytest -k patch`): only as the command
+    rf"|{AS_COMMAND}g?(?:patch|shred|sponge|rmdir|install)(?=[\s<>\"']|$)"  # `install` too: not `pip install`
+    r"|(?:^\s*|[\[(]\s*|-[a-z]{0,3}c\s+)[\"'](?:cp|mv|rm|ln|dd|tee|touch|truncate|chmod|unlink)[\"']"  # a quoted command word
+    r"|(?<!\S)-delete(?!\S)"  # find
+    r"|(?<![\w.-])g?sed(?=\s)(?:(?!(?<![\w.-])g?sed\s)[^;&|\n])*?\s(?:-[A-Za-z]*i|--in-place)", re.I)
+VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
     rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
@@ -919,8 +945,18 @@ def check_unrecognised(tool, tool_input, cwd, root):
     return None
 
 
+CD_TARGET = re.compile(r"""(?<![\w.-])(?:cd|pushd)\s+(?:-[-LP]?\s+)*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>'"]+))""")
+
+
+def check_patch(patch, cwd, root):
+    # Codex takes the name as written (" /../private/x" is inside the project), another reader may trim it: check both
+    names = (name for path in PATCH_FILE.findall(patch) for name in (path, path.strip()))
+    return next(filter(None, (check_path(name, cwd, True, root) for name in names)), None)
+
+
 def decide(event, root=ROOT):
     """Refusal text for a tool event, or None to allow. Raises ValueError for a malformed event."""
+    checkouts.cache_clear()
     if not isinstance(event, dict):
         raise ValueError("the event is not an object")
     tool, tool_input, cwd = event.get("tool_name"), event.get("tool_input"), event.get("cwd")
@@ -928,11 +964,26 @@ def decide(event, root=ROOT):
         raise ValueError("the event has no tool_name and tool_input")
     if tool in ("WebFetch", "WebSearch"):
         return check_outbound(tool, tool_input, None, root)
-    known = tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS
-    if not known:
-        return check_unrecognised(tool, tool_input, cwd, root)
+    # an unlisted tool that carries a command (Codex has several) is a shell too
+    # every such field (a list of words joined), each checked by itself: one must not hide another
+    values = [tool_input[key] for key in ("command", "cmd", "chars") if isinstance(tool_input.get(key), (str, list))]
+    if any(isinstance(value, list) and not all(isinstance(word, str) for word in value) for value in values):
+        raise ValueError("a command list holds something that is not text")
+    typed = [value if isinstance(value, str) else shlex.join(value) for value in values if value != []]
+    patched = tool == "apply_patch" or (tool == "Edit" and "file_path" not in tool_input
+                                        and str(tool_input.get("command", "")).startswith("*** Begin Patch"))
+    if not (patched or tool in PATH_FIELD or tool in SEARCH_TOOLS or tool in SHELL_TOOLS):
+        found = check_unrecognised(tool, tool_input, cwd, root)  # its paths, and then its command if it carries one
+        if found or not typed:
+            return found
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         raise ValueError("the event has no absolute cwd")
+    if patched:  # the files are named in the patch's header lines
+        patches = [text_field(tool_input, key) for key in ("command", "input") if key in tool_input] or [text_field(tool_input, "input")]
+        folder = os.path.join(cwd, os.path.expanduser(text_field(tool_input, "workdir", required=False) or ""))
+        if not any(PATCH_FILE.search(patch) for patch in patches):
+            return "the patch names no file"
+        return next(filter(None, (check_patch(patch, folder, root) for patch in patches)), None)
     if tool in PATH_FIELD:
         return check_path(text_field(tool_input, PATH_FIELD[tool]), cwd, tool in WRITE_TOOLS, root)
     if tool in SEARCH_TOOLS:
@@ -948,7 +999,28 @@ def decide(event, root=ROOT):
         base = os.path.join(cwd, os.path.expanduser(os.path.expandvars(where))) if where else cwd
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
-    command = text_field(tool_input, "command")
+    own = tool in ("Bash", "Monitor", "PowerShell")
+    workdir = None if own else text_field(tool_input, "workdir", required=False)
+    if not own and len(typed) > 1:
+        one = ({**event, "tool_input": {"command": text, **({"workdir": workdir} if workdir else {})}} for text in typed)
+        return next(filter(None, (decide(event, root) for event in one)), None)
+    command = text_field(tool_input, "command") if own or not typed else typed[0]
+    if workdir:  # Codex: where the command runs, so judged as a `cd` there
+        command = f"cd {shlex.quote(workdir)} && {command}"
+    if "*** Begin Patch" in command:  # a patch handed to a shell: its paths count from every folder the command goes through
+        shell = re.sub(r"(?m)^[+-].*$", "", command)  # not the patch's own lines
+        targets = [os.path.expanduser(m[1] or m[2] or m[3]) for m in CD_TARGET.finditer(shell)]
+        if len(targets) > 12:  # each folder is checked: a hook that runs out of time lets the call through
+            return "too many folder changes beside a patch: run them apart"
+        folders = {cwd: None}
+        for start in range(len(targets)):  # the earlier cds may have been in a subshell
+            folder = cwd
+            for target in targets[start:]:
+                folder = os.path.join(folder, target)
+                folders[folder] = None
+        found = next(filter(None, (check_patch(command, folder, root) for folder in folders)), None)
+        if found:
+            return found
     text = command if tool == "PowerShell" else said(command)
     wrapped = WRAPPED_POWERSHELL if tool == "PowerShell" else WRAPPED
     readings = [(command, text)]
