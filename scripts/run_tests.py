@@ -46,7 +46,9 @@ def run(job):
     home, name = job
     # a make in a test is not one below this repository's own, which would announce the folders it enters
     env = {name: value for name, value in os.environ.items() if name not in ("MAKELEVEL", "MAKEFLAGS", "MFLAGS")}
-    env |= {"PYTHONPATH": f"{home}:{home / 'tests'}", "GIT_CONFIG_GLOBAL": os.devnull}  # not the developer's hooks
+    env |= {"PYTHONPATH": f"{home}:{home / 'tests'}", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            # not the developer's hooks, ignore file, or settings that a launcher hands down
+            "GIT_CONFIG_PARAMETERS": "", "GIT_CONFIG_COUNT": "0", "XDG_CONFIG_HOME": os.devnull}
     try:
         done = subprocess.run([sys.executable, "-m", "unittest", name], cwd=home, env=env, capture_output=True, text=True, check=False,
                               timeout=LIMIT)
