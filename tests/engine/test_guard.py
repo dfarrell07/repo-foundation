@@ -323,6 +323,9 @@ class Files(GuardCase):
         for path in ("/private/a", "/private/var/x/private/a", "/private/varx/a", "/private"):
             with self.subTest(path=path):
                 self.assertIsNotNone(self.path_why("Read", path))
+        for name in guard.MACOS_SYSTEM:
+            self.assertIsNone(guard.check_pattern(f"/private/{name}/x/*"))
+            self.assertIsNotNone(guard.check_pattern(f"/private/{name}x/*"), name)
 
     def test_the_guard_and_the_settings_are_not_written_by_an_agent(self):
         for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):

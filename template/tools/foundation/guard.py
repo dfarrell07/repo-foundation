@@ -221,7 +221,7 @@ def specific(part):
 def check_pattern(text):
     """A glob or search pattern is not a path: refuse one whose parts name a denied folder, key file or the config dir."""
     flat = fold(text).replace("\\", "/")
-    flat = re.sub(rf"^/private/(?={'|'.join(MACOS_SYSTEM)}(?:/|$))", "/", flat)  # /private/var/folders/...: macOS system folders
+    flat = re.sub(rf"^/private/(?=(?:{'|'.join(MACOS_SYSTEM)})(?:/|$))", "/", flat)  # /private/var/folders/...: macOS system folders
     if CONFIG_WORD.search(flat):
         return STORE_WHY
     for part in re.split(r"[/{},]", flat):
