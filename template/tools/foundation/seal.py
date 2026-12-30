@@ -1101,12 +1101,20 @@ def yubikey_keys(printed):
             for key in RECIPIENT.findall(m[1])]
 
 
+def plugged_in():
+    """The keys of the YubiKeys that are plugged in, as yubikey_keys gives them. The plugin's warnings are shown, but not each public key,
+    a line of 2000 characters, nor its advice about an option that nobody typed."""
+    done = run_tool([PLUGIN, "--identity"], capture_output=True, text=True)
+    for line in done.stderr.splitlines():
+        if line.strip() and not re.search("age1|--slot", line):
+            print(line, file=sys.stderr)
+    return [] if done.returncode else yubikey_keys(done.stdout)
+
+
 def yubikeys():
-    """The keys of the YubiKeys that are plugged in, as yubikey_keys gives them: the owner keeps no identity file, which would have to be
-    written again for each new key and computer."""
-    done = run_tool([PLUGIN, "--identity"], stdout=subprocess.PIPE, text=True)
-    found = yubikey_keys(done.stdout)
-    if done.returncode or not found:
+    """The same, or a refusal where there is none. The owner keeps no identity file, which would have to be written again for each new key
+    and computer."""
+    if not (found := plugged_in()):
         raise SealError(f"no YubiKey with an age key is plugged in. If one is, its key may need a newer {PLUGIN} ({get_tools()})")
     return found
 
@@ -1141,8 +1149,7 @@ def unused_key(unit, name, entries):
     lists = [*approved_lists().values(), *(parse_recipients(rec.read_text()) for *_, rec in key_lists(Path(unit).parent))]
     known = {key for listed in lists for *_, key in listed}
     made = re.compile(rf"Name: {name}\n(?:#.*\n)*#\s*PIN policy: Once\b.*\n(?:#.*\n)*#\s*Touch policy: Always\b")
-    printed = run_tool([PLUGIN, "--identity"], stdout=subprocess.PIPE, text=True).stdout
-    return next(((key, line) for key, line, about in yubikey_keys(printed)
+    return next(((key, line) for key, line, about in plugged_in()
                  if key.startswith(start) and made.search(about) and key not in known and not removed_from(key, unit)), None)
 
 

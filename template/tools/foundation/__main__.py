@@ -222,6 +222,10 @@ def cmd_add_yubikey(args):
     kind = "spare" if any(entry[:2] == (args.owner, "primary") for entry in entries) else "primary"  # both open the same
     input(f"Plug in only the key to enroll ({args.owner} {kind}), then press Enter. It will ask for a PIN, then a touch. ")
     name = f"{args.owner}-{kind}"
+    here = {key for key, *_ in seal.plugged_in()}
+    if both := [entry for entry in entries if entry[2] in here]:
+        raise seal.SealError(f"this YubiKey has a key of the list already ({seal.named(both)}), and who loses it would lose both: plug in "
+                             "only the other YubiKey; nothing was made")
     found = seal.unused_key(d, name, entries)
     if found and input(f"It already holds a key for {args.owner} {kind} that no list on this computer has (a failed enrolment?). "
                        "Enter takes it; type new to make another (it has room for 20): ").strip() == "new":

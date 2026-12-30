@@ -84,6 +84,7 @@ elif args[0] == "--generate":
     show(held[-1])
 elif args == ["--identity"]:
     [show(name) for name in held]
+    print("Warning: Slot 82\\nRecipient: age1...\\nIf you intended to select a slot, use --slot.", file=sys.stderr)
 else:
     given = []
     while (got := read())[0] != ["done"]:
@@ -1450,7 +1451,7 @@ class Bundles(unittest.TestCase):
         args = mock.Mock(unit="x", owner="alpha")
 
         def slots():
-            return len((self.tmp / "spare").read_text().split())
+            return len(Path(os.environ["FAKE_YUBIKEY"]).read_text().split())
 
         with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")), self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_add_yubikey, args, [""])
@@ -1458,11 +1459,13 @@ class Bundles(unittest.TestCase):
         asked = self.run_cli_step(cli.cmd_add_yubikey, args, ["", ""])
         self.assertIn("It already holds a key for alpha spare that no list on this computer has", asked[1])
         self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (1, 1))
-        self.assertEqual(len(self.run_cli_step(cli.cmd_add_yubikey, args, [""])), 1)  # the first is in a list now
+        with self.assertRaisesRegex(seal.SealError, "has a key of the list already"):
+            self.run_cli_step(cli.cmd_add_yubikey, args, [""])
+        plug_in(self.tmp, "another")
         with mock.patch.object(seal, "prove_key", side_effect=seal.SealError("no touch")), self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_add_yubikey, args, [""])
         self.run_cli_step(cli.cmd_add_yubikey, args, ["", "new"])
-        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (4, 3))
+        self.assertEqual((slots(), self.recipients_text().count("alpha spare")), (2, 2))
 
     def test_only_a_key_like_a_new_one_is_taken_from_the_yubikey(self):
         key = "age1yubikey1q" + "q" * 40
@@ -1472,7 +1475,7 @@ class Bundles(unittest.TestCase):
                  ("no PIN", lambda text: text.replace("Once ", "Never"), False), ("no touch", lambda text: text.replace("Always", "Cached"), False),
                  ("another sort", lambda text: text.replace("age1yubikey1", "age1tag1"), False))
         for what, change, taken in cases:
-            printed = mock.Mock(returncode=0, stdout=change(block))
+            printed = mock.Mock(returncode=0, stdout=change(block), stderr="")
             with self.subTest(what), mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), \
                     mock.patch.object(seal, "run_tool", return_value=printed):
                 found = seal.unused_key(self.house, "alpha-spare", [])
@@ -1480,7 +1483,7 @@ class Bundles(unittest.TestCase):
         rec = self.rec_path("human")
         rec.write_text(rec.read_text() + seal.removed_mark("alpha", "spare", key) + "\n")
         with mock.patch.object(seal, "yubikey_type", return_value=([], "age1yubikey1")), \
-                mock.patch.object(seal, "run_tool", return_value=mock.Mock(returncode=0, stdout=block)):
+                mock.patch.object(seal, "run_tool", return_value=mock.Mock(returncode=0, stdout=block, stderr="")):
             self.assertIsNone(seal.unused_key(self.house, "alpha-spare", []))
 
     def test_add_yubikey_writes_only_after_the_key_proved_itself(self):
@@ -1489,7 +1492,8 @@ class Bundles(unittest.TestCase):
         args = mock.Mock(unit="x", owner="alpha")
         events = []
         rec = self.house / "sealed" / "human.recipients"
-        for patch in (mock.patch.object(seal, "unused_key", return_value=None), mock.patch.object(seal, "new_yubikey", return_value=(key, "x"))):
+        for patch in (mock.patch.object(seal, "plugged_in", return_value=[]), mock.patch.object(seal, "unused_key", return_value=None),
+                      mock.patch.object(seal, "new_yubikey", return_value=(key, "x"))):
             patch.start()
             self.addCleanup(patch.stop)
         with mock.patch.object(seal, "prove_key", side_effect=lambda *a: events.append(key in rec.read_text())):
@@ -1839,8 +1843,8 @@ class OneSetOfKeys(unittest.TestCase):
                 print(f"refused: {e}")
         return out.getvalue()
 
-    def enroll(self, unit, owner, kind="primary"):
-        plug_in(self.tmp, f"{owner}-{kind}")
+    def enroll(self, unit, owner, kind="primary", yubikey=""):
+        plug_in(self.tmp, yubikey or f"{owner}-{kind}")
         return self.step(cli.cmd_add_yubikey, unit, "", owner=owner)
 
     def approve(self, unit, *answers):
@@ -1848,6 +1852,21 @@ class OneSetOfKeys(unittest.TestCase):
 
     def take(self, unit, source, paper="same"):
         return self.step(cli.cmd_add_keys, unit, source=str(source), paper=paper)
+
+    def test_a_spare_is_not_made_on_the_yubikey_of_the_primary(self):
+        seal.add_recipients(self.first, ["human"], [("offline", "recovery", self.paper)])
+        self.enroll(self.first, "alpha")
+        before = (self.tmp / "alpha-primary").read_text()
+        said = self.step(cli.cmd_add_yubikey, self.first, "", owner="alpha", kind="spare")  # nobody changed the YubiKey
+        self.assertIn("refused: this YubiKey has a key of the list already (alpha primary)", said)
+        self.assertEqual((self.listed(self.first), (self.tmp / "alpha-primary").read_text()), ([("offline", "recovery"), ("alpha", "primary")], before))
+        self.assertIn("Added to human", self.enroll(self.first, "alpha", "spare"))
+
+    def test_of_what_the_plugin_says_only_a_warning_is_shown(self):
+        plug_in(self.tmp, "alpha-primary")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(seal.plugged_in(), [])
+        self.assertEqual(said.getvalue(), "Warning: Slot 82\n")
 
     def listed(self, unit):
         return [(owner, kind) for owner, kind, _ in cli.human_keys(unit)]
@@ -2339,7 +2358,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertNotIn(lost, [key for *_, key in cli.human_keys(self.first)])
 
         again = cli.human_keys(self.first)[1][2]
-        self.enroll(self.first, "alpha", "spare")
+        self.enroll(self.first, "alpha", "spare", "alpha-new")
         end = again[-8:]
         said = self.step(cli.cmd_remove_key, self.first, end, key=end)
         self.assertIn(f"\n  cd {self.tmp / 'three'} && make add-keys UNIT=b FROM={self.first} && make add-keys UNIT=c FROM", said)
@@ -2410,9 +2429,10 @@ class OneSetOfKeys(unittest.TestCase):
         approval = self.approve(self.first, "no")  # the new primary was compared when it was the spare
         self.assertIn("(was alpha spare)", approval)
         self.assertNotIn("Compare the fingerprint", approval)
-        self.enroll(self.first, "alpha", "spare")  # in another slot of the YubiKey that is now the primary
-        self.round_trip(self.first, "one again")
+        self.enroll(self.first, "alpha", "spare", "alpha-new")
         self.assertIn("make seal, which shows", self.take(other, self.one))
+        plug_in(self.tmp, "alpha-spare")
+        self.round_trip(self.first, "one again")
         self.assertNotIn("same key is still", self.step(cli.cmd_remove_key, other, lost[-8:], key=lost))
         self.assertEqual(sorted(self.listed(other)), sorted(self.listed(self.first)))
         self.round_trip(other, "two again")
