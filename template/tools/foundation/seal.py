@@ -1427,12 +1427,13 @@ def find_key(root, given):
     return listed[found[0]]
 
 
-def remove_key(root, key, owners):
+def remove_key(root, key, owners, stays=False):
     """Take one key out of every list of the project, so losing one key never locks its owner out. Returns [("<unit>/<bundle>", owner, kind,
     key, note)]. A lost primary is replaced at once by that owner's spare, relabelled primary (enroll a new spare afterwards);
     without a spare, or for the only recovery key, the removal is refused until a replacement is in the list (enroll or make it
     first, remove the old one after). Whoever is no longer in `owners` leaves, and needs none; no mark says that the key is lost, since it
-    may stay in use elsewhere, and `owners` keeps it out here. Nothing is written unless every list ends with no new problem."""
+    may stay in use elsewhere, and `owners` keeps it out here; nor for a paper that `stays` good in other projects. Nothing is written
+    unless every list ends with no new problem."""
     if not RECIPIENT.fullmatch(key):
         raise SealError("not an age public key")
     files, removed, refused = [], [], []
@@ -1444,7 +1445,7 @@ def remove_key(root, key, owners):
             continue
         who, kind, _ = hit[0]
         rest = [e for e in entries if e[2] != key]
-        mark = [removed_mark(*hit[0])] if kind == "recovery" or who in owners else []
+        mark = [removed_mark(*hit[0])] if not stays and (kind == "recovery" or who in owners) else []
         lines, note, wanted = _drop_key(text.splitlines(), key) + mark, "removed", ""
         if kind == "recovery" and not any(k == "recovery" for _, k, _ in rest):
             wanted = "that is the only recovery key of this list: add the new one first (make recovery-key"

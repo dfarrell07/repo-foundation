@@ -2165,9 +2165,36 @@ class OneSetOfKeys(unittest.TestCase):
         new = keygen(self.tmp / "paper2.txt")
         add_key(self.first, ["human"], "offline", "recovery", new)
         self.assertIn("Next: make approve", self.take(other, self.one))  # both papers are in use
-        self.step(cli.cmd_remove_key, self.first, self.paper[-8:], key=self.paper[-8:])
-        self.step(cli.cmd_remove_key, other, self.paper[-8:], key=self.paper[-8:])
+        self.step(cli.cmd_remove_key, self.first, "", self.paper[-8:], key=self.paper[-8:])
+        self.step(cli.cmd_remove_key, other, "", self.paper[-8:], key=self.paper[-8:])
         self.assertEqual([key for _, kind, key in cli.human_keys(other) if kind == "recovery"], [new])
+
+    def test_a_paper_that_only_leaves_one_project_stays_good_in_the_others(self):
+        self.first_unit()
+        plug_in(self.tmp, "beta-primary")
+        other = self.unit(self.two, "a")
+        self.take(other, self.one)
+        for unit in (self.first, other):
+            self.step(cli.cmd_approve, unit, "yes")
+        new, rec = keygen(self.tmp / "paper2.txt"), self.first / "sealed" / "human.recipients"
+        add_key(self.first, ["human"], "offline", "recovery", new)
+        end, both = self.paper[-8:], rec.read_text()
+        said = self.step(cli.cmd_remove_key, self.first, "stays", end, key=end)
+        self.assertIn("other projects keep this paper", said)
+        self.assertNotIn(str(self.two), said)
+        self.assertNotIn("# removed", rec.read_text())
+        self.assertEqual([key for _, kind, key in cli.human_keys(self.first) if kind == "recovery"], [new])
+        self.assertNotIn("was removed from", "\n".join(cli.check_all(self.two)))
+        self.assertIn("has no key of", self.take(other, self.first))  # nor does the new paper go there
+        self.assertIn("has no key of", self.take(self.first, other))  # or the old one come back
+        rec.write_text(both)
+        said = self.step(cli.cmd_remove_key, self.first, "", end, key=end)  # Enter: lost
+        self.assertIn("# removed offline recovery", rec.read_text())
+        self.assertIn(f"cd {self.two} && make add-keys UNIT=a FROM={self.first} && make remove-key KEY={end}", said)
+        rec.write_text(both)
+        with mock.patch.object(cli, "run_in", return_value=True):
+            self.step(cli.cmd_remove_key, self.first, end, key=end, all=True)  # ALL=1 says that it goes everywhere
+        self.assertIn("# removed offline recovery", rec.read_text())
 
     def reseal(self, *answers):
         return self.step(lambda _: cli.cmd_reseal(types.SimpleNamespace(unit=None, all=False)), self.first, *answers)

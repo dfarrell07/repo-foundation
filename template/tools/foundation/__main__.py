@@ -308,7 +308,10 @@ def cmd_remove_key(args):
     """One key is lost or retired: take it out of every list of the project and say what to do next."""
     need_person()
     (owner, kind, key), places = seal.find_key(ROOT, args.key)
-    leaves = kind != "recovery" and owner not in owners()
+    stays = kind == "recovery" and not args.all and input(
+        "Is this paper lost or replaced everywhere? Then press Enter. If it only leaves this project, and others keep it, type stays: "
+    ).strip().lower() == "stays"
+    leaves = stays or kind != "recovery" and owner not in owners()
     # before the removal: after it, this command finds the key no more, so it could not be typed again
     source, todo, unread = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0], {}, []
     for root, units in ({} if leaves else seal.other_projects(ROOT)).items():
@@ -319,11 +322,13 @@ def cmd_remove_key(args):
             unread.append(f"{e}: correct it, then there, if it has this key: make remove-key KEY={key[-8:]}")
     if input(f"Remove {seal.shown(owner, kind, key)} from {', '.join(places)}? Type its last 8 characters: ").strip() != key[-8:]:
         raise seal.SealError("not confirmed; nothing removed")
-    for place, *entry, note in seal.remove_key(ROOT, key, owners()):
+    for place, *entry, note in seal.remove_key(ROOT, key, owners(), stays):
         print(f"REMOVED {place}: {seal.shown(*entry)}  ({note})")
     print("Next: make reseal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
     print("older backups. Change what the key could read. Another checkout of this project needs a git pull after that.")
-    if leaves:
+    if stays:
+        print("The other projects keep this paper. Mind where the new one goes: docs/keys-runbook.md, \"An owner leaves\".")
+    elif leaves:
         print(f"{owner} may be an owner of other projects too, so the key stays there: where they leave one as well, the same in it.")
     if args.all:
         return run_all([(ROOT, "reseal"), *((root, *step) for root, steps in todo.items() for step in steps)], unread)
