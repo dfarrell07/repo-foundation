@@ -35,7 +35,7 @@ def unit_dir(root, unit):
     if not unit:
         found = sorted(p.name for p in base.glob("*/") if p.is_dir()) if base.is_dir() else []
         if len(found) != 1:
-            raise seal.SealError(f"--unit ID is required: name the {seal.UNIT_WORD} ({', '.join(found) or 'none exist yet'})")
+            raise seal.SealError(f"which {seal.UNIT_WORD}? UNIT=<{' or '.join(found) or 'none exists yet'}>")
         unit = found[0]
     if not re.fullmatch(r"[a-z][a-z0-9_-]*", unit):
         raise seal.SealError(f"the {seal.UNIT_WORD} id is lowercase letters, digits, dashes and underscores")
@@ -67,14 +67,14 @@ def check_all(root):
                             f"keep it aside and put main's bundle back: git checkout {seal.branch_bases(ROOT)[0][:12]} -- "
                             f"{rel} {rel.removesuffix('.age')}.sealed-to")
                 found.append(f"{d.name}/{name}: {age.name} {said}")
-            problems += found
+            problems += [seal.typed(problem, d, name) for problem in found]
     return problems
 
 
 def warn_all(root):
     """Warnings (the gate still passes) for every unit's bundles."""
     units = sorted((Path(root) / seal.units_dir(root)).glob("*/"))
-    return [w for d in units for name in seal.BUNDLES for w in seal.bundle_warnings(d, name)]
+    return [seal.typed(w, d, name) for d in units for name in seal.BUNDLES for w in seal.bundle_warnings(d, name)]
 
 
 def setup_warnings(root):
@@ -196,11 +196,12 @@ def add_and_say_next(unit, entries):
     print(f"Added to {' and '.join(names)}.")
     missing = seal.check_recipients("human", human_keys(unit), owners())
     if missing:
-        print("The list is not complete, so do not approve or commit it yet. " + "; ".join(missing))
+        said = "The list is not complete, so do not approve or commit it yet. " + "; ".join(missing)
     elif seal.paths(unit, "human")[0].exists():
-        print(f"Next: make approve, then for each of {', '.join(names)}: make unlock, make seal (re-wraps the data), make lock. Commit.")
+        said = f"Next: make approve, then for each of {', '.join(names)}: make unlock, make seal (re-wraps the data), make lock. Commit."
     else:
-        print(f"Next: make approve, put the files into {unit.name}/unlocked/human/, make seal B=human, make lock B=human. Commit.")
+        said = f"Next: make approve, put the files into {unit.name}/unlocked/human/, make seal, make lock. Commit."
+    print(seal.typed(said, unit))
 
 
 def cmd_add_inventory(args):
@@ -212,14 +213,14 @@ def cmd_add_inventory(args):
     if age_path.exists() or rec.exists():
         raise seal.SealError("this unit already has an inventory bundle")
     if not seal.paths(d, "human")[1].exists():
-        raise seal.SealError("no human.recipients to copy: enroll the owners' keys first")
+        raise seal.SealError(seal.typed("no human.recipients to copy: make add-yubikey, or make add-keys", d))
     raw = seal.read_recipients(d, "human")
     problems = seal.check_recipients("inventory", seal.parse_recipients(raw.decode(errors="replace")), owners())
     if problems:
         raise seal.SealError("; ".join(problems))
     seal.atomic_write(rec, raw, 0o644)
-    print("Wrote inventory.recipients with the keys of human.recipients. Next: make approve, create unlocked/inventory/ with the")
-    print("data, then make seal B=inventory and make lock B=inventory.")
+    print(seal.typed("Wrote inventory.recipients with the keys of human.recipients. Next: make approve, put the data into "
+                     "unlocked/inventory/, make seal, make lock. Commit.", d, "inventory"))
 
 
 def cmd_add_yubikey(args):
@@ -331,9 +332,9 @@ def cmd_approve(args):
     for name, raw in raws.items():  # check all before asking; what is recorded is what was shown
         problems = seal.check_recipients(name, seal.parse_recipients(raw.decode(errors="replace")), owners())
         if problems:
-            raise seal.SealError("; ".join(problems))
+            raise seal.SealError(seal.typed("; ".join(problems), d))
     if not raws:
-        raise seal.SealError("no keys to approve yet: make add-yubikey, or make add-keys FROM=... for keys that another list has")
+        raise seal.SealError(seal.typed("no keys to approve yet: make add-yubikey, or make add-keys (from another list)", d))
     changes = {name: seal.recipient_changes(d, name, raw) for name, raw in raws.items()}
     for name, lines in changes.items():
         print(f"--- {name}.recipients: changes since the last approval on this computer")

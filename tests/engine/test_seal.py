@@ -2043,6 +2043,23 @@ class OneSetOfKeys(unittest.TestCase):
         add_key(self.first, ["human"], "offline", "recovery", self.paper)
         self.assertIn("refused: human: no primary key for alpha (make add-yubikey OWNER=alpha", self.step(cli.cmd_approve, self.first))
 
+    def test_a_printed_step_works_when_it_is_typed(self):
+        """It names the unit where there are several, and the bundle unless it is human, which `make` takes by itself."""
+        self.first_unit()
+        self.assertNotIn("UNIT=", self.step(cli.cmd_add_inventory, self.first) + self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        self.unit(self.one, "second")
+        steps = ((cli.cmd_add_yubikey, {"owner": "beta", "kind": "spare"}, "Next: make approve UNIT=first"),
+                 (cli.cmd_seal, {"bundle": "human", "force": False}, "make unlock UNIT=first, or"),
+                 (cli.cmd_seal, {"bundle": "inventory", "force": False}, "make unlock UNIT=first B=inventory, or"))
+        plug_in(self.tmp, "beta-spare")
+        for step, args, said in steps:
+            with self.subTest(said=said):
+                self.assertRegex(self.step(step, self.first, None, **args), said)
+        (self.first / "sealed" / "inventory.age").write_bytes(seal.MAGIC + b"/v1\n")
+        with mock.patch.object(cli, "owners", return_value=["alpha", "beta"]):
+            self.assertIn("re-seal: make seal UNIT=first B=inventory", "\n".join(cli.check_all(self.one)))
+        self.assertIn("make add-yubikey UNIT=second, or make add-keys UNIT=second", self.step(cli.cmd_approve, self.one / UNITS / "second"))
+
     def test_the_keys_of_one_unit_serve_the_next_unit(self):
         self.first_unit()
         second = self.unit(self.one, "second")

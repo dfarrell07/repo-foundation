@@ -72,6 +72,17 @@ UNIT_WORD = load_policy(Path(__file__).resolve().parents[2]).get("repo", {}).get
 IDENTITY_ENV = f"{ENV_PREFIX}_IDENTITY"  # names the identity file `unlock` uses
 
 
+MAKE_STEP = re.compile(r"\bmake (seal|unlock|lock|approve|add-inventory|add-yubikey|add-keys|recovery-key)\b(?! (?:UNIT|B)=)")
+
+
+def typed(text, unit, name="human"):
+    """`text` with the UNIT= (where there are several) and the B= (but for human) that its make commands need to work as they are shown."""
+    unit = Path(unit)
+    which = f" UNIT={unit.name}" if len(list(unit.parent.glob("*/"))) > 1 else ""
+    bundle = f" B={name}" if name != "human" else ""
+    return MAKE_STEP.sub(lambda step: step[0] + which + (bundle if step[1] in ("seal", "unlock", "lock") else ""), text)
+
+
 def config_dir():
     return Path(os.environ.get(CONFIG_ENV, Path.home() / ".config" / PROJECT))
 
@@ -245,8 +256,8 @@ def stale_bundles(repo, main, commits, head):
     why = ("may open with a removed key, and a new seal on top leaves it in the history: keep your edits aside, start again from "
            "origin/main (repeat a key change of your own there), make approve, make unlock, re-apply the edits, make seal")
     why = why if bases else NO_HISTORY
-    return [f"{commit[:10]} {unit}/{name}: {name}.age {why}"
-            for bundle, commit in first.items() for _, unit, _, name in [bundle.split("/")]]
+    return [f"{commit[:10]} {unit}/{name}: {name}.age {typed(why, Path(repo, folder, unit), name)}"
+            for bundle, commit in first.items() for folder, unit, _, name in [bundle.split("/")]]
 
 
 def branch_bases(repo):
@@ -852,7 +863,7 @@ def exclude_from_backup(folder):
 def locked(fn):
     """Run seal, unlock or lock one at a time per unit: a second one fails at once instead of interleaving."""
     @functools.wraps(fn)
-    def run(unit, *args, **kwargs):
+    def run(unit, name, *args, **kwargs):
         if not Path(unit).is_dir():
             raise SealError(f"no such unit folder: {unit}")
         fd = os.open(lock_file(unit), os.O_RDWR | os.O_CREAT, 0o600)
@@ -861,7 +872,9 @@ def locked(fn):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as e:
                 raise SealError("another seal/unlock/lock is running (wait for it to finish)") from e
-            return fn(unit, *args, **kwargs)
+            return fn(unit, name, *args, **kwargs)
+        except SealError as e:
+            raise SealError(typed(str(e), unit, name)) from e
         finally:
             os.close(fd)
     return run
@@ -886,7 +899,7 @@ def seal(unit, name, owners, force=False):
     refuse_unmerged(unit, name)
     refuse_unreviewed_engine(unit)
     if not plain.is_dir():
-        raise SealError(f"nothing to seal: {plain} does not exist (unlock first, or create the folder)")
+        raise SealError(f"nothing to seal: {plain} does not exist (make unlock, or create the folder)")
     if not rec.exists():
         raise SealError(f"no {rec.name}: add keys first (make add-yubikey, or make add-keys FROM=... for keys that another list has)")
     raw = rec.read_bytes()  # read once: what is checked, found approved and sealed to are these same bytes

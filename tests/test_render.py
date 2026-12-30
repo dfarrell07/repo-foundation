@@ -852,15 +852,14 @@ class Render(unittest.TestCase):
         done = sh([sys.executable, "-c", code], dest)
         self.assertEqual(done.stdout.split()[:4], ["ACME_CONFIG", "ACME_IDENTITY", "acme-app", "ACME_CONFIG"])
         # CASE=<id> reaches the engine as --unit, and the id is optional while exactly one unit exists
-        done = sh(["make", "-n", "seal", "CASE=x", "B=human", f"PY={sys.executable}"], dest)
-        self.assertIn('--unit "x"', done.stdout)
+        done = sh(["make", "-n", "seal", "CASE=x", f"PY={sys.executable}"], dest)
+        self.assertIn('--unit "x" seal "human"', done.stdout)
         (dest / "units" / "only").mkdir(parents=True)
         done = sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False)
-        self.assertNotIn("is required", done.stderr + done.stdout)
+        self.assertNotIn("UNIT=", done.stderr + done.stdout)
         (dest / "units" / "second").mkdir()
         done = sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False)
-        self.assertIn("--unit ID is required", done.stderr + done.stdout)
-        self.assertIn("only", done.stderr + done.stdout)
+        self.assertIn("UNIT=<only or second>", done.stderr + done.stdout)
 
     def test_manifest_update_runs_only_in_a_copier_task_unless_forced(self):
         dest = self.copy("demo", project_name="demo")

@@ -125,6 +125,7 @@ Keys:
 - `make remove-key KEY=` takes the last 8 characters of a key, names the other lists on this computer that still hold it, and leaves a
   `# removed` line, so that `make add-keys` cannot bring it back.
 - Fingerprints are 20 characters in groups of four (12 before): 48 bits were few enough to make a second key for.
+- `B=` is `human` unless you say `B=inventory`, and the printed next steps hold the `UNIT=` and `B=` that they need.
 - The key commands say what a list still lacks instead of "Next: make approve", and `make approve` checks that before it asks.
 - `docs/keys-runbook.md` is half as long, starts from what happened, and takes in the restore drill: `docs/restore-drill.md` is gone. A line for
   it in `.foundation-paths` goes too.
