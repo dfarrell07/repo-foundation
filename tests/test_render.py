@@ -34,6 +34,12 @@ def sh(cmd, cwd, check=True):
     return done
 
 
+def engine(name):
+    """A module of the engine, as it is in the template."""
+    with mock.patch.object(sys, "path", [str(ROOT / "template"), *sys.path]):
+        return importlib.import_module(f"tools.foundation.{name}")
+
+
 def git_init(path):
     sh(["git", "init", "-q", "-b", "main"], path)
     sh(["git", "config", "user.email", "t@example.invalid"], path)
@@ -125,10 +131,7 @@ class Render(unittest.TestCase):
                 self.assertIn(f"{name}: {why}", done.stderr)
 
     def test_files_that_must_stay_private_are_pushed_only_to_a_private_repository(self):
-        sys.path.insert(0, str(ROOT / "template" / "tools"))
-        self.addCleanup(sys.path.remove, str(ROOT / "template" / "tools"))
-        from foundation import policy
-        asked = []
+        policy, asked = engine("policy"), []
 
         def github(url, timeout):
             asked.append(url)
@@ -1248,10 +1251,7 @@ class HouseScanCompat(unittest.TestCase):
     """The advisory value-shape scan of the first instance (house) must keep its behavior in the template's scan.py: these are
     its own test cases (tests/test_hardening.py there), run against the template file."""
 
-    @classmethod
-    def setUpClass(cls):
-        with mock.patch.object(sys, "path", [str(ROOT / "template"), *sys.path]):
-            cls.scan = importlib.import_module("tools.foundation.scan")
+    scan = engine("scan")
 
     def kinds(self, text):
         return self.scan.scan_text(text)
@@ -1299,127 +1299,74 @@ class HouseScanCompat(unittest.TestCase):
         for part in parts[1:]:  # a renamed test would drop out of the macOS job without a word
             self.assertTrue([name for name in dir(Render) if part in name], part)
 
-    def test_message_scan_judges_paths_by_the_repository(self):
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo)
-        sh(["git", "init", "-q", "-b", "main"], repo)
-        (repo / "keys").mkdir()
-        (repo / "keys" / "server.key").write_text("x\n")
-        (repo / "keys" / "other.key").write_text("x\n")
-        (repo / "houses" / "a" / "unlocked").mkdir(parents=True)
-        sh(["git", "add", "keys/server.key"], repo)  # staged counts as tracked
-        scan = self.scan.scan_message
-        self.assertEqual(scan("Docs: see keys/server.key.", root=repo), ["line 1: an identity or key file"])
-        self.assertEqual(scan("Docs: config.key and identity.py", root=repo), [])  # no folder: a word, not a path
-        self.assertEqual(scan("Docs: houses/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
-        self.assertEqual(scan("Docs: see private/topic", root=repo), ["line 1: a path into a folder of unsealed data"])  # shape, no folder
-        self.assertEqual(scan("Docs: the unlocked/ folder", root=repo), ["line 1: a path into a folder of unsealed data"])
-        self.assertEqual(scan("Docs: a/private/x and not-private/x and unprivate/x", root=repo), [])
-        self.assertEqual(scan("Merge branch 'private/topic'", root=repo), [])
-        self.assertEqual(scan("Docs: https://example.com/houses/a/unlocked/x", root=repo), [])
-        self.assertEqual(scan("Docs: ok\n# houses/a/unlocked/x", root=repo), [])
-        (repo / "policy.toml").write_text('[repo]\nname = "acme"\n')
-        self.assertEqual(scan("Docs: .config/acme/identity-agent.txt", root=repo),
+
+class MessageScan(unittest.TestCase):
+    """The words, paths and secrets that a commit message may not hold, in a repository whose units are in plots/."""
+
+    scan = engine("scan")
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.repo = Path(tmp.name)
+        for name, text in (("policy.toml", '[repo]\nname = "acme"\nunits_dir = "plots"\n'), ("houses/a/unlocked/x", ""),
+                           ("docs/identity-model.txt", "how identities relate to people\n"),
+                           ("docs/identity-real.txt", "AGE-SECRET-KEY-1" + "Q" * 20 + "\n")):
+            (cls.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (cls.repo / name).write_text(text)
+
+    def says(self, kind, texts, words=(), line=1):
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(self.scan.scan_message(text, words, self.repo), [f"line {line}: {kind}"] if kind else [])
+
+    def test_a_path_into_a_folder_of_unsealed_data_is_found_by_its_shape_or_on_the_disk(self):
+        self.says("a path into a folder of unsealed data", (
+            "Docs: plots/first/private/a.pdf", "Docs: plots/first_floor/originals/x", "Docs: see ./unlocked/human/a", "Docs: originals/scan.pdf",
+            "Docs: plots/a/Unlocked/x", "Docs: see private/topic", "Docs: the unlocked/ folder", "Docs: plots/a/originals.",
+            "Docs: see `plots/a/unlocked/human/x`", 'Docs: see "plots/a/unlocked/x"', "Docs: see (plots/a/private/x)", "Docs: see 'plots/a/private'",
+            "Docs: see [plots/a/unlocked/x]", "Docs: houses/a/unlocked/x"))  # the last is there
+        self.says(None, (
+            "Docs: units/a/unlocked/x", "Docs: a/private/x and not-private/x and unprivate/x",
+            "Merge branch 'private/topic'", "Docs: merge branch 'a/private/b'", "Docs: the private key and identity matter",
+            "Docs: ok\n# houses/a/unlocked/x"))  # git may drop the line; the push scan reads what it kept
+        with mock.patch.object(Path, "is_dir", return_value=True):  # as on a Mac, which keeps /var, /tmp and /etc in /private
+            self.says(None, ("Docs: see /private/var/folders/ab/T/x", "Docs: see /private/tmp/x", "Docs: see `/private/etc/hosts`",
+                             "Docs: https://example.com/houses/a/unlocked/x"))
+
+    def test_a_path_to_an_identity_or_key_file_is_found_and_a_document_named_like_one_is_not(self):
+        self.says("an identity or key file", (
+            "Docs: copy ~/keys/server.key", "Docs: see k/server.pem.", "Docs: key at `~/keys/a.key`", "Docs: key at (~/keys/a.key)",
+            "Docs: ./identity", "Docs: see docs/identity-real.txt", "Docs: docs/identity-human.txt", "Docs: ~/keys/identity-agent.txt", "Docs: x/identity.key"))
+        self.says(None, ("Docs: config.key and identity.py", "Docs: src/identity.py and docs/keys.md", "Docs: see docs/identity-model.txt",
+                         "Docs: see docs/identity-gone.txt"))
+        self.assertEqual(self.scan.scan_message("Docs: .config/acme/identity-agent.txt", (), self.repo),
                          ["line 1: an identity or key file", "line 1: a path into the approval store"])
-        self.assertEqual(scan("Docs: sk-" + "a1" * 12), ["line 1: an API key (sk-...)"])
-        self.assertEqual(scan("Docs: sk-learn-pipeline-helpers"), [])
 
-    def test_message_scan_matches_private_folders_and_key_files_by_shape(self):
-        repo = Path(tempfile.mkdtemp())  # an empty repository: no such folder or file exists on disk
-        self.addCleanup(shutil.rmtree, repo)
-        sh(["git", "init", "-q", "-b", "main"], repo)
-        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
-        scan = self.scan.scan_message
-        folder = ["line 1: a path into a folder of unsealed data"]
-        for text in ("Docs: plots/first/private/a.pdf", "Docs: plots/first_floor/originals/x", "Docs: see ./unlocked/human/a",
-                     "Docs: originals/scan.pdf", "Docs: plots/a/Unlocked/x"):
-            self.assertEqual(scan(text, root=repo), folder, text)
-        keyfile = ["line 1: an identity or key file"]
-        for text in ("Docs: copy ~/keys/server.key", "Docs: see k/server.pem.", "Docs: used k/identity-human.txt", "Docs: ./identity"):
-            self.assertEqual(scan(text, root=repo), keyfile if "/" in text or "./" in text else [], text)
-        self.assertEqual(scan("Docs: the private key and identity matter", root=repo), [])
-        self.assertEqual(scan("Docs: src/identity.py and docs/keys.md", root=repo), [])
+    def test_a_secret_is_found_on_any_line_and_a_commit_id_or_a_name_is_none(self):
+        self.says("a GitHub token", ("Docs: x\n# ghp_" + "a1B2c3D4" * 5,), line=2)
+        self.says("a credential in a URL", ("Docs: https://me:" + "pass@example.com",))
+        self.says("a JSON web token", ("Docs: " + ".".join(["eyJ" + "a" * 9, "eyJ" + "b" * 9, "c" * 9]),))
+        self.says("an age plugin identity", ("Docs: AGE-PLUGIN-" + "YUBIKEY-1QQQQQQQQQ",))
+        self.says(None, ("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling", "Docs: sk-learn-pipeline-helpers", "Docs: https://example.com:80/@me"))
 
-    def test_message_scan_reads_a_path_inside_quotes_backticks_and_brackets_and_skips_system_paths(self):
-        scan = self.scan.scan_message
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo)
-        sh(["git", "init", "-q", "-b", "main"], repo)
-        (repo / "policy.toml").write_text('[repo]\nname = "acme"\n')
-        unsealed = ["line 1: a path into a folder of unsealed data"]
-        for text in ("Docs: see `units/a/unlocked/human/x`", 'Docs: see "units/a/unlocked/x"', "Docs: see (units/a/private/x)",
-                     "Docs: see 'units/a/originals/x'", "Docs: see [units/a/unlocked/x]", "Docs: the folder units/a/unlocked",
-                     "Docs: the folder `units/a/unlocked`"):
-            self.assertEqual(scan(text, root=repo), unsealed, text)
-        self.assertEqual(scan("Docs: key at `~/keys/a.key`", root=repo), ["line 1: an identity or key file"])
-        self.assertEqual(scan("Docs: key at (~/keys/a.key)", root=repo), ["line 1: an identity or key file"])
-        for text in ("Docs: see /private/var/folders/ab/T/x", "Docs: see /private/tmp/x", "Docs: see /private/etc/hosts",
-                     "Docs: see `/private/var/db`"):
-            self.assertEqual(scan(text, root=repo), [], text)  # macOS keeps /var, /tmp and /etc under /private
-        self.assertEqual(scan("Docs: merge branch 'a/private/b'", root=repo), [])  # a branch name in a merge message is not a path
+    def test_an_inventory_id_is_refused_only_where_there_is_an_inventory(self):
+        ids = ("Docs: move box-ab12", "Docs: it-000z is gone", "fix/box-1abc-label", "Docs: (box-ab1c).", "Box-AB12 moved")
+        self.says(None, ids)
+        sealed = self.repo / "plots" / "a" / "sealed"
+        sealed.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, sealed)
+        (sealed / "inventory.recipients").write_text("")
+        self.says("an inventory id", ids)
+        self.says(None, ("Docs: box-abcd", "Docs: the sandbox-ab12", "Docs: box-ab123", "Docs: box-ab1", "Docs: commit-msg", "Docs: x\n# box-ab12"))
 
-    def test_message_scan_shape_follows_the_units_folder_of_the_project(self):
-        scan = self.scan.scan_message
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo)
-        sh(["git", "init", "-q", "-b", "main"], repo)
-        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
-        self.assertEqual(scan("Docs: see plots/a/unlocked/x", root=repo), ["line 1: a path into a folder of unsealed data"])
-        self.assertEqual(scan("Docs: see docs/a/unlocked/x", root=repo), [])  # no such folder here, and not the units folder's shape
-        self.assertEqual(scan("Docs: see units/a/unlocked/x", root=repo), [])
-
-    def test_message_scan_bare_folder_and_a_tracked_doc_named_like_a_key(self):
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo)
-        sh(["git", "init", "-q", "-b", "main"], repo)
-        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
-        (repo / "docs").mkdir()
-        (repo / "docs" / "identity-model.txt").write_text("how identities relate to people\n")
-        (repo / "docs" / "identity-real.txt").write_text("AGE-SECRET-KEY-1" + "Q" * 20 + "\n")
-        sh(["git", "add", "-A"], repo)
-        scan = self.scan.scan_message
-        self.assertEqual(scan("Docs: see docs/identity-model.txt", root=repo), [])  # a tracked file that holds no key
-        self.assertEqual(scan("Docs: see docs/identity-real.txt", root=repo), ["line 1: an identity or key file"])
-        self.assertEqual(scan("Docs: see docs/identity-gone.txt", root=repo), [])  # a name that is not an identity file and is not there
-        for text in ("docs/identity-human.txt", "~/keys/identity-agent.txt", "docs/identity.txt", "x/identity.key"):
-            self.assertEqual(scan(f"Docs: see {text}", root=repo), ["line 1: an identity or key file"], text)  # the engine's own names
-        for text in ("Docs: see plots/a/unlocked", "Docs: see plots/a/private", "Docs: plots/a/originals."):
-            self.assertEqual(scan(text, root=repo), ["line 1: a path into a folder of unsealed data"], text)
-
-    def test_message_scan_refuses_an_inventory_id_only_where_there_is_an_inventory(self):
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo)
-        sh(["git", "init", "-q", "-b", "main"], repo)
-        (repo / "policy.toml").write_text('[repo]\nname = "acme"\nunits_dir = "plots"\n')
-        scan = self.scan.scan_message
-        self.assertEqual(scan("Docs: move box-ab12", root=repo), [])  # no unit keeps an inventory: nothing changes
-        (repo / "plots" / "a" / "sealed").mkdir(parents=True)
-        (repo / "plots" / "a" / "sealed" / "inventory.recipients").write_text("")
-        for text in ("Docs: move box-ab12", "Docs: it-000z is gone", "fix/box-1abc-label", "Docs: (box-ab1c).", "Box-AB12 moved"):
-            self.assertEqual(scan(text, root=repo), ["line 1: an inventory id"], text)
-        for text in ("Docs: box-abcd", "Docs: the sandbox-ab12", "Docs: box-ab123", "Docs: box-ab1", "Docs: commit-msg", "Docs: x\n# box-ab12"):
-            self.assertEqual(scan(text, root=repo), [], text)
-        self.assertEqual(scan("Docs: box-ab12"), ["line 1: an inventory id"])  # no repository given: judged by shape
-        self.assertEqual(self.scan.scan_text("id: box-ab12\n"), [])  # file contents are not scanned for it
-
-    def test_message_scan_words_are_whole_parts_with_plurals_and_camel_case(self):
-        scan = self.scan.scan_message
-        for text in ("Docs: the alarm", "Docs: two alarms", "Docs: alarmPanel wiring", "Docs: myAlarm", "Docs: alarm_panel", "Docs: ALARMS",
-                     "Docs: the-alarm.md"):
-            self.assertEqual(scan(text, ["alarm"]), ["line 1: a project word"], text)
-        for text in ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: Alarmist", "Docs: cityscapes"):
-            self.assertEqual(scan(text, ["alarm", "city"]), [], text)
-        self.assertEqual(scan("Docs: x\n\nWe met on Elm\nStreet at noon", ["elm street"]), ["line 3: a project word"])  # a wrapped phrase
-        self.assertEqual(scan("Docs: x\n\nSeen by Dr.\nSmith", ["dr smith"]), ["line 3: a project word"])  # a period may end an abbreviation
-        for text in ("- elm\n- street sign", "The elm\n\nStreet signs", "Elm\n---\nStreet signs"):
-            self.assertEqual(scan(f"Docs: x\n\n{text}", ["elm street"]), [], text)
-
-    def test_message_scan_leaves_the_file_scan_alone(self):
-        self.assertEqual(self.scan.scan_message("Docs: fix 0123456789abcdef0123456789abcdef01234567 handling"), [])
-        self.assertEqual(self.scan.scan_message("Docs: x\n# unlocked/a in a comment\n"), [])
-        self.assertEqual(self.scan.scan_message("Docs: see houses/a/unlocked/b"), ["line 1: a path into a folder of unsealed data"])
-        token = "ghp_" + "a1B2c3D4" * 5
-        self.assertEqual(self.scan.scan_message(f"Docs: x\n# {token}\n"), ["line 2: a GitHub token"])
+    def test_words_are_whole_parts_with_plurals_and_camel_case_and_a_phrase_may_wrap(self):
+        self.says("a project word", ("Docs: the alarm", "Docs: two alarms", "Docs: alarmPanel wiring", "Docs: myAlarm", "Docs: alarm_panel",
+                                     "Docs: ALARMS", "Docs: the-alarm.md"), ["alarm"])
+        self.says(None, ("Docs: an alarmist note", "Docs: ALARMIST", "Docs: xalarm", "Docs: alarmed", "Docs: cityscapes"), ["alarm", "city"])
+        self.says("a project word", ("Docs: x\n\nWe met on Elm\nStreet at noon", "Docs: x\n\nSeen by Dr.\nSmith"), ["elm street", "dr smith"], line=3)
+        self.says(None, ("Docs: x\n\n- elm\n- street sign", "Docs: x\n\nThe elm\n\nStreet signs", "Docs: x\n\nElm\n---\nStreet signs"), ["elm street"])
 
 
 if __name__ == "__main__":

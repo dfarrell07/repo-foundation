@@ -100,7 +100,7 @@ def lost_bundles(root, main, head, bases, retired=()):
     return out
 
 
-def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=None):
+def scan_range(root, base, head, words, files_policy, exclude_remote=None):
     """Problems (one line each, never the matched value) for every commit in base..head, and for `head` itself when it is a tag."""
     root = Path(root)
     problems = []
@@ -112,7 +112,6 @@ def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=Non
     for sha in commits(root, base, head, exclude_remote):
         short = sha[:10]
         problems += [f"{short} message: {f}" for f in scan.scan_message(message_of(root, sha), words, root, published=True)]
-        if files_policy is not None:
-            problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
+        problems += [f"{short} {p}" for p in policy.violations(paths_of(root, sha), files_policy)]
         problems += [f"{short}: adds {kind}" for kind in scan.secret_kinds(added_text(root, sha))]
     return problems

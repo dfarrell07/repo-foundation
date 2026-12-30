@@ -12,7 +12,6 @@ Standard library only."""
 
 import os
 import re
-import subprocess
 import unicodedata
 from pathlib import Path
 
@@ -143,19 +142,6 @@ def message_lines(raw, published=False):
     return out
 
 
-def tracked_paths(root):
-    """Repo-relative paths git tracks, staged ones included (None when root is not the top of a git work tree: the hook's export may
-    lie inside another repository, whose git would answer with an empty list)."""
-    if not (Path(root) / ".git").exists():
-        return None
-    try:
-        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30,
-                              errors="surrogateescape")  # a name need not be UTF-8
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return {p for p in done.stdout.split("\0") if p} if done.returncode == 0 else None
-
-
 LEADING = "`\"'(<[{"
 MERGE_LINE = re.compile(r"Merge (?:branch|remote-tracking branch|pull request|tag) ")  # git's own text: a branch name is no path
 SYSTEM_PATH = re.compile(r"/private/(?:var|tmp|etc)(?:/|$)")  # where macOS keeps /var, /tmp and /etc
@@ -185,40 +171,32 @@ IDENTITY_FILE = re.compile(r"identity(?:-(?:human|agent|inventory))?(?:\.\w+)?")
 CODE_SUFFIXES = (".py", ".md", ".js", ".ts", ".go", ".rs", ".sh", ".yml", ".yaml", ".toml")
 
 
-def holds_key(root, rel):
-    """Whether a file in this checkout holds an age secret key; None when there is no such file to read."""
-    path = Path(root or "") / rel
-    try:
-        if root is None or not path.is_file() or path.is_symlink():
-            return None
+def names_key_file(root, rel):
+    """Whether this path is one of an identity or key file. A .key or .pem is a key whatever it holds; an `identity*` file that is there and
+    holds none, or is only named like a document, is not."""
+    name, path = rel.rsplit("/", 1)[-1].casefold(), Path(root) / rel
+    if not key_name(name) or name.endswith(CODE_SUFFIXES):
+        return False
+    if not name.startswith("identity"):
+        return True
+    if path.is_file() and not path.is_symlink():
         return AGE_SECRET.search(path.read_text(errors="replace")) is not None
-    except OSError:
-        return None
+    return IDENTITY_FILE.fullmatch(name) is not None
 
 
-def path_findings(line, root, tracked, units):
+def path_findings(line, root, units):
     """A path is judged by its shape: `<units_dir>/<name>/(unlocked|private|originals)/...`, a path that starts with one of those
-    folders, or any path (with a folder part) to an identity or key file; also a folder that exists on disk, and a tracked file."""
+    folders, or any path (with a folder part) to an identity or key file; also a folder that exists on disk."""
     found = []
     for word in path_words(line):
-        rel = word[2:] if word.startswith("./") else word
+        rel = word.removeprefix("./")
         parts = rel.split("/")
-        shaped = len(parts) > 1 and parts[0].casefold() in DENIED_DIRS
-        shaped = shaped or (len(parts) > 2 and parts[2].casefold() in DENIED_DIRS and (units is None or parts[0] == units))
-        on_disk = False
-        for i, part in enumerate(parts[:-1]):  # a folder name is followed by "/"
-            if part.casefold() in DENIED_DIRS:
-                on_disk = root is None or (Path(root) / "/".join(parts[: i + 1])).is_dir()
-                break
-        if shaped or on_disk:
+        denied = [i for i, part in enumerate(parts) if part.casefold() in DENIED_DIRS]
+        if len(parts) > 1 and (0 in denied or (2 in denied and parts[0] == units)
+                               or any((Path(root) / "/".join(parts[:i + 1])).is_dir() for i in denied if i + 1 < len(parts))):
             found.append("a path into a folder of unsealed data")
-        name = parts[-1].casefold()
-        named = len(parts) > 1 or word != rel or (tracked is not None and rel in tracked)
-        if key_name(name) and named and not name.endswith(CODE_SUFFIXES):
-            # a .key or .pem is a key whatever it holds; an identity* file that holds none, or is only named like a document, is not
-            holds = holds_key(root, rel) if name.startswith("identity") else True
-            if holds or (holds is None and IDENTITY_FILE.fullmatch(name)):
-                found.append("an identity or key file")
+        if "/" in word and names_key_file(root, rel):
+            found.append("an identity or key file")
     return found
 
 
@@ -229,12 +207,11 @@ INVENTORY_ID = re.compile(r"(?<![A-Za-z0-9])(?:box|it)-(?=[a-z]{0,3}[0-9])[a-z0-
 
 
 def keeps_inventory(root):
-    """True when the id rule applies: a unit of this repository has an inventory bundle (or no repository is given). A project
-    that does not use the bundle is unaffected."""
-    return root is None or any((Path(root) / repo_names(root)[0]).glob("*/sealed/inventory.*"))
+    """True when the id rule applies: a unit of this repository has an inventory bundle."""
+    return any((Path(root) / repo_names(root)[0]).glob("*/sealed/inventory.*"))
 
 
-def scan_name(name, words=(), root=None):
+def scan_name(name, words, root):
     """The kinds of sealed word in a branch or tag name. A name with a folder in it (`private/topic`) is ordinary, not a path."""
     kinds = ["a project word"] if word_hit(name, words) else []
     return kinds + (["an inventory id"] if keeps_inventory(root) and INVENTORY_ID.search(name) else [])
@@ -245,24 +222,21 @@ def scan_name(name, words=(), root=None):
 NOT_WRAPPED = re.compile(r"\n(?=[-_.\s]*?(?:\n|-\s))")
 
 
-def scan_message(raw, words=(), root=None, published=False):
-    """Findings for a commit message, as "line N: <kind>" (the matched text is never repeated). `root` is the repository: without it
-    a path is judged by its shape alone and key files are not checked. `published`: see message_lines."""
+def scan_message(raw, words, root, published=False):
+    """Findings for a commit message, as "line N: <kind>" (the matched text is never repeated). `published`: see message_lines."""
     lines = message_lines(raw, published)
     text = NOT_WRAPPED.sub("\n\0", "\n".join(line if kept else "" for _, line, kept in lines))  # words are searched here
     hits = [hit.start() for w in words if w and w.strip() for hit in re.finditer(word_pattern(w), text, re.I)]
     word_lines = {text.count("\n", 0, start) + 1 for start in hits}
-    tracked, units, store = None, None, None
-    if root is not None:
-        tracked, (units, project) = tracked_paths(root), repo_names(root)
-        store = re.compile(rf"(?<![\w.-])\.config/{re.escape(project)}(?:/|\b)")
+    units, project = repo_names(root)
+    store = re.compile(rf"(?<![\w.-])\.config/{re.escape(project)}(?:/|\b)")
     inventory = keeps_inventory(root)
     found = []
     for number, line, kept in lines:
         kinds = [kind for kind, pattern in MESSAGE_SHAPES if pattern.search(line)]
         if kept:
-            kinds += path_findings(line, root, tracked, units)
-            if store is not None and store.search(line):
+            kinds += path_findings(line, root, units)
+            if store.search(line):
                 kinds.append("a path into the approval store")
             if inventory and INVENTORY_ID.search(line):
                 kinds.append("an inventory id")
