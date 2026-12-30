@@ -532,6 +532,9 @@ def main(argv=None):
     except (seal.SealError, OSError, ValueError) as e:  # a full disk, a folder or a list of words that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except EOFError:  # Ctrl-D at a question
+        print("\nerror: the question got no answer, so the step stopped there", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

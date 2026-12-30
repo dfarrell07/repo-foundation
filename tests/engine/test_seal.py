@@ -2699,6 +2699,13 @@ class Pure(unittest.TestCase):
         with mock.patch.object(cli.sys.stdin, "isatty", return_value=False), self.assertRaises(seal.SealError):
             cli.need_person()
 
+    def test_a_question_that_gets_no_answer_ends_the_step_without_a_traceback(self):
+        with mock.patch.object(cli, "need_person"), mock.patch.object(cli.seal, "key_lists", return_value=[]), \
+                mock.patch.object(cli, "unit_dir", return_value=Path("x")), mock.patch.object(cli, "approve_unit", side_effect=EOFError), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(cli.main(["approve"]), 1)
+        self.assertIn("the question got no answer", said.getvalue())
+
     def test_unlock_needs_a_person_at_a_terminal(self):
         with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")), self.assertRaisesRegex(seal.SealError, "for a person"):
             cli.cmd_unlock(types.SimpleNamespace(unit="x", bundle="human"))
