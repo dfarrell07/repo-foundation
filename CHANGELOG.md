@@ -5,7 +5,7 @@ What a project adopting a release has to look at; newest first. A release that c
 ## Next release
 
 Releases now arrive as pull requests that `make update-projects` in repo-foundation opens: first in the projects with the GitHub topic
-`foundation-first`, in the others once those have merged it. They need no edit by hand. Take this one that way too, not with
+`foundation-first`, in the others once those have merged it, and at most one a week unless it closes a hole. They need no edit by hand. Take this one that way too, not with
 `make foundation-update`: only the script can split the files that a project owned whole. The pull request lists what to look over.
 
 To do, only where it applies:

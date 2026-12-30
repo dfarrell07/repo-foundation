@@ -1,13 +1,14 @@
 """Open an update pull request in every project that was made from this template and lacks its newest release.
 
-    make update-projects [DRY_RUN=1]
+    make update-projects [NOW=1] [DRY_RUN=1]
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
 template, so a new project needs no entry anywhere. It works in a fresh clone of each in a temporary folder, touches no checkout on this
 machine, runs no code of the project and merges nothing. In each project it
 - compares the shared files with the release that the project names, and opens a pull request that puts back what somebody edited;
 - opens a pull request foundation-vX.Y.Z that does what `make foundation-update` would. The projects with the GitHub topic foundation-first
-  get the newest release, the others the newest that all of those have merged;
+  get the newest release, the others the newest that all of those have merged. A project gets one release a week, unless the changelog has
+  a line `Security:` for it or NOW=1 is given;
 - makes that pull request again when it no longer merges, and closes it for the next release's, both only while nobody changed its branch.
   One that a person closed is not opened again, and one that is open for more than two days is named.
 It prints only what it did, could not do or waits for. The same update always gives the same commit, so a run that stopped anywhere is
@@ -198,6 +199,18 @@ def has(template, pinned, release):
     return not run("git", "merge-base", "--is-ancestor", release, pinned, cwd=template, check=False).returncode
 
 
+def this_week(root, name, template, pinned, release):
+    """`release`, or, while the project got another one less than a week ago, the one whose pull request is still open, if any."""
+    opened = [(version(tag), tag, pull["created_at"]) for tag, pull in open_pulls(name) if version(tag) and not has(template, pinned, tag)]
+    if opened:
+        _, last, since = max(opened)
+    else:
+        last, since = None, run("git", "log", "-1", "--first-parent", "--format=%cI", "--", ".copier-answers.yml", cwd=root).stdout.strip()
+    if older_than(7, since) or re.search(r"^Security:", notes(template, last or pinned, release), re.MULTILINE):
+        return release
+    return last
+
+
 def take(root, release):
     """Update the clone at `root`: what drift.update says, and what the one move of an old project leaves to look over."""
     moved = []
@@ -250,10 +263,13 @@ def look_after(root, repo, answers, template, release, edited, args):
     pinned = answers["_commit"]
     if release and not has(template, pinned, release):
         pull = newest_pull(repo, BRANCH + release)
-        if not pull or pull["state"] == "open":
+        if not pull and not args.now:
+            release = this_week(root, repo["full_name"], template, pinned, release)
+            pull = release and newest_pull(repo, BRANCH + release)
+        if release and (not pull or pull["state"] == "open"):
             yield offer(root, repo, answers, template, release, pull, args.dry_run)  # an edited file is the release's again after it, too
             return
-        if FIRST in repo["topics"]:
+        if release and FIRST in repo["topics"]:
             yield f"its pull request for {release} is closed, so no other project gets this release"
     if edited and version(pinned):
         pull = newest_pull(repo, BRANCH + pinned + REPAIR)
@@ -264,6 +280,7 @@ def look_after(root, repo, answers, template, release, edited, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="do everything but the push and the pull request")
+    parser.add_argument("--now", action="store_true", help="also bring a second release within a week")
     args = parser.parse_args(argv)
     found = failed = behind = opened = 0
     first = {}  # the commit that each project with the topic names; "" while it cannot be read, so the others wait

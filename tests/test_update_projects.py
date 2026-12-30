@@ -124,19 +124,20 @@ class UpdateProjects(unittest.TestCase):
 
     def listed(self, name, work, bare, **flags):
         sh(["git", "add", "-A"], work)
-        sh(["git", "commit", "-qm", "init"], work)
+        long_ago = datetime.now(UTC) - timedelta(days=30)
+        sh(["env", f"GIT_COMMITTER_DATE={long_ago.isoformat()}", "git", "commit", "-qm", "init"], work)
         sh(["git", "clone", "-q", "--bare", str(work), str(bare)], self.tmp)
         self.repos.append({"full_name": f"me/{name}", "owner": {"login": "me"}, "archived": False, "fork": False, "clone_url": str(bare),
                            "default_branch": "main", "topics": [], "private": False, **flags})
         (self.state / "repos.json").write_text(json.dumps(self.repos))
 
-    def release(self, tag, appended):
+    def release(self, tag, appended, brings=""):
         """Tag a release that appends a line to the named files, or adds them."""
         for name, line in appended.items():
             path = self.tpl / "template" / name
             path.write_text((path.read_text() if path.exists() else "") + line + "\n")
         log = self.tpl / "CHANGELOG.md"
-        log.write_text(log.read_text().replace("## v0.5.8", f"## {tag} (test)\n\nWhat {tag} brings.\n\n## v0.5.8", 1))
+        log.write_text(log.read_text().replace("## v0.5.8", f"## {tag} (test)\n\nWhat {tag} brings.\n{brings}\n## v0.5.8", 1))
         sh(["git", "add", "-A"], self.tpl)
         sh(["git", "commit", "-qm", tag], self.tpl)
         sh(["git", "tag", "--force", tag], self.tpl)
@@ -156,6 +157,14 @@ class UpdateProjects(unittest.TestCase):
 
     def opened(self, days):
         self.edit_pulls(created_at=(datetime.now(UTC) - timedelta(days=days)).isoformat())
+
+    def merge(self, bare, branch):
+        """As a person does it on GitHub: a merge commit of today."""
+        work = Path(tempfile.mkdtemp(dir=self.tmp))
+        sh(["git", "clone", "-q", str(bare), str(work / "w")], self.tmp)
+        subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "Merge", f"origin/{branch}"], cwd=work / "w", env={**os.environ, **self.env},
+                       check=True)
+        sh(["git", "push", "-q", "origin", "main"], work / "w")
 
     def show(self, bare, ref, path):
         return sh(["git", "show", f"{ref}:{path}"], bare).stdout
@@ -189,6 +198,22 @@ class UpdateProjects(unittest.TestCase):
         self.assertNotIn("looser", self.show(demo, "foundation-v0.0.2", "tools/foundation/seal.py"))
         sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], demo)
         self.assertEqual(self.run_script(), "")
+
+    def test_a_project_gets_one_release_a_week_unless_it_mends_a_hole(self):
+        demo = self.project("demo")
+        said = []
+        for n, brings, days, args in ((2, "", 0, ()), (3, "", 0, ()), (3, "", 8, ()), (4, "Security:\n- a hole", 0, ()), (5, "", 0, ("--now",))):
+            if f"v0.0.{n}" not in sh(["git", "tag"], self.tpl).stdout.split():
+                self.release(f"v0.0.{n}", {"docs/runs.md": f"release {n}"}, f"\n{brings}\n")
+            self.opened(days)
+            self.run_script(*args)
+            said.append([p["head"]["ref"][-1] for p in self.pulls() if p["state"] == "open"])
+        self.assertEqual(said, [["2"], ["2"], ["3"], ["4"], ["5"]])
+        self.merge(demo, "foundation-v0.0.5")
+        self.edit_pulls(state="closed")
+        self.release("v0.0.6", {"docs/runs.md": "six"})
+        self.assertEqual(self.run_script(), "")
+        self.assertIn("opened", self.run_script("--now"))
 
     def test_a_project_behind_gets_one_pull_request_with_the_release_and_its_own_changes(self):
         def edit(work):
@@ -271,7 +296,7 @@ class UpdateProjects(unittest.TestCase):
         stranger = {"number": 3, "head": {"ref": "foundation-v0.0.10", "repo": {"full_name": "stranger/demo"}}, "owner": "stranger"}
         (self.state / "pulls.json").write_text(json.dumps([*pulls, {**pulls[1], **stranger}]))
         self.release("v0.0.11", {"tools/foundation/seal.py": "# eleven"})
-        self.run_script()
+        self.run_script("--now")
         self.assertEqual([p["state"] for p in self.pulls()], ["closed", "open", "open", "open"])
         self.assertIn("- #2\n\n", self.pulls()[3]["body"])
         pulls = self.pulls()
@@ -495,7 +520,7 @@ class UpdateProjects(unittest.TestCase):
                          [("me/one", "v0.0.3"), ("me/two", "v0.0.3"), ("me/demo", "v0.0.3")])
 
         self.release("v0.0.4", {"docs/runs.md": "four"})
-        self.run_script()
+        self.run_script("--now")
         self.assertEqual(self.pulls()[-1]["repo"], "me/two")
 
     def test_while_a_release_waits_every_project_is_compared_and_gets_what_the_first_ones_have(self):
