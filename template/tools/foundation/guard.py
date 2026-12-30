@@ -924,7 +924,8 @@ def check_unrecognised(tool, tool_input, cwd, root):
             if not kind or item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
-                paths.append(item)
+                # as written too, but for the `private` of a macOS system folder, which is not the project's private/
+                paths.append(re.sub(rf"(?i)^(file:(?://(?:localhost)?)?)/private(?=/(?:{'|'.join(MACOS_SYSTEM)})/)", r"\1", item))
                 if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
                     file = FILE_URI.sub("", item)
                     paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
