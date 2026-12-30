@@ -27,7 +27,8 @@ and `python3 -m tools.foundation`, in any spelling. These are for a person at a 
 | `--no-verify` (and `--no-v...`), `git commit -n`, a git alias, a change of `core.hooksPath` | Correct what the hook reports. `make install-git` sets the hooks, `git config --get core.hooksPath` shows them |
 | `age -d`; `copier update`, `copy` and `recopy` | `make unlock` by a person; the pull request that repo-foundation opens for a release |
 | `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits only for the required check) | `gh pr checks --watch`, then `gh pr merge` |
-| WebFetch, `curl` or `wget` to a host that `[net] allow` in `policy.toml` lacks, or with a flag that the guard does not list (a proxy, `-K`, `-d`); WebSearch without `"websearch"` there; `gh gist` | A person adds the host |
+{% if private_files %}| `gh repo edit --visibility public`, `gh repo create --public`, and a `gh api` call that does this or adds a reader (a collaborator, team, key or page) | A person does it. `--visibility private` may stay |
+{% endif %}| WebFetch, `curl` or `wget` to a host that `[net] allow` in `policy.toml` lacks, or with a flag that the guard does not list (a proxy, `-K`, `-d`); WebSearch without `"websearch"` there; `gh gist` | A person adds the host |
 | A web request, commit, branch, tag, push or `gh` text with a word of `[scan] words`, `[identifiers] words` or `.git/info/scan-words` | Leave the word out; do not move it to a file |
 | A command whose text only names one of these things | See below |
 

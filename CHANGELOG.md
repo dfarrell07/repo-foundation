@@ -120,6 +120,8 @@ Newly refused by the guard:
   that names such a folder of a copy in `/tmp` (`cat /tmp/x/private/a`). A copy of the checkout: `git worktree add` or `git clone`.
 - `git stash` where it takes a sealed file that is in no commit (commit it first), and a command that deletes, moves or copies a folder above
   `~/.config/<project>`.
+- Where `private_files` is true, or `project.toml` does not say: `gh repo edit --visibility public`, `gh repo create --public`, `gh repo deploy-key
+  add`, and a `gh api` call that makes a repository public or adds a reader. `--visibility private` passes in every project.
 - `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits for the required one only): `gh pr checks --watch`, then `gh pr merge`.
 - `curl -o`, `tar`, `chown` and the like beside a path in `sealed/`, and a commit message in double quotes with a `$` that names `copier update` or an alias:
   put it in a file.

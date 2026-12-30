@@ -612,6 +612,42 @@ class Shell(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_a_project_with_private_files_is_not_shown_to_more_people(self):
+        opens = ("gh repo edit --visibility public --accept-visibility-change-consequences", "gh repo edit o/r --visibility=internal",
+                 "gh repo edit o/r '--visibility' 'public'", "V=public; gh repo edit --visibility $V", "gh repo edit --visibility private --visibility=public",
+                 "gh api -X GET -X PUT repos/o/r/collaborators/somebody", "cd /tmp && gh repo edit o/r --visibility public",
+                 "gh repo edit --visibility \\\n public", "bash -c 'gh repo edit --visibility public'", "GH_REPO=o/r gh repo edit --visibility public",
+                 "gh repo create o/copy --public --source . --push", "gh repo deploy-key add notes/k.pub",
+                 "gh api -X PATCH repos/o/r -f visibility=public", "gh api --method=PATCH repos/o/r -Fprivate=false",
+                 "gh api -XPATCH repos/{owner}/{repo} --raw-field=visibility=public", "gh api repos/o/r -X patch -fvisibility=public",
+                 "gh api -X PATCH repos/o/r --input notes/a.json", "echo '{}' | gh api -X PATCH /repos/o/r --input -",
+                 "gh api -X PUT repos/o/r/collaborators/somebody", "gh api -X PUT repos/o/r/collaborators/somebody -f permission=pull",
+                 "gh api --method PUT orgs/o/teams/all/repos/o/r", "gh api repos/o/r/keys -f title=x -f key=y", "gh api -X POST repos/o/r/pages",
+                 "gh api repos/o/r/transfer -f new_owner=somebody")
+        fine = ("gh repo edit --visibility private --accept-visibility-change-consequences", "gh repo edit o/r --visibility=private",
+                "gh repo edit --enable-wiki=false", "gh repo view --json visibility", "gh repo create o/new --private",
+                "gh api repos/o/r/collaborators", "gh api repos/o/r/collaborators --jq '.[].login'", "gh api -X DELETE repos/o/r/collaborators/somebody",
+                "gh api -X GET user/repos -f visibility=all", "gh api -X PATCH repos/o/r -F delete_branch_on_merge=true",
+                "gh api repos/o/r/issues -f title='say visibility=public'", "gh pr create -t x -b 'gh repo edit --visibility public'",
+                "git commit -m 'never gh repo edit --visibility public'")
+        for private in (True, False):
+            with mock.patch.object(guard, "PRIVATE_FILES", private):
+                for command in opens:
+                    with self.subTest(command=command, private=private):
+                        self.assertEqual("may be read by more people" in (self.why("Bash", {"command": command}) or ""), private)
+                for command in fine:
+                    with self.subTest(command=command, private=private):
+                        self.assert_allowed("Bash", {"command": command})
+        self.assert_blocked("Bash", {"command": "gh repo edit --visibility private; ls private"})
+        self.assert_blocked("Bash", {"command": "gh api -X PATCH repos/o/r -F private=false"})
+        self.assert_blocked("Bash", {"command": "visibility=private; ls $visibility"})
+
+    def test_a_project_that_does_not_say_whether_its_files_stay_private_counts_as_one_where_they_do(self):
+        file = self.root / "project.toml"
+        for text, private in (("private_files = false", False), ("private_files = true", True), ("", True), ("= broken", True), (None, True)):
+            file.unlink(missing_ok=True) if text is None else file.write_text(text)
+            self.assertIs(guard.files_stay_private(file), private, text)
+
     def test_every_program_that_can_write_is_refused_beside_a_sealed_path(self):
         sealed = "houses/h/sealed/human.recipients"
         for command in (f"curl -o {sealed} https://x.example/k", f"wget -O {sealed} https://x.example/k", f"chown 0 {sealed}", f"node x.js {sealed}",

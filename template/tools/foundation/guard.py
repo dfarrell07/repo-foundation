@@ -70,6 +70,16 @@ def project_names(root):
     return name, prefix or re.sub(r"[^A-Z0-9]", "_", name.upper())
 
 
+def files_stay_private(file):
+    """The project's answer to that question of the template; without a clear no, they do."""
+    try:
+        with open(file, "rb") as f:
+            return tomllib.load(f).get("private_files") is not False
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+PRIVATE_FILES = files_stay_private(Path(__file__).with_name("project.toml"))
 PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
@@ -519,6 +529,7 @@ OPTIONS = {  # program: its options with a value that is text (or a folder to st
     "git log": (r"--grep", r"-n|--format|--author|--since|--until", rf"-p|-[0-9]+|{GIT_FLAG}"),
     "git push": (NONE, NONE, r"-[uf]+|--(?:force-with-lease|set-upstream|tags|delete|dry-run)"),
     "git pull": (NONE, NONE, r"--(?:rebase|ff-only|prune)"), "git fetch": (NONE, NONE, r"--(?:prune|tags|all)"),
+    "gh repo": (r"--visibility", r"-R|--repo", r"--accept-visibility-change-consequences"),
     "gh pr": GH, "gh issue": GH, "gh release": GH, "grep": GREP, "egrep": GREP, "fgrep": GREP, "git grep": (NONE, *GREP[1:]),
     "rg": (NONE, r"-[ABCmtTgrEMj]|--(?:type|glob|context|max-count|color)",
            r"-[chilnopqsuvwxFHILNPSU]+|-[ABCm]?[0-9]+|--(?:hidden|no-ignore|files-with-matches|line-number|ignore-case)"),
@@ -1044,6 +1055,27 @@ PUBLISHING = re.compile(
     rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
 
 
+MORE_READERS = re.compile(r"/(?:collaborators|teams|keys|pages|transfer)(?:/|$)")
+FIELD = re.compile(r"(?:-[fF]|--(?:raw-)?field=)?(visibility|private)=(.*)", re.S)
+
+
+def opens_project(words):
+    """Whether the words of a command have `gh` show a repository to everybody, or to somebody more."""
+    args = words[next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), len(words)) + 1:]
+    line, names = " ".join(args), [word for word in args if not word.startswith("-")]
+    if names[:1] == ["repo"]:
+        shown = set(re.findall(r"(?<!\S)--visibility[ =](\S*)", line))
+        return bool(shown - {"private"} or {"--public", "--internal"} & set(args)) or names[1:3] == ["deploy-key", "add"]
+    methods = {name.upper() for name in re.findall(r"(?<!\S)(?:-X|--method)[ =]?(\w+)", line)}  # without one, a field makes it a POST
+    writes = methods - {"GET", "DELETE"} if methods else re.search(r"(?<!\S)(?:-[fF]|--(?:raw-)?field|--input)", line)
+    if names[:1] != ["api"] or not writes:
+        return False  # it only reads, or takes a reader away
+    fields = [found.groups() for found in map(FIELD.fullmatch, args) if found]
+    whole = "--input" in line and any(re.fullmatch(r"/?repos/[^/]+/[^/]+/?", name) for name in names)  # what the file says is not read
+    return whole or any(map(MORE_READERS.search, names)) or any(
+        value != {"visibility": "private", "private": "true"}[name] for name, value in fields)
+
+
 def quoted_segments(command):
     """The command split at `;`, `&&`, `||`, `|`, a lone `&` and a newline that are not inside quotes (`curl 'https://x/?a=1&b=2'`)."""
     out, start, quote, i = [], 0, "", 0
@@ -1079,6 +1111,9 @@ def check_outbound(tool, tool_input, command, root):
         if word_hit(" ".join(str(v) for v in tool_input.values()), protected_words(policy) + words_kept_here(root)):
             return f"the request holds {HOLDS_WORD}"
         return None
+    if PRIVATE_FILES and re.search(r"(?<![\w.-])gh\s", tool_input["command"]) and any(
+            opens_project(words) for segment in quoted_segments(tool_input["command"]) for words in shell_words(segment)):
+        return "the files of this project stay private, and with this they may be read by more people: a person does that"
     if GH_MERGE.search(command):
         return "a merge waits for every check: use `gh pr checks --watch`, then `gh pr merge` without --admin and --auto"
     if GH_GIST.search(command):
