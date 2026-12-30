@@ -677,17 +677,22 @@ def read_recipients(unit, name):
 COMPARED = "(approved here before, for"
 
 
+def people(entries):
+    return {owner for owner, kind, *_ in entries if kind != "recovery"}
+
+
 def recipient_changes(unit, name, raw=None):
     """Lines to show before approving: ADDED, CHANGED (same key, other owner or kind) and REMOVED keys against the last
     approved copy of this recipients file on this computer. A first approval shows every key as ADDED. An added key that its owner has in
-    another list approved here is marked: it was compared then. `raw`: the bytes read
-    once by the caller (read_recipients), the same ones it then passes to approve."""
+    another list of the same owners approved here is marked: it was compared then. Never a paper, whose name is nobody's.
+    `raw`: the bytes read once by the caller (read_recipients), the same ones it then passes to approve."""
     if raw is None:
         raw = read_recipients(unit, name)
     now = {k: (o, kind) for o, kind, k in parse_recipients(raw.decode(errors="replace"))}
     entry = _entry(unit, name)
     before = {k: (o, kind) for o, kind, k in entry.get("keys", [])} if isinstance(entry, dict) else {}
-    known = {(o, k): place for place, keys in approved_lists().items() for o, _, k in keys}
+    known = {(o, k): place for place, keys in approved_lists().items() for o, kind, k in keys if kind != "recovery"
+             and people(keys) == people((o, kind) for o, kind in now.values())}  # the same name in another list may be another person
     out = []
     for k, (o, kind) in now.items():
         if before.get(k) == (o, kind):
@@ -696,7 +701,7 @@ def recipient_changes(unit, name, raw=None):
         note = f" (was {' '.join(before[k])})" if k in before else ""
         if gone:
             note += f" WARNING: removed before from {gone} as lost or retired"
-        elif (o, k) in known:
+        elif (o, k) in known and kind != "recovery":
             note += f" {COMPARED} {known[o, k]})"
         out.append(f"{'CHANGED' if k in before else 'ADDED  '} {shown(o, kind, k)}{note}")
     for k, (o, kind) in before.items():

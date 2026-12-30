@@ -23,7 +23,8 @@ if you have no key that opens the data now, push the branch, and an owner who ha
 pushes it there. Only the keys of an owner who joins or leaves go to `main` first (their sections say so).
 
 **Compare keys** means: `make approve` and `make reseal` print a fingerprint for each new key; read it to the owner who holds that key,
-by phone or in person. A Git name proves nothing. A key marked "approved here before" was compared then.
+by phone or in person; that of a paper with what you wrote on it. A Git name proves nothing. A key marked "approved here before" was
+compared then, for a list of the same owners.
 
 ## Everyday
 
@@ -132,8 +133,8 @@ Both owners at one computer: a list of keys without sealed data cannot be commit
 1. Names in `policy.toml` (`[keys] owners`), merged to `main` and pulled. "A new computer", step 2. Then `mkdir -p {{ units_dir }}/first`.
 2. Owners who have keys in another project: next section. Else "A new YubiKey" for each, primary and spare. It says what the list
    still lacks.
-3. Paper, on an offline computer with a copy of the checkout: `make recovery-key PY=python3`. Choose a passphrase, print the block, copy
-   `sealed/*.recipients` back. Paper in two places outside the home, passphrase apart from it, neither in a password manager.
+3. Paper, on an offline computer with a copy of the checkout: `make recovery-key PY=python3`. Choose a passphrase, print the block, write the
+   key's fingerprint on it, copy `sealed/*.recipients` back. Paper in two places outside the home, passphrase apart from it, neither in a password manager.
 4. `make approve` (compare keys), files into `{{ units_dir }}/first/unlocked/human/`, `make seal`, `make lock`, commit.
 5. Every other computer: "A new computer". Each owner opens the data once with each of their keys.
 

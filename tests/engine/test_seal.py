@@ -2153,8 +2153,9 @@ class OneSetOfKeys(unittest.TestCase):
         whole = self.unit(self.two, "a")
         self.assertIn("Next: make approve", self.take(whole, self.one))
         approval = self.round_trip(whole, "two")[0]
-        self.assertEqual(approval.count(f"(approved here before, for {self.first}/human)"), 4)
-        self.assertNotIn("Compare the fingerprint", approval)
+        self.assertEqual(approval.count(f"(approved here before, for {self.first}/human)"), 3)
+        self.assertRegex(approval, r"ADDED   offline recovery .*[0-9a-f]\n")  # a paper is nobody's by name
+        self.assertIn("Compare the fingerprint", approval)
         alone = self.unit(self.project("three", "alpha"), "a")
         self.assertIn("one recovery key is required (make recovery-key", self.take(alone, self.first, paper="own"))
         self.assertEqual(self.listed(alone), [("alpha", "primary"), ("alpha", "spare")])
@@ -2171,8 +2172,22 @@ class OneSetOfKeys(unittest.TestCase):
         rec = second / "sealed" / "human.recipients"
         rec.write_text(rec.read_text().replace("# alpha spare", "# beta spare"))
         shown = self.step(cli.cmd_approve, second, "no")
-        self.assertEqual(shown.count("(approved here before"), 3)
+        self.assertEqual(shown.count("(approved here before"), 2)
         self.assertIn("Compare the fingerprint", shown)
+
+    def test_only_a_list_of_the_same_owners_marks_a_key_as_compared(self):
+        """Another project's alpha may be somebody else."""
+        self.first_unit()
+        self.step(cli.cmd_approve, self.first, "yes")
+        plug_in(self.tmp, "alpha-primary")
+        alone = self.unit(self.project("three", "alpha"), "a")
+        self.take(alone, self.one)
+        shown = self.step(cli.cmd_approve, alone, "yes")
+        self.assertNotIn("(approved here before", shown)
+        self.assertIn("Compare the fingerprint", shown)
+        same = self.unit(self.project("four", "alpha"), "a")
+        self.take(same, self.one)
+        self.assertEqual(self.step(cli.cmd_approve, same, "no").count(f"(approved here before, for {alone}/human)"), 2)
 
     def test_a_source_that_is_not_one_list_or_does_not_fit_is_refused(self):
         self.first_unit()

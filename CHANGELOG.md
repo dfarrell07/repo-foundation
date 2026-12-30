@@ -140,6 +140,8 @@ Keys:
   like a classic one; before, only a commit message was stopped.
 - The `agent` bundle and `make agent-key` are gone: the guard never let an agent open it. Delete `sealed/agent.*` files (`make check` names
   them) and the agent key in the vault.
+- `make approve` marks a key that was approved on this computer before, for a list of the same owners. Never a recovery key: write its
+  fingerprint on the paper.
 - `make add-yubikey` offers a key that a failed enrolment left on the YubiKey, and no longer asks for 8 characters: `make approve` shows the key.
 - `make unlock` tries every key of the YubiKey, so that the old one opens the data between a change of keys and the new seal.
 - `make add-yubikey` works: its proof asked the plugin for a "default" identity, which no version of age-plugin-yubikey has, so it failed after

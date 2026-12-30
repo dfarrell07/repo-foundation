@@ -362,7 +362,7 @@ def approve_unit(d):
         print("\n".join(lines) if lines else "none (the keys are the ones you approved before)")
     if any(line.startswith(("ADDED", "CHANGED")) and seal.COMPARED not in line for lines in changes.values() for line in lines):
         print("Compare the fingerprint of each key that was not approved here before with the owner who holds it, by phone or in person;")
-        print("your own with the one shown when the key was made. A Git author name is no proof.")
+        print("your own, and a recovery key, with the one shown when it was made. A Git author name is no proof.")
     if input("Are these the right keys? Type yes: ").strip() != "yes":
         raise seal.SealError("not approved")
     for name, raw in raws.items():
