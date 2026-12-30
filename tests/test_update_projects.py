@@ -400,10 +400,8 @@ class UpdateProjects(unittest.TestCase):
         after = sh(["git", "commit-tree", "-p", "v0.5.8^{commit}", "-m", "after v0.5.8", "HEAD^{tree}"], self.tpl).stdout.strip()
         sh(["git", "reset", "-q", "--hard", after], self.tpl)
         plain = self.project("plain", lambda work: (work / "tools" / "foundation" / "seal.py").write_text("# mine\n"), ref="v0.5.8")
-        self.run_script(code=1)
-        self.assertEqual(sh(["git", "diff", "--name-only", "main", "foundation-v0.5.8-repair"], plain).stdout, "tools/foundation/seal.py\n")
-        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.5.8-repair"], plain)
-        self.edit_pulls(state="closed")
+        self.assertIn("me/plain: tools/foundation/seal.py: differs", self.run_script(code=1))
+        self.assertEqual(self.pulls(), [])  # a repair of its own would do the first move by halves
         self.release("v0.6.0", {}, "\nTo do:\n- look here\n")
 
         def edit(work):
@@ -434,8 +432,9 @@ class UpdateProjects(unittest.TestCase):
             (work / "Makefile").write_text((work / "Makefile").read_text() + "\nbuild:\n\techo built\n\ntest: build ## mine\n\techo tested\n")
         lite = self.project("lite", tests_of_its_own, "v0.5.8", ["with_engine=false"])
         self.assertIn("me/old: docs/runs.md: missing here", self.run_script(code=1))  # until it merges
-        self.assertTrue(self.pulls()[2]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[2]["body"][-900:])
-        [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()[1:]]
+        self.assertTrue(self.pulls()[1]["body"].endswith("### v0.6.0 (test)\n\nTo do:\n- look here"), self.pulls()[1]["body"][-900:])
+        [clean, moved, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
+        self.assertIn("- the project's edit of tools/foundation/seal.py was dropped\n", clean)
         self.assertEqual(moved.split("correct them here:\n")[1].split("\n\n")[0],
                          "- docs/own.md names `agent bundle` (line 5)\n- docs/own.md names `docs/restore-drill.md` (line 1, 2)\n- docs/own.md names `make agent-key` (line 1, 4)\n"
                          "- docs/own.md names `make remove-owner` (line 4)")
@@ -451,7 +450,7 @@ class UpdateProjects(unittest.TestCase):
             work = self.tmp / f"gate-{sealed}-{repo.name}"
             sh(["git", "clone", "-q", "-b", "foundation-v0.6.0", str(repo), str(work)], self.tmp)
             sh(["make", "gate", f"PY={sys.executable}"], work)
-        self.assertIn("- Makefile: the shared recipe replaced the project's own for test, which had: `echo tested`\n", self.pulls()[3]["body"])
+        self.assertIn("- Makefile: the shared recipe replaced the project's own for test, which had: `echo tested`\n", self.pulls()[2]["body"])
         makefile = self.show(lite, "foundation-v0.6.0", "Makefile")
         self.assertTrue("\nbuild:\n\techo built\n" in makefile and "\ntest: build\n" in makefile and "tested" not in makefile, makefile)
         self.assertNotIn("Moved once", clean)

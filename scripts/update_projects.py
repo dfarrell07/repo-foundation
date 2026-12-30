@@ -303,7 +303,7 @@ def look_after(root, repo, answers, template, release, edited, dry_run):
             return
         if FIRST in repo["topics"]:
             yield f"its pull request for {release} is closed, so no other project gets this release"
-    if edited and version(pinned):
+    if edited and version(pinned) and not first_move.is_due(answers):  # that puts them back
         pull = newest_pull(repo, BRANCH + pinned + REPAIR)
         if not pull or pull["state"] == "open" or pull["merged_at"]:
             yield offer(root, repo, answers, template, pinned, pull, dry_run)
