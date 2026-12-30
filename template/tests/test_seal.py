@@ -164,6 +164,15 @@ class Bundles(unittest.TestCase):
             seal.write_tree(folder, {"a/b": b"x"})
         self.assertFalse(folder.exists())
 
+    def test_write_tree_names_a_folder_that_appeared_only_for_that_error(self):
+        taken = self.tmp / "taken"
+        taken.mkdir()
+        with self.assertRaisesRegex(seal.SealError, "appeared meanwhile"):
+            seal.write_tree(taken, {"a": b"x"})
+        with self.assertRaises(seal.SealError) as cm:
+            seal.write_tree(self.tmp / "no" / "parent", {"a": b"x"})
+        self.assertNotIn("appeared meanwhile", str(cm.exception))
+
     def test_lock_after_seal_removes_plain_copy(self):
         self.make()
         seal.seal(self.house, "human", OWNERS)
