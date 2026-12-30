@@ -705,9 +705,10 @@ class Render(unittest.TestCase):
                         + (stat.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(evil))
         status = sh(["git", "status", "--porcelain", "--ignored", "tools"], dest).stdout
         self.assertIn("__pycache__", status)  # the planted file is ignored by git, so a plain status does not show it
-        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"]):
-            self.hermetic(cmd, dest, check=False)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted bytecode stays unread"], dest, check=False)
+        for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"],
+                    ["git", "commit", "-q", "--allow-empty", "-m", "Docs: planted bytecode stays unread"]):
+            done = self.hermetic(cmd, dest, check=False)  # each must have run the real checker, or the sentinel proves nothing
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(planted.exists(), "ignored bytecode ran in place of the source")
 
     def test_gnumakefile_and_lowercase_makefile_are_refused(self):
