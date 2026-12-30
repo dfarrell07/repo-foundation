@@ -890,6 +890,23 @@ def git_clears(args, here, known, whole):
     return None, [], ()
 
 
+def find_names(args):
+    """The name patterns that limit what a removing `find` takes, or none for all it walks: a test after the last action does not narrow
+    it, and neither does a `-o` part in parentheses that names nothing."""
+    actions = [i for i, word in enumerate(args) if word == "-delete" or word.startswith(("-exec", "-ok"))]
+    tests = args[:actions[-1]] if actions else args  # without one, the names go to `xargs`
+
+    def named(part):
+        return [f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *part], part, part[1:], strict=False)
+                if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
+
+    cuts = [-1, *(i for i, word in enumerate(tests) if word in ("-o", "-or", ",")), len(tests)]
+    parts = [tests[start + 1:end] for start, end in itertools.pairwise(cuts)]
+    if "(" not in tests:
+        return named(parts[-1])  # only the last part deletes
+    return named(tests) if all(map(named, parts)) else []
+
+
 def clears(command, cwd, known):
     """(states, paths, kept, names) for each part of a command that deletes, moves or resets files. Of what is below the paths, only what
     one of the `names` matches goes (a `find`), without names all of it, but for the folders in `kept`. `cd` is followed."""
@@ -924,10 +941,7 @@ def clears(command, cwd, known):
             if "-empty" not in args and (piped or FIND_REMOVES.match(" ".join(args) + " ")):
                 args = [word for word in args if word not in ("-H", "-L", "-P")]
                 starts = list(itertools.takewhile(lambda word: word[:1] not in ("-", "!", "("), args))
-                tests = args if "(" in args or "-o" not in args else args[len(args) - args[::-1].index("-o"):]  # only the last part deletes
-                yield None, named_paths(starts or ["."], here), (), [
-                    f"*/{given.removeprefix('./').casefold()}" for before, test, given in zip(["", *tests], tests, tests[1:], strict=False)
-                    if test in ("-name", "-iname", "-path", "-ipath") and before not in ("!", "-not")]
+                yield None, named_paths(starts or ["."], here), (), find_names(args)
         elif name in COPIES_FOLDERS:
             if name == "rsync" and any(word.startswith("--del") for word in args):
                 yield None, named_paths(operands(args)[-1:], here), (), ()

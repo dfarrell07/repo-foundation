@@ -1314,7 +1314,10 @@ class CleanUps(unittest.TestCase):
             "find houses -type f -delete", "find houses -not -name '*.pyc' -delete", "find . -name '*.md' -delete", "find houses -type f -exec rm {} +",
             "find . -type d -name h -exec rm -rf {} \\;", "find houses -type f -print0 | xargs -0 rm -f", "find houses -exec sh -c 'rm \"$1\"' _ {} \\;",
             "find . -name '*.pdf' -o -name '*.md' -delete", "git clean -fdx -e .venv -e private", "git clean -fdX -e build",
-            "git clean -fdx -e '!unlocked' -e build", "git clean -fdx -e houses/h/README.md", "git clean -fdx -e -n"),
+            "git clean -fdx -e '!unlocked' -e build", "git clean -fdx -e houses/h/README.md", "git clean -fdx -e -n",
+            # a test after the action narrows nothing, nor does an alternative without a name
+            "find houses -delete -name '*.pyc'", "find houses -type f -exec rm {} + -name '*.pyc'", "find houses \\( -name x -o -type f \\) -delete",
+            "find houses -name '*.pyc' , -delete"),
         "houses/h/sealed": (
             "git reset --hard", "git reset --hard origin/main", "git checkout -- .", "git restore .", "git restore --staged --worktree .", "git checkout -f main",
             "git checkout -- houses/h", "git switch --discard-changes main", "git restore 'houses/*'",
