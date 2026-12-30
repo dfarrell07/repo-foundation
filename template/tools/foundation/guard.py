@@ -849,7 +849,8 @@ def check_words(words, cwd, scan, root):
         for text in texts[1:]:
             if " " in text and (why := check_resolved(text, cwd, root)):
                 return why
-    writes = program != "git" and SELF_WRITING.search(SELF_RUN.sub("", " ".join(t for t in texts if not re.search(r"\s", t))))  # git pathspecs: restores_engine
+    bare = " ".join(t for t in texts if not re.search(r"\s", t))  # prose in one argument names no program
+    writes = program != "git" and SELF_WRITING.search(SELF_RUN.sub("", bare))  # git pathspecs: restores_engine
     for word in words:
         if not (writes or word.redirected):
             continue
