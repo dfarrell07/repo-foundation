@@ -99,6 +99,15 @@ class Codex(GuardCase):
         self.assert_blocked("exec_command", {"command": "true", "cmd": "rm -rf .venv"})
         self.assert_blocked("mcp__shell__run", {"command": ["rm", "-rf", ".venv"]})
         self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
+        for command in ("bash -c 'patch .venv/pyvenv.cfg < p'", "FOO=1 patch .venv/pyvenv.cfg", "time shred .venv/x",
+                        "timeout 10 patch .venv/x", "sudo -E patch .venv/x", "if ! patch .venv/x; then :; fi",
+                        "ls | xargs -n 1 rmdir .venv", "ls | xargs -I {} shred .venv/{}",
+                        "find .venv -execdir rmdir {} +", '"rm" -rf .venv', "python3 -c \"subprocess.run(['rm','.venv/x'])\""):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+        self.assert_blocked("mcp__shell__run", {"command": ["bash", "-lc", "patch .venv/x < p"]})
+        body = "*** Begin Patch\n*** Update File: notes/a.md\n" + "+cd notes\n" * 13 + "*** End Patch\n"
+        self.assert_allowed("Bash", {"command": f"apply_patch <<'E'\n{body}E\n"})
         # one field must not hide another: a heredoc or a quote opened in one reaches into no other
         self.assert_blocked("exec_command", {"command": "cat <<'X'", "cmd": "rm -rf .venv", "chars": "X"})
         self.assert_blocked("exec_command", {"command": "echo '", "cmd": "rm -rf .venv"})

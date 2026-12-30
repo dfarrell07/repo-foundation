@@ -17,6 +17,7 @@ Standard library only; run it as `python3 -I tools/foundation/guard.py < event.j
 """
 
 import fnmatch
+import functools
 import glob
 import json
 import os
@@ -190,6 +191,7 @@ def check_pattern(text):
 GLOB_CHARS = re.compile(r"[*?\[{]")
 
 
+@functools.cache  # one listing per event: decide() clears it, and a long patch asks for every file
 def checkouts(root):
     """This checkout and its other git worktrees (a missing git, or no repository, leaves just this one)."""
     found = {os.path.normpath(str(root)), os.path.realpath(str(root))}
@@ -426,11 +428,15 @@ def writes_self(text):
 # does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
 VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
 VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
+# Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers.
+AS_COMMAND = (r"(?:^|[({`!]|(?<![\w-])-[a-z]{0,3}c\s+[\"']"
+              r"|(?<![\w-])(?=(?:sudo|env|command|then|do|-exec|-execdir|xargs)\s))\s*(?:(?:\w+=\S*|sudo(?:\s+-\S+)*|env|command|time|timeout(?:\s+-\S+)*\s+\S+"
+              r"|nice|nohup|if|then|do|else|while|!|-exec(?:dir)?|xargs(?:\s+-\S+(?:\s+(?:\d+|\{\}))?)*)\s+)*(?:[\w./-]{0,200}/)?")
 FILE_COMMAND = re.compile(
     r"(?:(?<![\w./=-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=[\s<>]|$)"
     # words that are also everyday arguments (`pytest -k patch`): only as the command
-    r"|(?:^\s*|[({`]\s*|(?<![\w-])(?:sudo(?:\s+-n)?|env|command|then|do|-exec|xargs(?:\s+-\S+)*)\s+)(?:\S*/)?g?(?:patch|shred|sponge|rmdir)(?=[\s<>]|$)"
-    r"|^\s*(?:(?:sudo(?:\s+-n)?|env|command|then|do|xargs)\s+)?(?:\S*/)?g?install(?=\s)"  # as the command, not `pip install`
+    rf"|{AS_COMMAND}g?(?:patch|shred|sponge|rmdir|install)(?=[\s<>\"']|$)"  # `install` too: not `pip install`
+    r"|(?:^\s*|[\[(]\s*|-[a-z]{0,3}c\s+)[\"'](?:cp|mv|rm|ln|dd|tee|touch|truncate|chmod|unlink)[\"']"  # a quoted command word
     r"|(?<!\S)-delete(?!\S)"  # find
     r"|(?<![\w.-])g?sed(?=\s)(?:(?!(?<![\w.-])g?sed\s)[^;&|\n])*?\s(?:-[A-Za-z]*i|--in-place)", re.I)
 VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
@@ -950,6 +956,7 @@ def check_patch(patch, cwd, root):
 
 def decide(event, root=ROOT):
     """Refusal text for a tool event, or None to allow. Raises ValueError for a malformed event."""
+    checkouts.cache_clear()
     if not isinstance(event, dict):
         raise ValueError("the event is not an object")
     tool, tool_input, cwd = event.get("tool_name"), event.get("tool_input"), event.get("cwd")
@@ -1001,7 +1008,8 @@ def decide(event, root=ROOT):
     if workdir:  # Codex: where the command runs, so judged as a `cd` there
         command = f"cd {shlex.quote(workdir)} && {command}"
     if "*** Begin Patch" in command:  # a patch handed to a shell: its paths count from every folder the command goes through
-        targets = [os.path.expanduser(m[1] or m[2] or m[3]) for m in CD_TARGET.finditer(command)]
+        shell = re.sub(r"(?m)^[+-].*$", "", command)  # not the patch's own lines
+        targets = [os.path.expanduser(m[1] or m[2] or m[3]) for m in CD_TARGET.finditer(shell)]
         if len(targets) > 12:  # each folder is checked: a hook that runs out of time lets the call through
             return "too many folder changes beside a patch: run them apart"
         folders = {cwd: None}
