@@ -138,6 +138,16 @@ The name and the keys go to `main` in one change: a listed owner without a prima
 5. Commit the resealed bundles and get them to `main`; until the new owner pulls them, their keys open nothing.
 6. The other computers run `make approve` after pulling, again after checking the keys.
 
+## Retire a {{ unit_word }}
+
+CI and the push hook refuse a change that deletes or moves a bundle which `main` still has, unless an owner named its {{ unit_word }} in `policy.toml`. An
+agent cannot write that file.
+
+1. `make lock` every bundle of the {{ unit_word }}, and take what is left out of its `private/` and `originals/`.
+2. Add its id to `[keys] retired` in `policy.toml` (`retired = ["<unit id>"]`, or `"<unit id>/inventory"` for one bundle), `git rm -r {{ units_dir }}/<unit id>`, and
+   commit both in one pull request. A rename retires the old id.
+3. The sealed data stays in the history and in every backup: rotate what must no longer be readable.
+
 ## An owner leaves
 
 Have every sealed edit merged to `main` first: until this change is on `main`, `make seal` refuses.

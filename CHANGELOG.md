@@ -89,6 +89,8 @@ Hooks and scans:
 - `make drift` (so also the commit hook) fails when a hook is not executable, which git skips without a word: `make install-git`.
 - A second push to `main` no longer cancels the scan of the first.
 - A global `core.hooksPath` from an included git config is run.
+- A push or a pull request that deletes or moves an `.age` or `.recipients` file which `main` still has is refused, unless an owner lists the unit (or
+  `unit/inventory`) under `[keys] retired` in `policy.toml` (`docs/keys-runbook.md`, "Retire a ..."; without the line, none is retired).
 - `make lock` warns while the sealed file is in no commit: it is then the only copy.
 - `scan.py`: `names_inventory_id` is now `scan_name`, and `secret_key_files` is `secret_files`, which returns (path, kind).
 

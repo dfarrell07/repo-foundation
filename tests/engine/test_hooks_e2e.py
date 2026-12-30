@@ -4,6 +4,7 @@ invented and nothing here needs a key or `age`. The size limit and the units fol
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -341,6 +342,49 @@ class PrePush(HookCase):
     def scan(self, repo, base, head="HEAD"):
         """The scan that CI runs."""
         return repo.run([sys.executable, "-m", "tools.foundation", "scan-range", base, head])
+
+    def test_a_bundle_goes_only_with_a_unit_that_an_owner_has_retired(self):
+        self.bundle(self.a, "old keys\n", "text")
+        self.a.ok("push", "-q", "origin", "main")
+        main = self.origin_head()
+        late = self.clone("late")
+        late.write("README.md", "an edit\n")
+        late.ok("commit", "-q", "--no-verify", "-am", "edit")
+        gone = (f"{SEALED}/human.age: deleted, and main still has it", f"{SEALED}/human.recipients: deleted")
+        for remove in (("rm", "-q", "-r", str(Path(SEALED).parent)), ("mv", f"{SEALED}/human.age", f"{SEALED}/old.age"),
+                       ("mv", str(Path(SEALED).parent), f"{Path(SEALED).parent}2")):
+            self.a.ok("checkout", "-q", "-B", "topic", main)
+            self.a.ok(*remove)
+            self.assertEqual(self.a.commit("Docs: tidy", "--no-verify").returncode, 0)
+            done = self.scan(self.a, main)
+            self.assertNotEqual(done.returncode, 0, remove)
+            self.assertIn(gone[0], done.stderr)
+            self.assertEqual(gone[1] in done.stderr, "old.age" not in remove[-1])
+        self.assertIn(gone[0], self.push(self.a).stderr)
+        policy = self.a.path / "policy.toml"
+        text = re.sub(r"(?m)^retired = .*\n", "", policy.read_text())
+        self.a.ok("checkout", "-q", "-B", "topic", main)
+        self.a.ok("rm", "-q", "-r", str(Path(SEALED).parent))
+        for retired, passes in ((f'"{UNIT}"', False), (f'["{UNIT}/inventory", "other"]', False), (f'["{UNIT}/human"]', True), (f'["{UNIT}"]', True)):
+            policy.write_text(text.replace("[keys]\n", f"[keys]\nretired = {retired}\n"))
+            self.assertEqual(self.a.commit("Retire a unit", "--no-verify", "-a", "--allow-empty").returncode, 0)
+            done = self.scan(self.a, main)
+            self.assertEqual(done.returncode == 0, passes, (retired, done.stderr))
+        self.a.ok("push", "-q", "--no-verify", "origin", "topic:main")  # it is gone from main now, which a branch from before does not undo
+        late.ok("fetch", "-q", "origin")
+        for merge in (False, True):
+            if merge:
+                late.ok("merge", "-q", "--no-edit", "origin/main")
+            self.assertEqual(self.scan(late, "origin/main").stderr, "")
+
+    def test_a_branch_that_lacks_a_new_bundle_of_main_has_deleted_nothing(self):
+        self.a.write("README.md", "an edit\n")
+        self.a.ok("commit", "-q", "--no-verify", "-am", "edit")
+        b = self.clone("b")
+        self.bundle(b, "old keys\n", "text")
+        b.ok("push", "-q", "--no-verify", "origin", "main")
+        self.a.ok("fetch", "-q", "origin")
+        self.assertEqual(self.scan(self.a, "origin/main").returncode, 0)
 
     def test_new_text_sealed_to_the_old_keys_and_merged_over_a_key_change_is_refused(self):
         self.bundle(self.a, "old keys\n", "text")

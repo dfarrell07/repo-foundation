@@ -42,7 +42,7 @@ committed, treat it as published: rotate it. Owner steps (keys, unlock, drill) a
 | `make lint` | `ruff check` (E, F, W, B, UP, S) on `tools/` and `tests/`, `shellcheck -S warning` on `.githooks/*` and `*.sh` | gate, CI (shellcheck is skipped locally when not installed) |
 | `make test` | the project's own tests in `tests/`; those of the engine and the guard run in repo-foundation, before a release | gate, CI |
 | commit-msg hook (`tools/foundation/scan.py`) | a secret-shaped value or a sealed word (a path into `unlocked/`, `private/`, `originals/`, an identity or key file, a word from policy.toml `[scan] words`) in a commit message | local commits only; the finding names the line, never the value |
-| pre-push hook, CI and `make scan-range` (`tools/foundation/history.py`) | the message, the added paths and the diff of every commit a push or pull request adds: a secret-shaped value or sealed word in a message, a path that policy.toml does not allow even if a later commit removed it, a private key or a token on any added line, a bundle's text that a removed key opens | before a push, and CI on the full history |
+| pre-push hook, CI and `make scan-range` (`tools/foundation/history.py`) | the message, the added paths and the diff of every commit a push or pull request adds: a secret-shaped value or sealed word in a message, a path that policy.toml does not allow even if a later commit removed it, a private key or a token on any added line, a bundle's text that a removed key opens, a bundle that is gone though no owner retired its {{ unit_word }} | before a push, and CI on the full history |
 | `make drift-rerender` | a shared file, or the shared block of one, that differs from a fresh render of the template at the pinned commit, even when `foundation.manifest` was rewritten by hand | CI |
 | `make lint-extra` | `actionlint` and `zizmor --offline` on the workflows, `gitleaks git` over the history | CI (locally on request; a missing tool is skipped) |
 | `All Checks Pass` | any of the checks above that CI runs: one job, the engine's checks before anything of the project is installed or run | CI; the one required branch-protection check |
@@ -67,7 +67,7 @@ the tools' pins (`requirements-audit.txt`, `-drift.txt`, `-lint.txt`) are shared
   panel adds it as a comment.
 - Loosening is, for example: a guard change that opens a way to sealed data, keys, the engine or a new host (to let through a command that was
   refused by mistake, harmless in every form that the new rule accepts, is a fix); a protection check or a scan that is dropped or finds less; anything under `.claude/` that gives an agent a
-  tool or a permission (settings, an agent, a command, a skill, a hook) or takes a deny rule away; in `policy.toml` a host in `[net] allow`, a looser `[files]` or `[spec]` list or a change to `[keys] owners`; a `*.recipients` file;
+  tool or a permission (settings, an agent, a command, a skill, a hook) or takes a deny rule away; in `policy.toml` a host in `[net] allow`, a looser `[files]` or `[spec]` list or a change to `[keys] owners` or `retired`; a `*.recipients` file;
   a sealed file that no owner says they sealed; another Python for the make targets; a wider permission or a secret for a workflow; a hook that
   only the project has; another template source; wider limits of an unattended run (`docs/runs.md`); this rule.
 - A pull request that moves `_commit` in `.copier-answers.yml` to a newer release of repo-foundation: what the release changes, in the project's own files

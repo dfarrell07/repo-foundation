@@ -4,8 +4,9 @@ The pre-commit hook checks what is staged; a commit made with --no-verify, on an
 reaches a push unchecked. This scans each commit a push or a pull request adds: its message (as the commit-msg hook does, and also
 the lines that start with `#`, which are published), the paths it adds or changes (policy.toml [files], so a protected path that was
 added and removed again inside the range still counts) and the lines its diff adds (a private key or a token is a hard failure
-anywhere). The name and message of a pushed tag are scanned as well. Not here: the size of a file and what is in sealed/, which
-`make check` looks at (the pre-commit hook for what is staged, CI for the tip). Standard library only."""
+anywhere). The name and message of a pushed tag are scanned as well, and a bundle that the range deletes is a problem. Not here: the
+size of a file and what is in sealed/, which `make check` looks at (the pre-commit hook for what is staged, CI for the tip). Standard
+library only."""
 
 import re
 import subprocess
@@ -76,6 +77,23 @@ def tags_of(root, rev):
         out.append((rev[:10], fields["tag"], message))
         rev = fields["object"]
     return out
+
+
+def lost_bundles(root, main, head, bases, retired=()):
+    """Problems for the ciphertexts and lists of keys that `main` has and the branch `head`, which left it at `bases`, has deleted or moved
+    away: the data opens from the history only for who knows that it was there. A unit goes when an owner has named it in policy.toml,
+    a file that no agent writes."""
+    def bundles(rev):
+        return {name for name in git(root, "ls-tree", "-r", "-z", "--name-only", rev).split("\0")
+                if re.fullmatch(r"[^/]+/[^/]+/sealed/[^/]+\.(?:age|recipients)", name)}
+
+    if not bases:  # a first push: there is nothing to compare with
+        return []
+    lost = bundles(main) & set().union(*map(bundles, bases)) - bundles(head)
+    return [f"{name}: deleted, and main still has it: bring it back, or an owner who retires the unit adds \"{unit}\" to [keys] retired "
+            "in policy.toml in the same pull request"
+            for name in sorted(lost) for _, unit, _, file in [name.split("/")]
+            if not {unit, f"{unit}/{file.rpartition('.')[0]}"} & set(retired)]
 
 
 def scan_range(root, base, head, words=(), files_policy=None, exclude_remote=None):

@@ -35,3 +35,5 @@ allow = []
 [keys]
 # Owners who each need a primary key in the human and inventory bundles (lowercase letters; set from the `owners` question, empty until named).
 owners = [{% for o in owners.split(',') | map('trim') | reject('equalto', '') %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+# Units that an owner has retired, or single bundles ("cabin/inventory"): only these may be deleted; CI refuses any other bundle that is gone.
+retired = []

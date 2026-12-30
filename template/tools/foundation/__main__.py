@@ -21,6 +21,14 @@ def owners(root=ROOT):
     return found
 
 
+def retired_units(root=ROOT):
+    """policy.toml [keys] retired, a list that an owner writes: the units, or single bundles (`unit/inventory`), that may go."""
+    found = policy.load(Path(root) / "policy.toml").get("keys", {}).get("retired", [])
+    if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
+        raise seal.SealError('policy.toml [keys] retired is a list of names: ["cabin", "barn/inventory"]')
+    return found
+
+
 def unit_dir(root, unit):
     """The folder of one unit. The name is optional when exactly one unit exists."""
     base = Path(root) / seal.units_dir(root)
@@ -85,6 +93,7 @@ def report_range(base, head, main, remote=None):
         problems = history.scan_range(ROOT, base, head, scan_words(), policy.load(ROOT / "policy.toml")["files"], remote)
         touched = history.commits(ROOT, base, head, remote, seal.BUNDLE_FILES)
         problems += seal.stale_bundles(ROOT, main, touched, head)
+        problems += history.lost_bundles(ROOT, main, head, seal.merge_bases(ROOT, main, head), retired_units())
     except (history.HistoryError, seal.SealError) as e:
         problems = [f"cannot scan the range: {e}"]
     if problems:
