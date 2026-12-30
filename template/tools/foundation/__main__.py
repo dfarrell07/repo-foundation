@@ -166,20 +166,6 @@ def cmd_drift_rerender(_args):
     return 1 if problems else 0
 
 
-def cmd_foundation_update(args):
-    """Take a release of repo-foundation into the working tree."""
-    done = drift.update(ROOT, args.ref)
-    print("foundation-update: done. Review `git diff`, run make gate, commit.")
-    if done.kept:
-        print(f"Kept, since the project changed the same lines (the release's change to them follows): {', '.join(done.kept)}")
-        print(done.diff)
-    for rel in done.dropped:
-        print(f"the project's edit of {rel} was dropped")
-    for problem in done.problems:
-        print(f"to fix, by taking the release's version: {problem}", file=sys.stderr)
-    return 1 if done.problems else 0
-
-
 def cmd_scan_message(args):
     """The commit-msg hook: refuse a message that holds a secret-shaped value or a sealed word (never printing the value)."""
     words = scan_words()
@@ -499,7 +485,6 @@ def main(argv=None):
         push.add_argument(argument, nargs="?")
     command("scan-range", cmd_scan_range, "base", "head")
     command("drift-rerender", cmd_drift_rerender)
-    command("foundation-update", cmd_foundation_update, "--ref")
     command("backup", cmd_backup, "dest")
     command("verify-backup", cmd_verify_backup, "dest")
     command("add-yubikey", cmd_add_yubikey, "owner", "kind")

@@ -1381,7 +1381,7 @@ class Bundles(unittest.TestCase):
             seal.refuse_unreviewed_engine(self.house)
 
     def test_the_copier_answers_file_counts_as_an_engine_file(self):
-        """`_src_path` and `_commit` there feed `make foundation-update` (copier update --trust), which runs the template's code."""
+        """`_src_path` and `_commit` there say what `make drift-rerender` renders with copier --trust."""
         git = self.git_checkout()
         (self.tmp / ".copier-answers.yml").write_text("_commit: v1\n_src_path: https://example.invalid/t\n")
         git("add", ".copier-answers.yml")
@@ -2714,74 +2714,6 @@ class Drift(unittest.TestCase):
             for ref in older + fine:
                 with self.subTest(pinned=pinned, ref=ref):
                     self.assertEqual(drift.descends(str(repo), pinned, ref), ref in fine)
-
-    def test_update_checks_the_source_before_copier_runs_it_with_trust(self):
-        self.git("init", "-q")
-        answers = self.root / ".copier-answers.yml"
-        for text in ("_src_path: /tmp/elsewhere\n_commit: v0.5.0\n", "_src_path: https://example.org/o/r\n_commit: v0.5.0\n",
-                     "_commit: v0.5.0\n", f"_src_path: {SOURCE}\n"):
-            answers.write_text(text)
-            ran = []
-
-            def fake(cmd, ran=ran, **kwargs):
-                ran.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-
-            with self.subTest(text=text), mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": ""}), \
-                    mock.patch.object(drift.subprocess, "run", fake), self.assertRaises(seal.SealError):
-                drift.update(self.root)
-            self.assertFalse([c for c in ran if "copier" in c], ran)
-
-    def run_update(self, ref=None):
-        """update() with copier faked (every other command runs): the copier commands it would have run, and what it raised."""
-        ran, real = [], subprocess.run
-
-        def fake(cmd, **kwargs):
-            if "copier" not in cmd:
-                return real(cmd, **kwargs)
-            ran.append(cmd)
-            if "copy" in cmd:  # the render of the pinned release, before the update
-                Path(cmd[-1]).mkdir()
-            return subprocess.CompletedProcess(cmd, "update" in cmd, "", "")
-
-        with mock.patch.dict(os.environ, {"CI": ""}), mock.patch.object(drift.subprocess, "run", fake):
-            try:
-                drift.update(self.root, ref)
-            except seal.SealError as err:
-                return ran, str(err)
-        return ran, ""
-
-    def committed_answers(self, src, commit="v0.5.0"):
-        (self.root / ".copier-answers.yml").write_text(f"_src_path: {src}\n_commit: {commit}\n")
-        self.git("init", "-q")
-        self.commit_all()
-
-    def test_update_refuses_a_bad_ref_and_runs_copier_for_a_described_pin(self):
-        self.committed_answers(SOURCE, "v0.5.1-4-gabc1234")
-        for bad in ("-x", "a b"):
-            with self.subTest(ref=bad):
-                ran, raised = self.run_update(bad)
-                self.assertEqual(ran, [])
-                self.assertIn("not a plain commit", raised)
-        repo, (_, _, new) = self.template_repo()
-        self.committed_answers(repo, f"v0.5.0-1-g{new[:7]}")
-        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(repo)}):
-            ran, raised = self.run_update("main")
-            self.assertEqual([c[-2:] for c in ran if "update" in c], [["--vcs-ref", "main"]], raised)
-            ran, raised = self.run_update("v0.4.0")
-            self.assertEqual(ran, [])
-            self.assertIn("is not shown to be newer than the pinned", raised)
-            ran, raised = self.run_update()  # the newest release is held to the same rule: here v0.5.0, older than the pin
-            self.assertEqual(ran, [])
-            self.assertIn("v0.5.0 is not shown to be newer than the pinned", raised)
-            for tag in ("v0.10.0", "v1.0.0rc1", "other"):
-                self.git("tag", tag, at=repo)
-            ran, raised = self.run_update()
-            self.assertEqual([c[-2:] for c in ran if "update" in c], [["--vcs-ref", "v0.10.0"]], raised)
-            (self.root / "unsaved").write_text("x\n")
-            ran, raised = self.run_update("main")
-            self.assertEqual(ran, [])
-            self.assertIn("needs a clean working tree", raised)
 
     def test_the_pin_needs_an_origin_main_to_compare_with_but_for_an_adoption(self):
         for ci, files, said in (("true", None, "origin/main is not here"), ("", None, ""), ("true", {"README": "x\n"}, ""),

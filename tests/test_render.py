@@ -531,7 +531,7 @@ class Render(unittest.TestCase):
         own.chmod(0o644)
         sh(["make", "install-git"], clone)
         self.assertTrue(os.access(own, os.X_OK))  # a hook the project added
-        self.assertEqual(sh(["git", "status", "--porcelain"], clone).stdout, "")  # seal, unlock and foundation-update need this
+        self.assertEqual(sh(["git", "status", "--porcelain"], clone).stdout, "")  # seal and unlock need this
 
     def test_pre_commit_drift_check_reads_what_is_staged(self):
         dest = self.hook_project()
@@ -754,7 +754,7 @@ class Render(unittest.TestCase):
             (dest / f"{name}.py").write_text(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n")
         (dest / "pip.py").write_text((dest / "yaml.py").read_text())
         for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"], ["make", "drift-rerender"],
-                    ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread' && make foundation-update V=v0.0.1"]):
+                    ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread'"]):
             done = self.hermetic(cmd, dest, check=False)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
@@ -822,9 +822,9 @@ class Render(unittest.TestCase):
         lock.write_text("")
         self.hermetic(["make", "install-git"], dest)
 
-    def test_copier_is_installed_when_an_update_or_a_new_render_needs_it(self):
+    def test_copier_is_installed_when_a_new_render_needs_it(self):
         dest = self.copy("demo", project_name="demo")
-        for target, needed in (("install", False), ("drift-rerender", True), ("foundation-update", True)):
+        for target, needed in (("install", False), ("drift-rerender", True)):
             self.assertEqual("requirements-drift.txt" in sh(["make", "-n", target], dest).stdout, needed, target)
 
     def test_install_refuses_an_old_python_with_a_clear_message(self):
@@ -1163,7 +1163,13 @@ class Render(unittest.TestCase):
         (dest / "foundation.manifest").write_text(old)  # a manifest of an older release has no comment line
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
-    def test_foundation_update_refuses_a_dirty_tree_and_then_brings_the_release_into_the_projects_files_too(self):
+    def take(self, dest, release):
+        """Update a checkout as update_projects.py does it; what it prints there."""
+        code = "import sys, updating\ndone = updating.update(*sys.argv[1:])\nprint(done.kept, done.diff, *done.dropped, sep='\\n')"
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "scripts")}):
+            return sh([sys.executable, "-c", code, str(dest), release], dest).stdout
+
+    def test_an_update_brings_the_release_into_the_projects_files_too(self):
         dest = self.copy("demo", project_name="demo")
         for name in ("policy.toml", ".gitignore"):
             (dest / name).write_text((dest / name).read_text() + "# mine\n")
@@ -1171,11 +1177,6 @@ class Render(unittest.TestCase):
         settings.write_text(settings.read_text().replace('"deny"', '"allow": ["Bash(ls:*)"], "deny"'))
         sh(["git", "add", "-A"], dest)
         sh(["git", "commit", "-qm", "init"], dest)
-        (dest / "notes.md").write_text("dirty\n")
-        dirty = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(dirty.returncode, 0)
-        self.assertIn("clean", dirty.stderr)
-        (dest / "notes.md").unlink()
         template = self.tpl / "template"
         for name, old, new in (("tools/foundation/seal.py", '"""', '# new\n"""'), ("Makefile.jinja", "include", "# new\ninclude"),
                                (".gitignore", "# foundation: end", "/new\n# foundation: end"),
@@ -1185,7 +1186,7 @@ class Render(unittest.TestCase):
             (template / name).write_text(text.replace(old, new, 1) + ("# last\n" if name == "policy.toml.jinja" else ""))
         sh(["git", "commit", "-qam", "change"], self.tpl)
         sh(["git", "tag", "v0.0.2"], self.tpl)
-        done = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest)
+        said = self.take(dest, "v0.0.2")
         self.assertIn("# new", (dest / "tools" / "foundation" / "seal.py").read_text())
         self.assertIn("# new", (dest / "Makefile").read_text())
         ignored = (dest / ".gitignore").read_text()
@@ -1195,12 +1196,12 @@ class Render(unittest.TestCase):
         self.assertTrue("Bash(make new:*)" in permissions["deny"] and "Bash(make seal:*)" not in permissions["deny"], permissions)
         policy = (dest / "policy.toml").read_text()  # both changed the same line: the project's stays, the other is shown
         self.assertTrue(policy.endswith("# mine\n") and "# new" not in policy, policy)
-        self.assertIn("follows): policy.toml\n", done.stdout)
-        self.assertIn("\n+# last\n", done.stdout)
+        self.assertIn("['policy.toml']\n", said)
+        self.assertIn("\n+# last\n", said)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         self.assertEqual((dest / "foundation.manifest").read_text().splitlines()[0], "# template: v0.0.2")
 
-    def test_foundation_update_puts_an_edited_shared_file_back_also_at_the_same_release(self):
+    def test_an_update_puts_an_edited_shared_file_back_also_at_the_same_release(self):
         dest, outside = self.copy("demo", project_name="demo"), self.tmp / "outside"
         fresh = {path: (dest / path).read_bytes() for path in ("docs/runs.md", ".githooks/pre-push", "ruff.toml", "tools/foundation/seal.py")}
         outside.write_text("mine\n")
@@ -1214,10 +1215,8 @@ class Render(unittest.TestCase):
             sh(["sh", "-c", ".githooks/manifest update --force; git add -A && git commit --allow-empty -qm spoil"], dest)
 
         def update(release):
-            done = sh(["make", "foundation-update", f"V={release}", f"PY={sys.executable}"], dest)
-            for path in (".githooks/pre-push", "docs/runs.md", "ruff.toml", "tools/foundation/seal.py"):
-                self.assertIn(f"the project's edit of {path} was dropped\n", done.stdout)
-            self.assertEqual(done.stdout.count("was dropped"), 4)
+            said = self.take(dest, release).splitlines()
+            self.assertEqual(sorted(said[-4:]), [".githooks/pre-push", "docs/runs.md", "ruff.toml", "tools/foundation/seal.py"])
             for path, text in fresh.items():
                 self.assertEqual((dest / path).read_bytes(), text)
             self.assertEqual(outside.read_text(), "mine\n")

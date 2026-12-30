@@ -255,6 +255,14 @@ class UpdateProjects(unittest.TestCase):
         self.edit_pulls(state="closed")  # by a person who wants the edit
         self.assertNotIn("opened", self.run_script(code=1))
 
+    def test_one_project_can_be_named(self):
+        for name in ("one", "two"):
+            self.project(name)
+        self.release("v0.0.2", {"docs/runs.md": "two"})
+        self.assertIn("me/two: opened", self.run_script("--repo", "me/two"))
+        self.assertEqual([p["repo"] for p in self.pulls()], ["me/two"])
+        self.assertIn("there is no repository me/three", self.run_script("--repo", "me/three", code=1))
+
     def test_a_release_that_a_newer_one_mends_goes_no_further_than_the_first_projects(self):
         self.project("demo")
         one = self.project("one", topics=["foundation-first"])

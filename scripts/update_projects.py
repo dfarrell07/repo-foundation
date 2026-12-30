@@ -1,12 +1,12 @@
 """Open an update pull request in every project that was made from this template and lacks its newest release.
 
-    make update-projects [DRY_RUN=1]
+    make update-projects [DRY_RUN=1] [REPO=<owner/name>]
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
-template, so a new project needs no entry anywhere. It works in a fresh clone of each in a temporary folder, touches no checkout on this
-machine, runs no code of the project and merges nothing. In each project it
+template, so a new project needs no entry anywhere; REPO= names one, also of another account. It works in a fresh clone of each in a
+temporary folder, touches no checkout on this machine, runs no code of the project and merges nothing. In each project it
 - compares the shared files with the release that the project names, and opens a pull request that puts back what somebody edited;
-- opens a pull request foundation-vX.Y.Z that does what `make foundation-update` would. The projects with the GitHub topic foundation-first
+- opens a pull request foundation-vX.Y.Z with it. The projects with the GitHub topic foundation-first
   get it first, the others once all of those have merged it: a release that a newer one mends goes no further than the first ones;
 - makes that pull request again when it no longer merges, and closes it for the next release's, both only while nobody changed its branch.
   One that a person closed without a merge is not opened again, and one that is open for more than two days is named.
@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
 
 import first_move  # noqa: E402
+import updating  # noqa: E402
 from foundation import drift  # noqa: E402
 
 TEMPLATE = drift.template()
@@ -95,7 +96,10 @@ def releases(template):
     return tags
 
 
-def repositories():
+def repositories(only=None):
+    if only:
+        yield api(f"repos/{only}") or sys.exit(f"update-projects: there is no repository {only}")
+        return
     page = 1
     while repos := api(f"user/repos?affiliation=owner&per_page=100&page={page}"):
         yield from (r for r in repos if not r["archived"] and not r["fork"])
@@ -227,15 +231,15 @@ def has(template, pinned, release):
 
 
 def take(root, release, changed=()):
-    """Update the clone at `root`: what drift.update says, what the one move of an old project leaves to look over, and which of its files
-    name what is gone."""
+    """Update the clone at `root`: what updating.update says, what the one move of an old project leaves to look over, and which of its
+    files name what is gone."""
     moved, names = [], []
 
     def carry_over(*folders):
         done = first_move.carry_over(*folders, moved)
         names.extend(gone(*folders))
         return done
-    return drift.update(root, release, carry_over, changed), moved, names
+    return updating.update(root, release, carry_over, changed), moved, names
 
 
 def offer(root, repo, answers, template, release, pull, dry_run):
@@ -305,6 +309,7 @@ def look_after(root, repo, answers, template, release, edited, dry_run):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="do everything but the push and the pull request")
+    parser.add_argument("--repo", help="only this one (owner/name)")
     args = parser.parse_args(argv)
     found = failed = behind = opened = 0
     first = {}  # the commit that each project with the topic names; "" while it cannot be read, so the others wait
@@ -315,7 +320,7 @@ def main(argv=None):
             template = Path(tmp) / "template"
             run("git", "clone", "--quiet", "--bare", TEMPLATE, str(template))
             tags = releases(template)
-            for n, repo in enumerate(sorted(repositories(), key=lambda repo: FIRST not in repo["topics"])):
+            for n, repo in enumerate(sorted(repositories(args.repo), key=lambda repo: FIRST not in repo["topics"])):
                 name, leads = repo["full_name"], FIRST in repo["topics"]
                 try:
                     if leads:
@@ -348,7 +353,7 @@ def main(argv=None):
                     print(f"{name}: {type(e).__name__}: {e}", file=sys.stderr)
             for line, awaited in stale:
                 print(line + (f"; projects that wait for it: {behind}" if awaited and behind else ""))
-            if opened and not first:
+            if opened and not first and not args.repo:
                 print(f"no project has the GitHub topic {FIRST}, so nobody tries a release before the others get it")
             if not found and not first:
                 raise UpdateError(f"no repository of this account was made from {TEMPLATE}")

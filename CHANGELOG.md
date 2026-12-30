@@ -6,7 +6,7 @@ What a project adopting a release has to look at; newest first. A release that c
 
 Releases now arrive as pull requests that `make update-projects` in repo-foundation opens: first in the projects with the GitHub topic
 `foundation-first`, in the others once those have merged it. They need no edit by hand. Take this one that way too, not
-with `make foundation-update`: only the script can split the files that a project owned whole. The pull request lists what to look over.
+with the old `make foundation-update`, which this release removes: a project no longer updates itself. The pull request lists what to look over.
 
 To do, only where it applies:
 - `.foundation-paths` is gone: a shared file is where the template has it. The update moves each back; correct the project's links to it.
@@ -31,8 +31,7 @@ To do, only where it applies:
 - `requirements-dev.in` is new: before the first `make lock-deps`, write into it whatever else the project's `requirements-dev.txt` pins.
 - Where `make drift` names a hook that is not executable, which git skips without a word: `make install-git`.
 
-An update puts back a shared file or block that a project edited and says "the project's edit of X was dropped". `make foundation-update V=<the
-release that the project has>` does only this.
+An update puts back a shared file or block that a project edited and says "the project's edit of X was dropped".
 
 On each computer `make check` warns while the git hooks are not installed, or while a project with sealed data finds no `scan-words`, and
 where `private_files` is true says how many files in folders named `private` or `originals` are ignored by Git, so in no commit. `make update-projects` compares the shared files on
@@ -59,8 +58,8 @@ What moved:
   merge; without it, the account that the repository belongs to.
 - `foundation.mk` has `help`, `install`, `check` and `test` too. The `Makefile`
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.
-- `make install` no longer installs copier: `make foundation-update` and `make drift-rerender` do it when they need it, into
-  `.venv/copier`, so that the gate never runs with its packages.
+- `make install` no longer installs copier: `make drift-rerender` does it when it needs it, into `.venv/copier`, so that the
+  gate never runs with its packages.
 - In a git worktree without a `.venv`, `make gate` and every other target but the sealing ones use the main checkout's.
   With one, the git hooks take it too, as make does. The path of the main checkout may hold a space.
 - `SECURITY.md`, `CLAUDE.md`, `requirements-lint.txt` and `requirements-audit.txt` are shared files. The two `.in` files are gone.

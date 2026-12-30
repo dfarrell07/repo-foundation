@@ -38,7 +38,7 @@ free account has no such rules for a private repository.
 
 Shared files are listed in the generated `.foundation-managed` and hashed in `foundation.manifest`. Change them here: an edit in a project
 fails its CI, and the next update drops it. The files under `_skip_if_exists` in [copier.yml](copier.yml) belong to the project. Those
-that the template has a part in are split, so that no release needs an edit by hand ([owned.py](template/tools/foundation/owned.py)):
+that the template has a part in are split, so that no release needs an edit by hand ([updating.py](scripts/updating.py)):
 
 | File | The template's part | The project's part |
 | --- | --- | --- |
@@ -82,6 +82,4 @@ It runs none of the projects' code. Run it from a clone of its own at the newest
 before it is released:
 `git fetch -q --tags && git checkout -q $(git describe --tags --abbrev=0 --match 'v*' origin/main) && make -s install update-projects`.
 
-By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z`. With the release that the project has, it only puts edited
-shared files back. A project at v0.5.8 or older takes the pull request instead: only the script can split its files
-(`scripts/first_move.py`).
+For one project, also one of another account: `make update-projects REPO=<owner/name>`. No project updates itself.

@@ -9,9 +9,10 @@ calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does
 
 ## What is refused, and what to do instead
 
-The guard refuses `make {% if sealed %}seal|reseal|unlock|lock|approve|approve-trust|add-yubikey|add-keys|recovery-key|remove-key|{% endif %}foundation-update`
-and `python3 -m tools.foundation`, in any spelling. These are for a person at a terminal{% if sealed %} (`docs/keys-runbook.md`){% endif %}. The rest:
-
+{% if sealed %}The guard refuses `make seal|reseal|unlock|lock|approve|approve-trust|add-yubikey|add-keys|recovery-key|remove-key`
+and `python3 -m tools.foundation`, in any spelling. These are for a person at a terminal (`docs/keys-runbook.md`). The rest:
+{% else %}The guard refuses `python3 -m tools.foundation`, in any spelling: `make check` and `make scan-range` run it. The rest:
+{% endif %}
 | Refused | Instead |
 | --- | --- |
 | {% if sealed %}`{{ units_dir }}/*/unlocked/**`, and any{% else %}Any{% endif %} path with a folder `unlocked`, `private` or `originals`, here, in another worktree, in a copy or behind a link; a file named `identity*`, `*.key` or `*.pem`; `~/.config/{{ project_name }}`, `~/.config/foundation` | Nothing: they are for a person.{% if sealed %} `{{ units_dir }}/*/sealed/*.age` may be read, it is ciphertext{% endif %} |

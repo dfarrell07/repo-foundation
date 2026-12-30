@@ -139,7 +139,7 @@ def main(words):
     (root / ".git" / "new-project").unlink()
     print(f"{repo['full_name']} is ready, in {root}.", *in_words(root), sep="\n")
     if owner:
-        print(f"make update-projects looks only through the repositories of {login}: updates of this one are taken by hand.")
+        print(f"make update-projects looks only through the repositories of {login}: for this one add REPO={repo['full_name']}.")
     if (root / "docs" / "keys-runbook.md").exists():
         print('Before the first sealed file, a person at the computer: docs/keys-runbook.md, "First setup".')
 

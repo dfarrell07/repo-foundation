@@ -803,7 +803,7 @@ class Shell(GuardCase):
         "git checkout HEAD~1 -- .githooks", "echo x > tools/foundation/scan.py", "cp x tools/foundation/history.py",
         "cd .githooks && cp /tmp/x pre-push",
         "sed -n 'p;w .claude/x' a", "git commit -m x -- private/a",
-        "make foundation-update V=v0.3.0", "make remove-key KEY=age1abc", "gmake foundation-update",
+        "make remove-key KEY=age1abc", "gmake approve",
         "python3 -I -P tools/foundation/launch.py tools.foundation seal human", "python3 tools/foundation/launch.py tools.foundation remove-key x",
         "git -C . commit -n -m x", "git -C . commit --no-verify -m x", "git -c user.name=x commit -n -m x", "git -C . checkout HEAD~1 -- .claude",
         "git --git-dir=.git checkout old -- .claude/settings.json", "git -C . restore --source=HEAD~1 .githooks",

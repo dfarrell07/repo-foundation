@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template" / "tools"))
 
+import updating  # noqa: E402
 from foundation import drift, owned, policy  # noqa: E402
 
 FILES = re.compile(r"(?:^# Globs.*\n(?:^#.*\n)*)?^[ \t]*\[ *files *\][ \t]*(?:#.*)?\n(?:(?![ \t]*\[).*\n)*", re.MULTILINE)
@@ -35,9 +36,9 @@ def to_do(changelog):
 
 
 def carry_over(root, old, new, notes):
-    """owned.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""
+    """updating.carry_over, after the template's old text is out of the project's files. `notes` takes what somebody should look over."""
     if owned.block(old / "AGENTS.md"):
-        return owned.carry_over(root, old, new)
+        return updating.carry_over(root, old, new)
     move_back(root, notes)
     if old == new:  # a repair at the pinned release: there is nothing to move
         return [], []
@@ -59,12 +60,12 @@ def carry_over(root, old, new, notes):
         text, before = own(*(path.read_text() for path in (mine, was, now)), notes)
         mine.write_text(text)
         was.write_text(before)
-    taken, kept = owned.carry_over(root, old, new)
+    taken, kept = updating.carry_over(root, old, new)
     return sorted({*taken, *changed} - set(kept)), kept
 
 
 def move_back(root, notes):
-    """`.foundation-paths` let a project keep a shared file elsewhere. drift.restore writes it where every project has it."""
+    """`.foundation-paths` let a project keep a shared file elsewhere. updating.restore writes it where every project has it."""
     for line in drift.listed(root, ".foundation-paths"):
         rel, *to = line.split("#")[0].split()[:2]
         if to and root.resolve() in (root / to[0]).resolve().parents:

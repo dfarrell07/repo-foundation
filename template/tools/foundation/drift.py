@@ -5,12 +5,10 @@ person who edits a shared file and runs `sh .githooks/manifest update --force` p
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import NamedTuple
 
 from . import owned
 from .seal import SealError
@@ -71,23 +69,6 @@ def compare(root, fresh):
             problems.append(f"{rel}: its shared block differs from the template at the pinned commit"
                             + (" (it needs both marker lines, `foundation: shared` and `foundation: end`)" if lost else ""))
     return problems
-
-
-def restore(root, fresh):
-    """Put the template's copy in the place of each shared file that is missing here or differs, and hash them again. What cannot be written
-    inside the checkout stays, and `compare` names it."""
-    top = Path(root).resolve()
-    for rel in [".foundation-managed", *listed(fresh, ".foundation-managed")]:
-        mine, theirs = Path(root) / rel, Path(fresh) / rel
-        if not theirs.is_file() or mine.is_dir() or mine.is_file() and mine.read_bytes() == theirs.read_bytes():
-            continue
-        if top not in (mine.parent.resolve(), *mine.parent.resolve().parents):
-            continue
-        mine.parent.mkdir(parents=True, exist_ok=True)
-        mine.unlink(missing_ok=True)
-        shutil.copy(theirs, mine)
-    if not compare(root, fresh):  # so the script that runs is the template's own
-        subprocess.run(["sh", ".githooks/manifest", "update", "--force"], cwd=root, capture_output=True, check=False)
 
 
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
@@ -168,19 +149,6 @@ def clone_url(src):
     return f"https://github.com/{src[3:]}.git" if src.startswith("gh:") else src
 
 
-def newest_release(src):
-    """The highest tag vX.Y.Z of the template repository, which copier takes when no release is named."""
-    try:
-        done = subprocess.run(["git", "ls-remote", "--tags", "--refs", "--", clone_url(src)], capture_output=True, text=True, check=True,
-                              timeout=60)
-    except (OSError, subprocess.SubprocessError) as err:
-        raise SealError(f"foundation-update: cannot read the releases of {src} ({type(err).__name__})") from None
-    tags = re.findall(r"\trefs/tags/v(\d+)\.(\d+)\.(\d+)$", done.stdout, re.MULTILINE)
-    if not tags:
-        raise SealError(f"foundation-update: {src} has no release tag vX.Y.Z")
-    return "v" + ".".join(max(tags, key=lambda tag: tuple(map(int, tag))))
-
-
 def descends(src, *refs):
     """Whether each of `refs` is the one before it or a descendant of it in the template repository (a clone of `src`; HEAD is its main
     branch). False also when that cannot be shown (no network, an unknown ref)."""
@@ -192,56 +160,3 @@ def descends(src, *refs):
         except (OSError, subprocess.SubprocessError):
             return False
     return True
-
-
-class Update(NamedTuple):
-    problems: list  # shared files that do not match the release
-    taken: list  # files of the project that took the release's change
-    kept: list  # files of the project that changed the same lines and stay as they are
-    diff: str  # what the release changed in these (the template's text only)
-    dropped: list  # shared files and blocks that the project had edited: they are the release's again, or gone with it
-
-
-def update(root, ref=None, carry_over=owned.carry_over, changed=()):
-    """`copier update` to `ref`, or to the newest release, on a clean tree, then the release's part in the files that copier leaves alone
-    (owned.py). A shared file is the release's afterwards, whatever the project had changed in it; with the pinned release as `ref` and no
-    `changed` answers (`question=answer`) that is all that happens. It changes the working tree only: review it and commit it yourself."""
-    answers = read_answers(root)  # copier runs the source's code (--trust): check it, and the ref, before anything is run
-    src, pinned = answers.get("_src_path"), answers.get("_commit")
-    check_source(src, pinned)
-    if ref:
-        check_source(src, ref)
-    status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
-    if status.returncode or status.stdout.strip():
-        raise SealError("foundation-update needs a clean working tree (git status): commit or stash first")
-    if (Path(root) / "foundation.manifest").is_symlink():  # the template's task writes to it
-        raise SealError("foundation-update: foundation.manifest is a symlink")
-    ref = ref or newest_release(src)
-    if not descends(src, pinned, ref):  # an older release would bring back its guard and seal code, and their holes
-        raise SealError(f"foundation-update: {ref} is not shown to be newer than the pinned {pinned} in the template repository (which "
-                        "must be reachable); refusing a possible downgrade of the guard and the engine")
-    with tempfile.TemporaryDirectory() as tmp:
-        new = old = fresh_render(root, Path(tmp) / "old")
-        edited = {rel: mine.read_bytes() if mine.is_file() else None for rel in listed(old, ".foundation-managed")
-                  if not (mine := Path(root) / rel).is_file() or mine.read_bytes() != (old / rel).read_bytes()}
-        blocks = {rel: found for rel in owned.BLOCKS if (found := owned.block(Path(root) / rel)) not in (None, owned.block(old / rel))}
-        removed = [p for p in (str(f.relative_to(old)) for f in old.rglob("*") if f.is_file()) if not os.path.lexists(Path(root) / p)]
-        cmd = [*COPIER, "update", "--trust", "--defaults", "--conflict", "inline", "--vcs-ref", ref, *(f"-d{a}" for a in changed)]
-        if ref != pinned or changed:
-            if subprocess.run(cmd, cwd=root, check=False).returncode:
-                raise SealError("copier update failed (is copier installed? pip install --require-hashes -r requirements-drift.txt)")
-            new = fresh_render(root, Path(tmp) / "new")
-        needed = {*listed(new, ".foundation-managed"), *owned.BLOCKS, owned.SETTINGS}
-        for rel in removed:  # copier writes a file of the project's own again that the project removed
-            if rel not in needed:
-                (Path(root) / rel).unlink(missing_ok=True)
-        taken, kept = carry_over(root, old, new)
-        diff = "".join(subprocess.run(["git", "diff", "--no-index", "--no-prefix", "--", f"old/{rel}", f"new/{rel}"], cwd=tmp, check=False,
-                                      capture_output=True, text=True).stdout for rel in kept if not rel.endswith(".txt"))
-        restore(root, new)
-        dropped = [rel for rel, text in edited.items()
-                   if (text != (new / rel).read_bytes() if rel in listed(new, ".foundation-managed")
-                       else text is not None and not (Path(root) / rel).is_file())]
-        dropped += [f"{rel} (inside its shared block)" for rel, text in blocks.items()
-                    if text != owned.block(new / rel) == owned.block(Path(root) / rel)]
-        return Update(compare(root, new), taken, kept, diff, dropped)

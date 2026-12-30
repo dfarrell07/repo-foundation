@@ -2,13 +2,19 @@
 
 import importlib.util
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tests.test_render import COPIER, git_init, sh, snapshot_template
+from tests.test_render import COPIER, ROOT, git_init, sh, snapshot_template
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import updating  # noqa: E402
 
 
 class Owned(unittest.TestCase):
@@ -104,28 +110,61 @@ class Owned(unittest.TestCase):
         old, new = settings(["a", "gone"], "guard 1"), settings(["a", "new"], "guard 2", allow=["Bash(*)"])
         mine = settings(["mine", "gone", "a"], "guard 1", allow=["Bash(ls:*)"])
         mine["hooks"]["Stop"] = [{"hooks": [{"command": "mine"}]}]
-        text = self.owned.with_settings(json.dumps(mine), json.dumps(old), json.dumps(new))
+        text = updating.with_settings(json.dumps(mine), json.dumps(old), json.dumps(new))
         found = json.loads(text)
         self.assertEqual(found["permissions"], {"deny": ["mine", "a", "new"], "allow": ["Bash(ls:*)"]})  # never a permission
         self.assertEqual(found["hooks"], {**new["hooks"], "Stop": mine["hooks"]["Stop"]})
-        self.assertEqual(self.owned.with_settings(text, json.dumps(new), json.dumps(new)), text)
-        self.assertEqual(json.loads(self.owned.with_settings("{}", json.dumps(old), json.dumps(new))),
+        self.assertEqual(updating.with_settings(text, json.dumps(new), json.dumps(new)), text)
+        self.assertEqual(json.loads(updating.with_settings("{}", json.dumps(old), json.dumps(new))),
                          {"permissions": {"deny": ["a", "new"]}, "hooks": new["hooks"]})
 
     def test_an_update_replaces_the_marked_block_and_keeps_the_rest(self):
         for name in self.owned.BLOCKS:
             now, shared = (self.dest / name).read_text(), self.owned.block(self.dest / name)
             mine = "above\n" + shared.replace("\n", "\nonce in the block\n", 1) + "below\n"
-            self.assertEqual(self.owned.with_block(mine, now, now), f"above\n{shared}below\n")
-            self.assertEqual(self.owned.with_block("mine\n", now, now), f"{now}\nmine\n")  # no block: the project's own lines come last
+            self.assertEqual(updating.with_block(mine, now, now), f"above\n{shared}below\n")
+            self.assertEqual(updating.with_block("mine\n", now, now), f"{now}\nmine\n")  # no block: the project's own lines come last
 
             first, *_, last = shared.splitlines(keepends=True)
             newer = now.replace(last, "newer\n" + last)
             endless = "above\n" + shared.removesuffix(last) + "below\n"
-            self.assertEqual(self.owned.with_block(endless, now, newer), "above\n" + shared.replace(last, "newer\n" + last) + "below\n")
+            self.assertEqual(updating.with_block(endless, now, newer), "above\n" + shared.replace(last, "newer\n" + last) + "below\n")
             for unclear in (endless.replace(first, first + "mine\n"), "above\n" + shared.removeprefix(first)):
                 with self.assertRaises(ValueError):  # not the rules a second time
-                    self.owned.with_block(unclear, now, newer)
+                    updating.with_block(unclear, now, newer)
+
+    def update(self, source, pinned, ref):
+        """The copier commands that an update runs, each faked, and why it was refused."""
+        ran, real = [], subprocess.run
+        (self.tmp / ".copier-answers.yml").write_text(f"_src_path: {source}\n_commit: {pinned}\n")
+
+        def fake(cmd, **kwargs):
+            if "copier" not in cmd:
+                return real(cmd, **kwargs)
+            ran.append(cmd)
+            if "copy" in cmd:  # the render of the pinned release, before the update
+                Path(cmd[-1]).mkdir()
+            return subprocess.CompletedProcess(cmd, "update" in cmd, "", "")
+
+        with mock.patch.dict(os.environ, {"FOUNDATION_DRIFT_SOURCE": str(self.dest.parent / "tpl")}), \
+                mock.patch.object(updating.subprocess, "run", fake), self.assertRaises(updating.drift.SealError) as refused:
+            updating.update(self.tmp, ref)
+        return ran, str(refused.exception)
+
+    def test_an_update_checks_the_source_and_the_release_before_copier_runs_the_template_with_trust(self):
+        tpl = self.dest.parent / "tpl"
+        for tag in ("v0.0.1", "v0.0.2"):
+            sh(["git", "commit", "-q", "--allow-empty", "-m", tag], tpl)
+            sh(["git", "tag", "-f", tag], tpl)
+        for source, pinned, ref, why in (("/tmp/elsewhere", "v0.0.1", "v0.0.2", "refusing to render"), ("", "v0.0.1", "v0.0.2", "refusing to render"),
+                                         (tpl, "", "v0.0.2", "not a plain commit"), (tpl, "v0.0.1", "-x", "not a plain commit"),
+                                         (tpl, "v0.0.1", "a b", "not a plain commit"), (tpl, "v0.0.2", "v0.0.1", "is not shown to be newer")):
+            with self.subTest(why=why, source=source, ref=ref):
+                ran, said = self.update(source, pinned, ref)
+                self.assertEqual(ran, [])
+                self.assertIn(why, said)
+        ran, said = self.update(tpl, "v0.0.1", "v0.0.2")
+        self.assertEqual([cmd[-2:] for cmd in ran if "update" in cmd], [["--vcs-ref", "v0.0.2"]], said)
 
 
 if __name__ == "__main__":
