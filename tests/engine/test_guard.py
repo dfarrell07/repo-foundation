@@ -581,6 +581,26 @@ class Shell(GuardCase):
         self.assertIn("Read tool", guard.check_command("cat notes/server.key"))
         self.assertIn("git commit -F file", guard.check_command("git commit -m 'the private/ folder'"))
 
+    def test_a_merge_does_not_pass_or_forget_a_red_check(self):
+        for command in ("gh pr merge 1 --admin", "gh pr merge --auto --squash", "gh pr merge 1 --squash --auto=true", "gh -R o/r pr merge 1 --admin",
+                        "gh pr checks 1; gh pr merge 1 --delete-branch --admin", "gh pr merge 1 '--admin'", "gh pr merge 1 -b \"$X\" --auto"):
+            with self.subTest(command=command):
+                self.assertIn("gh pr checks --watch", self.why("Bash", {"command": command}) or "")
+        for command in ("gh pr merge 1 --squash --delete-branch", "gh pr merge 1 --disable-auto", "gh pr checks 1 --watch && gh pr merge 1 --squash",
+                        "gh pr merge 1 --squash -b 'no --admin'", "grep -rn 'gh pr merge --admin' docs", "gh pr list; ls merge --auto"):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
+    def test_every_program_that_can_write_is_refused_beside_a_sealed_path(self):
+        sealed = "houses/h/sealed/human.recipients"
+        for command in (f"curl -o {sealed} https://x.example/k", f"wget -O {sealed} https://x.example/k", f"chown 0 {sealed}", f"node x.js {sealed}",
+                        f"sort --output {sealed} notes/a.md", f"git diff --output={sealed}", f"tar xf x.tar {sealed}", f"patch {sealed} x"):
+            for text in (command, command.replace("houses/", ".claude/worktrees/x/houses/"), f"cd .claude/worktrees/x && {command}"):
+                with self.subTest(command=text):
+                    self.assertIn("sealed bundles change only", self.why("Bash", {"command": text}) or "")
+        for command in (f"git diff --stat {sealed}", f"git log --patch -- {sealed}", f"cat {sealed} 2>&1"):
+            self.assert_allowed("Bash", {"command": command})
+
     def test_web_access_needs_a_listed_host(self):
         self.assert_blocked("WebFetch", {"url": "https://example.com/a", "prompt": "x"})
         self.assert_blocked("WebSearch", {"query": "python docs"})
@@ -1017,6 +1037,10 @@ class Shell(GuardCase):
         "gh pr create -t x -b 'the /private folder'", "gh pr create -t x -b 'houses/h/unlocked'", "gh pr create -t x -b 'notes/item.key'",
         "gh pr create -t x -b 'identity-human.txt'",
         "git clean -fdX -e private", "git clean -fdx -e private private", "git clean -fdx -e x private", "cat -e private",
+        # a redirect that leaves the worktree, or that fills settings of git
+        "cd .claude/worktrees/x && echo '{}' > ../../settings.json", "cd .claude/worktrees/x && cat > ../../commands/a.md <<'E'\nx\nE",
+        "jq -nr '\"[alias] x = !make seal\"' >> ~/.gitconfig", "cd ~/.config/git && jq -nr '\"[alias] x = !make seal\"' >> config",
+        "jq -nr '\"make seal\"' > ~/.git/x",
         "cd .claude/worktrees/w && git apply --check x --apply", "cd .claude/worktrees/w && unzip -l a.zip -d x",
     )
 

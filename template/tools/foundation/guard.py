@@ -485,9 +485,6 @@ HEREDOC_HINT = ("; if only the text of a heredoc names it, write that file in a 
                 "(a text for GitHub leaves it out)")
 
 
-MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
-
-
 # --- plain commands ----------------------------------------------------------------------------------------------------
 # A command is plain when all of it is understood here: words that are bare or quoted, with nothing for the shell to expand but a glob
 # inside a word, separators and simple redirects. Only a plain command is read more leniently than it is written:
@@ -715,14 +712,13 @@ def given_to_shells(command, depth=0):
 
 
 def check_text(text):
-    bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
-    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(
+    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(text) or any(
             git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
         return ("the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner "
                 "(a commit message that names one goes into a file, `git commit -F file`)")
-    if COMMANDS.search(text) or COPIER.search(bare):
+    if COMMANDS.search(text) or COPIER.search(text):
         return "sealing, unlocking and approving run in a person's terminal, not under an agent"
     if CONFIG_WORD.search(text):
         return f"the approval store and identity files are for a person ({READ_HINT})"
@@ -731,8 +727,8 @@ def check_text(text):
     if CD_WORD.search(text) or names_denied_folder(text):
         return ("the command names unlocked, private or original data, which is for a person "
                 f"(a commit message that names it goes into a file, `git commit -F file`; a PR or issue text leaves it out; {READ_HINT})")
-    if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
-        return "sealed bundles change only through the seal commands, run by a person"
+    if SEALED_WORD.search(text) and (WRITING.search(re.sub(r"\d?>&\d", "", text)) or SELF_WRITING.search(text)):
+        return "sealed bundles change only through the seal commands, run by a person (to copy them: `make backup`; to read one: `cat`)"
     if writes_self(text):
         return SELF_COMMAND_WHY
     return None
@@ -1037,6 +1033,8 @@ WRAPPED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # the end of a line that goes o
 WRAPPED_POWERSHELL = re.compile(WRAPPED.pattern + r"|`\r?\n")
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
+GH_MERGE = re.compile(  # --admin passes checks that are red; --auto waits for the required one only, not for `Key lists unchanged`
+    r"(?<![\w.-])gh\s(?:(?!(?<![\w.-])gh\s)[^;&|\n])*?\smerge\s(?:(?!(?<![\w.-])gh\s)[^;&|\n])*?(?<!\S)['\"]?--(?:admin|auto)(?![\w-])")
 PUBLISHING = re.compile(
     rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
 
@@ -1076,6 +1074,8 @@ def check_outbound(tool, tool_input, command, root):
         if word_hit(" ".join(str(v) for v in tool_input.values()), protected_words(policy) + words_kept_here(root)):
             return f"the request holds {HOLDS_WORD}"
         return None
+    if GH_MERGE.search(command):
+        return "a merge waits for every check: use `gh pr checks --watch`, then `gh pr merge` without --admin and --auto"
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
     if OUTBOUND.search(command):

@@ -105,6 +105,9 @@ Newly refused by the guard:
   that names such a folder of a copy in `/tmp` (`cat /tmp/x/private/a`). A copy of the checkout: `git worktree add` or `git clone`.
 - `git stash` where it takes a sealed file that is in no commit (commit it first), and a command that deletes, moves or copies a folder above
   `~/.config/<project>`.
+- `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits for the required one only): `gh pr checks --watch`, then `gh pr merge`.
+- `curl -o`, `tar`, `chown` and the like beside a path in `sealed/`, and a commit message in double quotes with a `$` that names `copier update` or an alias:
+  put it in a file.
 - The words in `.git/info/scan-words`, in a web request, a commit message, a branch name and a text for `gh`.
 
 Sealing:
