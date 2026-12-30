@@ -62,6 +62,8 @@ Newly allowed:
 - The guard no longer refuses text that a plain command only carries: a commit message, a search pattern, a page (`.md`, `.txt`, `.rst`)
   written with a heredoc. Nor ordinary work in a worktree under `.claude/worktrees/`. What `gh` publishes may hold the bare word `private`,
   but no sealed folder (`private/`), key file or config folder.
+- Nor `pytest --cov=tools`, `git config --get core.hooksPath`, `git clean -e private`, `echo 'make seal ...' >> notes.md`, `make install` and a
+  file written with a heredoc in such a worktree, and `unlocked/human/` in a text for `gh`. Each refusal says what to do instead.
 
 Newly refused by the gate, the commit hook and CI:
 - `.claude/settings.json` without one of the shared entries, or with `defaultMode` or `disableAllHooks`.

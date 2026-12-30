@@ -486,7 +486,6 @@ class Shell(GuardCase):
     def test_the_self_write_refusal_names_the_commit_file_way(self):
         why = guard.check_command("git commit -m 'Docs: rm .claude/guard.py note'")
         self.assertIn("git commit -F file", why)
-        self.assertIn("guard.py", why)
 
     def write_policy(self, text):
         (self.root / "policy.toml").write_text(text)
@@ -577,9 +576,18 @@ class Shell(GuardCase):
                 self.assert_allowed("Bash", {"command": command})
 
     def test_refusals_say_what_to_do_instead(self):
-        self.assertIn("Read tool", guard.check_command("cat private/a"))
-        self.assertIn("Read tool", guard.check_command("cat notes/server.key"))
-        self.assertIn("git commit -F file", guard.check_command("git commit -m 'the private/ folder'"))
+        for command, way in (("cat private/a", "Read tool"), ("cat notes/server.key", "Read tool"), ("git commit -m 'the private/ folder' -n", "make install-git"),
+                             ("git commit -m \"$X private/ folder\"", "git commit -F file"), ("git clean -fdX -e private", "git clean -e private"),
+                             ("rm -rf .venv && make install", "python3 -m venv --clear .venv"), ("cp x .venv/bin/python", "make install"),
+                             ("python3 -m ruff check --fix tools", "ruff check --fix tools/<package>"), ("git checkout HEAD~1 -- .", "the project's own files"),
+                             (".venv/bin/python -I -P tools/foundation/launch.py tools.foundation scan-range a b", "`make scan-range`"),
+                             ("python3 -c \"print(open('policy.toml').read())\"", "use `cat` or the Read tool"), ("copier update", "pull request"),
+                             ("cat > .claude/worktrees/x/docs/a.yaml <<'E'\na: b\nE", "`cd` into it first"), ("echo x > policy.toml", "changed by a person"),
+                             ("make seal", "in a person's terminal"), ("git config core.hooksPath x", "git config --get core.hooksPath")):
+            with self.subTest(command=command):
+                why = self.why("Bash", {"command": command}) or ""
+                self.assertIn(way, why)
+                self.assertNotIn("ask the owner", why)
 
     def test_a_merge_does_not_pass_or_forget_a_red_check(self):
         for command in ("gh pr merge 1 --admin", "gh pr merge --auto --squash", "gh pr merge 1 --squash --auto=true", "gh -R o/r pr merge 1 --admin",
@@ -835,9 +843,8 @@ class Shell(GuardCase):
         self.assert_allowed("PowerShell", {"command": "git log `\n -n 3"})
 
     def test_a_message_the_shell_may_expand_is_refused_with_a_hint(self):
-        for command in ('git commit -m "Docs: $X private/ folder"', "gh pr create --title t --body \"$X originals/ here\""):
-            with self.subTest(command=command):
-                self.assertIn("git commit -F", self.why("Bash", {"command": command}))
+        self.assertIn("git commit -F", self.why("Bash", {"command": 'git commit -m "Docs: $X private/ folder"'}))
+        self.assertIn("without a slash", self.why("Bash", {"command": "gh pr create --title t --body \"$X originals/ here\""}))
         self.assert_allowed("Bash", {"command": "git commit -s -F /tmp/msg.txt"})
         self.assertIn("git commit -F", self.why("Bash", {"command": 'git commit -m "$(cat <<\'E\'\nDon\'t "head -n 5" (`x`)\nE\n)"'}))
         for command in ("cat > docs/x.sh <<'E'\n# not private/\nE", "cat > docs/a.md <<'E'\nprivate/\nE\ngit commit -m x"):
@@ -900,6 +907,12 @@ class Shell(GuardCase):
         "git commit -m x -- '-n'",
         'git commit -m "$(cat <<\'EOF\'\nGuard: don\'t run make seal (an owner does)\n\nThe private/ folder stays closed.\nEOF\n)"',
         "find . -name '*.md' -not -path './private/*' -not -path './.git/*'",
+        "python3 -m pytest --cov=tools tests", "python3 -m pytest -q --cov tools --cov-report=term", "ruff check --fix tools/demo",
+        ".venv/bin/python -I -P tools/foundation/launch.py tools.foundation check", "git config --get core.hooksPath",
+        "git config --local --get core.hooksPath || echo none", "h=$(git config --get core.hooksPath 2>/dev/null)", "cd .claude/worktrees/x && make install",
+        "cd .claude/worktrees/x && cat > docs/a.yaml <<'EOF'\na: b\nEOF", "cd /p/.claude/worktrees/x && cat > tools/demo/a.py <<'EOF'\nx = 1\nEOF",
+        "echo \"next: make seal B=human\" >> notes.md", "echo 'the private/ folder' >> docs/a.md && git add docs", "echo 'run make unlock' && ls",
+        "gh pr create -t x -b 'a unit has unlocked/human/ for the text, and `unlocked/inventory`.'",
         "git clean -fdx -e .venv -e private --exclude unlocked", "cat > docs/x.sh <<'EOF'\nmake check\nEOF", "cat > docs/a.rst <<'EOF'\nThe private/ folder.\nEOF\ncat docs/a.rst > /tmp/a.txt",
         "cat > /tmp/m <<'EOF'\nmake unlock is the owner step\nEOF\ngh pr create -t x -F /tmp/m",
         "cat > /tmp/m <<'EOF'\nDocs: the private/ folder\nEOF\ngit -C .claude/worktrees/x commit --file=/tmp/m",
@@ -1037,6 +1050,24 @@ class Shell(GuardCase):
         "gh pr create -t x -b 'the /private folder'", "gh pr create -t x -b 'houses/h/unlocked'", "gh pr create -t x -b 'notes/item.key'",
         "gh pr create -t x -b 'identity-human.txt'",
         "git clean -fdX -e private", "git clean -fdx -e private private", "git clean -fdx -e x private", "cat -e private",
+        # what comes close to a harmless form
+        "python3 -m pytest --cov=tools/foundation tests", "cp x tools --cov=tools", "cp -r x -- --cov tools", "cp x --cov=tools", "python3 x.py --covtools tools", "python3 -m pytest --cov=tools; rm -r tools",
+        "python3 -I -P tools/foundation/launch.py tools.foundation check --x", "python3 -I -P tools/foundation/launch.py tools.Foundation seal",
+        "python3 -I -P tools/foundation/launch.py tools.foundation checked", "python3 -I -P tools/foundation/launch.py tools.foundation check | tee policy.toml",
+        "git config --get core.hooksPath x; git config core.hooksPath x", "git -c core.hooksPath=x config --get core.hooksPath",
+        "git config --get core.hooksPath && git commit -n -m x", "git config --get-regexp x core.hooksPath y",
+        "cd .claude/worktrees/x && cat > policy.toml <<'E'\nx\nE", "cd .claude/worktrees/x && cat > .githooks/a.sh <<'E'\nx\nE",
+        "cd .claude/worktrees/x && cat > houses/h/sealed/a.yaml <<'E'\nx\nE", "cd .claude/worktrees/x && cat > a.yaml <<'E'\nrun: cat private/a\nE",
+        "cd .claude/worktrees/x && cat > ../../a.yaml <<'E'\nx\nE", "cd .claude/worktrees && cat > a.yaml <<'E'\nx\nE",
+        "cd .claude/worktrees/x/.claude && cat > a.yaml <<'E'\nx\nE", "cd .claude/worktrees/x/tools/foundation && cat > a.py <<'E'\nx\nE",
+        "cd .claude/worktrees/x && cat > a.sh <<'E'\nmake seal\nE", "cd .claude/worktrees/x && cat > a.sh <<'E'\nx\nE\ncp a.sh policy.toml",
+        "cd .claude/worktrees/x && install a tools/foundation/guard.py", "cd .claude/worktrees/x && make install > policy.toml",
+        *(f"echo '{text}' {end}" for text in ("make seal", "cat private/a") for end in ("| sh", "> run.sh", ">> Makefile", "| cat > run.sh", "> a.md && . ./a.md",
+          "> a.md; make check", ">> ~/.gitconfig", "&& cat private/b", "> private/a", "> /tmp/x && bash /tmp/x", "| xargs -I% sh -c %", "| python3 -m code")),
+        "echo private/*", "echo x private/* > a.md", "echo x > run.sh <<'E'\ncat private/a\nE", "echo 'make seal' > run.sh <<'E'\nx\nE", "echo private/a | git add -f --pathspec-from-file=-", "echo 'private/a' > /tmp/l; tar cf x -T /tmp/l",
+        "echo 'see private/a' | gh pr create -t x -F -", "echo 'x' > a.md; make seal",
+        *(f"gh pr create -t x -b '{text}'" for text in ("unlocked/human/a.md", "units/a/unlocked/human/", "unlocked/", "unlocked/other/", "/unlocked/human/",
+          "unlocked/human/.a", "unlocked/human/*", "unlocked/human/ and private/a")), "cat unlocked/human/", "ls 'unlocked/human'",
         # a redirect that leaves the worktree, or that fills settings of git
         "cd .claude/worktrees/x && echo '{}' > ../../settings.json", "cd .claude/worktrees/x && cat > ../../commands/a.md <<'E'\nx\nE",
         "jq -nr '\"[alias] x = !make seal\"' >> ~/.gitconfig", "cd ~/.config/git && jq -nr '\"[alias] x = !make seal\"' >> config",
@@ -1160,7 +1191,7 @@ class CleanUps(unittest.TestCase):
         "houses/h/sealed": (
             "git reset --hard", "git reset --hard origin/main", "git checkout -- .", "git restore .", "git restore --staged --worktree .", "git checkout -f main",
             "git checkout -- houses/h", "git switch --discard-changes main", "git restore 'houses/*'",
-            "git stash", "git stash push -m a", "git stash save a", "git stash -k", "git stash push houses/h"),
+            "git stash", "git stash push -m a", "git stash save a", "git stash -k", "git stash 'a b'", "git stash push houses/h"),
         "houses/i/sealed": ("git clean -fd", "rm -rf houses/i", "git stash -u", "git stash --include-untracked", "git stash push -um a", "git stash -a",
                             "git stash push -u -m 'a b' && git switch main", "git stash push -u houses/i"),
         "../wt/houses/h/unlocked": (
