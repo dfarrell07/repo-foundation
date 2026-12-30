@@ -1,7 +1,6 @@
 # Changelog
 
-What a project adopting a release has to look at. Drafted by `make release-notes FROM=vA TO=vB` (add `HASHES=1` for the SHA-256 list);
-newest first. A release that changed no shared file says so, and needs no diff review.
+What a project adopting a release has to look at; newest first. A release that changed no shared file says so, and needs no diff review.
 
 ## Next release
 

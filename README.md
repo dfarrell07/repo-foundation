@@ -74,9 +74,8 @@ nothing. It is not a workflow in each project: GitHub's token there may not chan
 
 By hand, in one project on a clean tree: `make foundation-update V=vX.Y.Z` does the same with the engine that the project has. A project
 still at v0.5.8 or older takes the pull request instead: only the script knows how to split its files (`scripts/first_move.py`).
-[CHANGELOG.md](CHANGELOG.md) names, for each release, what a project notices. A project that does not use the engine takes the pull request
-too, or compares its files with the hash list of `make release-notes FROM=vA TO=vB HASHES=1` (to compare with
-`git show vB:template/<path>`).
+[CHANGELOG.md](CHANGELOG.md) names, for each release, what a project notices. `git diff --stat vA vB -- template`
+lists the files.
 
 The update and `make drift-rerender` (CI) render only this repository at a plain ref (`FOUNDATION_DRIFT_SOURCE=<source>` names another one for
 the tests), and an update to a release that does not descend from the pinned one is refused.
