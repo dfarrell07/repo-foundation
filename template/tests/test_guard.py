@@ -99,6 +99,13 @@ class Codex(GuardCase):
         self.assert_blocked("exec_command", {"command": "true", "cmd": "rm -rf .venv"})
         self.assert_blocked("mcp__shell__run", {"command": ["rm", "-rf", ".venv"]})
         self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
+        # one field must not hide another: a heredoc or a quote opened in one reaches into no other
+        self.assert_blocked("exec_command", {"command": "cat <<'X'", "cmd": "rm -rf .venv", "chars": "X"})
+        self.assert_blocked("exec_command", {"command": "echo '", "cmd": "rm -rf .venv"})
+        self.assert_blocked("apply_patch", {"command": patch % " notes/", "input": patch % " .venv/"})
+        with self.assertRaises(ValueError):
+            self.why("mcp__shell__run", {"command": ["rm", "-rf", ".venv", 1]})
+        self.assert_blocked("exec_command", {"cmd": "(cd notes) && cd tools && cd foundation && " + inner})
         patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: pre-commit\n+x\n*** End Patch\nEOF"
         self.assert_blocked("exec_command", {"cmd": patch, "workdir": ".githooks"})
         self.assert_blocked("Bash", {"command": f"cd .githooks && {patch}"})
@@ -131,6 +138,8 @@ class Files(GuardCase):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
         for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt", ".venv/bin/pip install ruff",
+                        ".venv/bin/python -m pytest -k patch", ".venv/bin/ruff check patch/",
+                        ".venv/bin/python -m pytest --ignore=touch", ".venv/bin/pytest -k 'shred or sponge'",
                         "sed -n 1p .venv/pyvenv.cfg", "cd .venv && ls", "cd .venv && ls 2>&1",
                         "uv pip install --python .venv/bin/python ruff"):
             with self.subTest(command=command):
