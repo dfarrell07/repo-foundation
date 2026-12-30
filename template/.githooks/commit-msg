@@ -5,5 +5,5 @@ top=$(git rev-parse --show-toplevel) || exit 1
 cd "$top" || exit 1
 . ./.githooks/pyfind
 [ -n "$venvpy" ] || { echo "commit-msg: no .venv with Python 3.12 or later (here or in the main checkout); run make install" >&2; exit 1; }
-"$venvpy" -I -P tools/foundation/launch.py tools.foundation scan-message "$1" || exit 1
+"$venvpy" -I -S -P tools/foundation/launch.py tools.foundation scan-message "$1" || exit 1
 CHAIN_HOOK=commit-msg exec sh .githooks/chain "$@"
