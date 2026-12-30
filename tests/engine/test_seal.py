@@ -2330,6 +2330,8 @@ class OneSetOfKeys(unittest.TestCase):
 
     def test_reseal_refuses_what_unlock_and_seal_refuse(self):
         self.two_units_after_a_key_change()
+        with mock.patch.object(seal, "agents_running", return_value=["claude"]):
+            self.assertIn("agent programs run", self.reseal())  # before the first question, for which this test has no answer
         owners = ["alpha", "beta"]
         before = seal.paths(self.first, "human")[0].read_bytes()
         with self.assertRaisesRegex(seal.SealError, "was not approved on this computer"):
