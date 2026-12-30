@@ -448,6 +448,22 @@ class Bundles(unittest.TestCase):
         self.assertIn("backup is not complete", str(caught.exception))
         self.assertEqual({p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}, kept)
 
+    def test_a_backup_file_cut_short_by_its_copy_is_not_reported_as_verified(self):
+        """The sums are those of the ciphertext that was read, not of whatever the copy left at the destination."""
+        self.make()
+        seal.seal(self.house, "human", OWNERS)
+        dest = self.tmp.parent / ("bk-" + self.tmp.name)
+        self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
+        real = seal._replace
+
+        def short(target, data):
+            real(target, data if target.name == "SHA256SUMS" else data[:1])  # a copy that succeeds but writes one byte
+
+        with mock.patch.object(seal, "_replace", short):
+            with self.assertRaises(seal.SealError) as caught:
+                seal.backup(self.tmp, dest)
+        self.assertIn("differs", str(caught.exception))
+
     def test_backup_and_verify_accept_a_unit_folder_with_an_underscore(self):
         (self.tmp / "policy.toml").write_text('[repo]\nunits_dir = "my_units"\n')
         house = self.tmp / "my_units" / "first_floor"

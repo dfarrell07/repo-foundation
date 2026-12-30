@@ -833,7 +833,7 @@ def backup(root, dest):
             raise SealError(f"{target.parent} leads outside the backup folder (a link?): not copying there")
         target.parent.mkdir(parents=True, exist_ok=True)
         _replace(target, data)
-        sums.append(f"{file_sha(target)}  {rel}")
+        sums.append(f"{hashlib.sha256(data).hexdigest()}  {rel}")  # of what was read, so verify_backup checks the copy against it
     if not sums:
         raise SealError("nothing to back up: no sealed files yet")
     _replace(dest / "SHA256SUMS", ("\n".join(sums) + "\n").encode())
