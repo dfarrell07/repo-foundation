@@ -93,6 +93,7 @@ class Codex(GuardCase):
         self.assert_blocked("exec_command", {"cmd": patch, "workdir": ".githooks"})
         self.assert_blocked("Bash", {"command": f"cd .githooks && {patch}"})
         self.assert_allowed("exec_command", {"cmd": patch, "workdir": "notes"})
+        self.assert_blocked("Bash", {"command": f"cd -- .githooks 2>/dev/null && {patch}"})
         self.assert_blocked("exec_command", {"cmd": "echo x > python3", "workdir": ".venv/bin"})
 
     def test_exec_command_and_any_tool_carrying_a_command_is_a_shell(self):
@@ -113,7 +114,8 @@ class Files(GuardCase):
                         "install -m755 notes/a.md .venv/bin/python3", "sed -i s/a/b/ .venv/pyvenv.cfg", "find .venv -delete",
                         "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3",
                         "cd .venv/bin && echo x > python3", "cd .venv && echo x >> pyvenv.cfg", "curl -o.venv/x.pth $MIRROR",
-                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "ginstall notes/a.md .venv/bin/python3"):
+                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "ginstall notes/a.md .venv/bin/python3",
+                        "true\ninstall notes/a.md .venv/bin/python3", "command install notes/a.md .venv/bin/python3"):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
         for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt", ".venv/bin/pip install ruff",

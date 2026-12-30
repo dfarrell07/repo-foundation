@@ -425,7 +425,7 @@ VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
 VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
 FILE_COMMAND = re.compile(
     r"(?:(?<![\w./-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=\s)"
-    r"|^\s*(?:(?:sudo|env)\s+)?(?:\S*/)?g?install(?=\s)"  # as the command: `pip install` runs from .venv
+    r"|^\s*(?:(?:sudo(?:\s+-n)?|env|command|then|do|xargs)\s+)?(?:\S*/)?g?install(?=\s)"  # as the command, not `pip install`
     r"|(?<!\S)-delete(?!\S)"  # find
     r"|(?<![\w.-])g?sed(?=\s)(?:(?!(?<![\w.-])g?sed\s)[^;&|\n])*?\s(?:-[A-Za-z]*i|--in-place)")
 VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
@@ -934,7 +934,7 @@ def check_unrecognised(tool, tool_input, cwd, root):
     return None
 
 
-CD_TARGET = re.compile(r"""(?<![\w.-])(?:cd|pushd)\s+(['"]?)([^;&|<>\n'"]+)\1""")
+CD_TARGET = re.compile(r"""(?<![\w.-])(?:cd|pushd)\s+(?:-[-LP]?\s+)*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|<>'"]+))""")
 
 
 def check_patch(patch, cwd, root):
@@ -984,7 +984,7 @@ def decide(event, root=ROOT):
         command = f"cd {shlex.quote(workdir)} && {command}"
     if "*** Begin Patch" in command:  # a patch handed to a shell: its paths count from every folder the command goes through
         folder = cwd
-        for target in ("", *(m[2].strip() for m in CD_TARGET.finditer(command))):
+        for target in ("", *(m[1] or m[2] or m[3] for m in CD_TARGET.finditer(command.split("*** Begin Patch")[0]))):
             folder = os.path.join(folder, os.path.expanduser(target))
             found = check_patch(command, folder, root)
             if found:
