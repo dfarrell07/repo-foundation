@@ -18,7 +18,7 @@ from .guard import (  # noqa: F401  (WORD_*: a project may use them)
 )
 from .seal import BUNDLES
 
-AGE_SECRET = re.compile(r"AGE-SECRET-KEY-1[A-Z0-9]{8,}")  # an age secret key, as age-keygen prints it
+AGE_SECRET = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{8,}")  # an age secret key, classic or post-quantum, as age-keygen prints it
 
 # What no file, diff or message may hold: shapes that hardly ever occur by chance or in prose. A test or a page that needs one builds
 # it from parts.

@@ -1164,12 +1164,14 @@ class Bundles(unittest.TestCase):
         self.assertIn("notes.tmp: only", found[1])
 
     def test_an_age_secret_key_in_any_tracked_file_is_a_hard_failure(self):
-        fake = "AGE-SECRET-KEY-1" + "Q" * 20
         (self.tmp / "notes").mkdir()
-        (self.tmp / "notes" / "todo.bin").write_bytes(b"\x00\x01 " + fake.encode() + b" \x02")
-        problems = cli.check_all(self.tmp)
-        self.assertTrue(any("notes/todo.bin" in p and "age secret key" in p for p in problems), problems)
-        self.assertNotIn(fake, "\n".join(problems))
+        for kind in ("", "PQ-"):  # a classic key and a post-quantum one, as age-keygen prints them
+            with self.subTest(kind=kind):
+                fake = f"AGE-SECRET-KEY-{kind}1" + "Q" * 20
+                (self.tmp / "notes" / "todo.bin").write_bytes(b"\x00\x01 " + fake.encode() + b" \x02")
+                problems = cli.check_all(self.tmp)
+                self.assertTrue(any("notes/todo.bin" in p and "age secret key" in p for p in problems), problems)
+                self.assertNotIn(fake, "\n".join(problems))
 
     def git_checkout(self):
         """A git work tree at self.tmp with an engine file, pushed to a bare origin as main."""

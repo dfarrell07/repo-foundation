@@ -86,6 +86,10 @@ Sealing:
   when a branch deleted an engine file that `main` still has.
 - `make lock` warns while the sealed file is in no commit: it is then the only copy.
 
+Keys:
+- A post-quantum age secret key (`AGE-SECRET-KEY-PQ-1...`, what `age-keygen` 1.4.0 makes by default) in a file, a diff or a message is refused
+  like a classic one; before, only a commit message was stopped.
+
 ## v0.5.8 (from v0.5.7)
 
 Shared files changed (`copier update` rewrites them): 2
