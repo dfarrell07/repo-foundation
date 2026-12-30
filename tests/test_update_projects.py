@@ -367,10 +367,12 @@ class UpdateProjects(unittest.TestCase):
         self.run_script()
         first = sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout.strip()
         self.change_by_hand(demo, "main")
+        (self.state / "thinking").touch()  # GitHub does not know yet
         self.assertEqual(self.run_script(), "")  # it merges: its CI and its review do not start again
+        self.assertFalse((self.state / "thinking").exists())
         self.change_by_hand(demo, "main", path="Makefile")  # in the way of the update
         self.assertIn("would refresh", self.run_script("--dry-run"))
-        (self.state / "thinking").touch()  # GitHub does not know yet
+        (self.state / "thinking").touch()
         self.assertIn("me/demo: refreshed https://", self.run_script())
         [pull] = self.pulls()
         tip = sh(["git", "rev-parse", "foundation-v0.0.2"], demo).stdout.strip()
