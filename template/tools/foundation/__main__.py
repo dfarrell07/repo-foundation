@@ -77,11 +77,25 @@ def warn_all(root):
     return [w for d in units for name in seal.BUNDLES for w in seal.bundle_warnings(d, name)]
 
 
+def setup_warnings(root):
+    """What `make install` and a person set up on each computer, and git does not carry."""
+    hooks = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath"], capture_output=True, text=True, check=False)
+    if hooks.stdout.strip() != ".githooks":
+        yield "this checkout does not run the git hooks, so no commit or push is scanned: make install-git"
+    if not local_words(root).is_file() and any((Path(root) / seal.units_dir(root)).glob("*/sealed/*.age")):
+        yield (f"no {local_words(root)} on this computer: no scan looks for your private words "
+               "(docs/keys-runbook.md, section 'A new computer')")
+
+
+def local_words(root):
+    """Words that must not be published in policy.toml either. In a linked worktree `.git` is a file; the info folder is shared."""
+    done = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False)
+    return Path(root) / (done.stdout.strip() or ".git") / "info" / "scan-words"  # git's answer is relative to root, or absolute
+
+
 def scan_words(root=ROOT):
     words = guard.protected_words(policy.load(Path(root) / "policy.toml"))
-    # untracked: words that must not be published in policy.toml. In a linked worktree `.git` is a file; the info folder is shared.
-    done = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=False)
-    local = Path(root) / (done.stdout.strip() or ".git") / "info" / "scan-words"  # git's answer is relative to root, or absolute
+    local = local_words(root)
     if local.is_file():
         words += [w.strip() for w in local.read_text().splitlines() if w.strip() and not w.startswith("#")]
     return words
@@ -346,7 +360,10 @@ def cmd_check(args):
     problems = policy.violations(policy.tracked(ROOT), files, root) + owned.settings_problems(root) + check_all(root)
     if not policy.violations(["any/file.unlisted"], files):
         problems.append("policy.toml: [files] allow lets every file in: name the kinds that belong here")
-    for line in [f"warning: {warning}" for warning in warn_all(root)] + problems:
+    warnings = warn_all(root)
+    if not (args.content_root or os.environ.get("CI")):  # of a working copy, not of what a hook laid out or of CI
+        warnings += setup_warnings(root)
+    for line in [f"warning: {warning}" for warning in warnings] + problems:
         print(line, file=sys.stderr)
     return 1 if problems else 0
 
