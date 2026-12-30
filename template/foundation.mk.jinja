@@ -5,7 +5,7 @@ PY ?= .venv/bin/python
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install gate drift lint{% if with_engine %} check test lint-extra install-git scan-range drift-rerender foundation-update seal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install gate drift lint check test lint-extra install-git scan-range drift-rerender foundation-update{% if sealed %} seal unlock lock backup approve add-inventory add-yubikey add-keys remove-owner remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -15,26 +15,23 @@ install: ## create .venv from the pinned requirements and install the git hooks
 	@# --clear only where its Python is gone (a Homebrew upgrade removes it): a venv that works is kept, so this also runs offline
 	$(PYTHON) -m venv $$(.venv/bin/python -c '' 2>/dev/null || echo --clear) .venv
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
-{% if with_engine %}	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
+	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
 	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
 	$(MAKE) install-git
-{% else %}	@# without a hook of its own the folder would only shadow the global hooks
-	@for h in pre-commit commit-msg prepare-commit-msg pre-push; do if [ -e ".githooks/$$h" ]; then git config core.hooksPath .githooks; fi; done
-{% endif %}
 
-gate: drift{% if with_engine %} check{% endif %} lint{% if with_engine %} test{% endif %} ## everything a commit must pass
+gate: drift check lint test ## everything a commit must pass
 
 drift: ## shared files still match foundation.manifest
 	sh .githooks/manifest check
 
-lint: ## {% if with_engine %}ruff check on tools and tests, {% endif %}shellcheck on the shell scripts (part of gate)
-{% if with_engine %}	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
+lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of gate)
+	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
 	$(PY) -m ruff check tools $(wildcard tests)
-{% endif %}	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
+	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
 	elif [ -n "$(CI)" ]; then echo "lint: shellcheck is not installed and CI is set" >&2; exit 1; \
-	else echo "lint: shellcheck is not installed, skipped here{% if with_engine %} (CI runs it){% endif %}"; fi
+	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
 
-{% if with_engine %}check: ## the engine's checks and the project's own
+check: ## the engine's checks and the project's own
 	$(RUN) tools.foundation check
 	$(RUN) tools.{{ package }} check
 
@@ -71,7 +68,7 @@ drift-rerender: ## render the template again at the pinned commit and compare th
 foundation-update: ## [V=vX.Y.Z]  take a release into this clean working tree (owner; it usually comes as a pull request)
 	$(RUN) tools.foundation foundation-update $(if $(V),--ref "$(V)")
 
-{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
+{% if sealed %}{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
 UNIT ?= $({{ unit_word | upper }})
 {% endif %}# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> B=human|inventory. Key steps need a person at a terminal.
 # -S: a package in .venv cannot run code of its own at the start of a command that opens or seals data
@@ -115,5 +112,5 @@ recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventor
 verify-backup: ## DEST=  check a backup folder against its checksums
 	$(F) verify-backup "$(DEST)"
 
-{% endif %}# make has a built-in rule that makes any file from the same name with `.sh`: a Makefile.sh would replace the Makefile before `make seal` runs
+{% endif %}# make has a built-in rule that makes any file from the same name with `.sh`: a Makefile.sh would replace the Makefile before a target runs
 $(sort Makefile $(firstword $(MAKEFILE_LIST)) $(lastword $(MAKEFILE_LIST))): ;

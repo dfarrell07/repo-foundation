@@ -97,12 +97,13 @@ class UpdateProjects(unittest.TestCase):
                     "FOUNDATION_DRIFT_SOURCE": str(self.tpl), "COPIER_CACHE_DIR": str(self.tmp / "cache"), "CI": ""}
         self.release("v0.0.1", {})
 
-    def project(self, name, edit=None, ref="v0.0.1", **flags):
+    def project(self, name, edit=None, ref="v0.0.1", answers=(), **flags):
         """A bare repository `me/<name>` rendered from this release of the template, on the stand-in's list."""
         work, bare = self.tmp / name, self.state / "me" / name
         work.mkdir()
         git_init(work)
-        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", ref, "-d", f"project_name={name}", str(self.tpl), str(work)], work)
+        data = [f"-d{answer}" for answer in (f"project_name={name}", *answers)]
+        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", ref, *data, str(self.tpl), str(work)], work)
         if edit:
             edit(work)
         self.listed(name, work, bare, **flags)
@@ -301,11 +302,19 @@ class UpdateProjects(unittest.TestCase):
             (work / "AGENTS.md").write_text("# Guidance for automated contributors\n\n1. My rule.\n")
         old = self.project("old", edit, "v0.5.0")
         plain = self.project("plain", ref="v0.5.8")
+        lite = self.project("lite", ref="v0.5.8", answers=["with_engine=false"])
         self.run_script()
-        [moved, clean] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
+        [moved, clean, _] = [pull["body"].split("The changelog")[0] for pull in self.pulls()]
         looked = moved.split("Moved once")[1].split("\n\n")[0]
         self.assertEqual([line.split(":")[0] for line in looked.splitlines()[1:]], ["- SECURITY.md", "- AGENTS.md", "- Makefile"])
         self.assertIn("own for help", looked)
+        for repo, sealed in ((old, "true"), (plain, "true"), (lite, "false")):  # sealed as before, or for the first time a checked project
+            said = self.show(repo, "foundation-v0.6.0", ".copier-answers.yml")
+            self.assertTrue(f"\nsealed: {sealed}\n" in said and "with_engine" not in said, said)
+            self.assertNotEqual(f"\nprivate_files: {sealed}\n" in said, True, said)
+            work = self.tmp / f"gate-{sealed}-{repo.name}"
+            sh(["git", "clone", "-q", "-b", "foundation-v0.6.0", str(repo), str(work)], self.tmp)
+            sh(["make", "gate", f"PY={sys.executable}"], work)
         self.assertNotIn("Moved once", clean)
         self.assertNotIn("stay as they are", clean)
         for name in ("policy.toml", "Makefile", "AGENTS.md", ".gitignore", ".claude/settings.json"):
@@ -316,12 +325,12 @@ class UpdateProjects(unittest.TestCase):
             self.assertEqual(sh(["git", "ls-tree", "-r", "--name-only", "foundation-v0.6.0", "tests"], repo).stdout.strip(), tests)
 
         for n in (1, 2):
-            for repo in (old, plain):
+            for repo in (old, plain, lite):
                 sh(["git", "update-ref", "refs/heads/main", f"foundation-v0.6.{n - 1}"], repo)
             self.change_the_template(n)
             self.release(f"v0.6.{n}", {})
             self.run_script()
-            for repo, pull in zip((old, plain), self.pulls()[-2:], strict=True):
+            for repo, pull in zip((old, plain), self.pulls()[-3:-1], strict=True):
                 self.assertNotIn("To fix before merging", pull["body"])
                 for name in ("AGENTS.md", ".gitignore", ".claude/settings.json", "SECURITY.md", "requirements-lint.txt", "foundation.mk"):
                     text = self.show(repo, f"foundation-v0.6.{n}", name)
@@ -338,7 +347,7 @@ class UpdateProjects(unittest.TestCase):
         """The file of a new project of this release."""
         dest = self.tmp / f"fresh-{name}"
         if not dest.exists():
-            answers = ["--vcs-ref", ref, "-d", f"project_name={name}"]
+            answers = ["--vcs-ref", ref, "-d", f"project_name={name}", "-d", "sealed=true", "-d", "private_files=false"]
             sh([*COPIER, "copy", "--trust", "--defaults", *answers, str(self.tpl), str(dest)], self.tmp)
         return (dest / path).read_text()
 

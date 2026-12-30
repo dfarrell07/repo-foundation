@@ -10,23 +10,7 @@ _exclude:
   - .git
   - .DS_Store
   - "requirements-*.in"  # only this repository compiles the shared pins
-  - "{% if not with_engine %}tools{% endif %}"
-  - "{% if not with_engine %}policy.toml{% endif %}"  # only the engine reads it
-  - "{% if not with_engine %}docs/runs.md{% endif %}"
-  - "{% if not with_engine %}docs/keys-runbook.md{% endif %}"
-  - "{% if not with_engine %}docs/guard.md{% endif %}"
-  - "{% if not with_engine %}docs/security.md{% endif %}"
-  - "{% if not with_engine %}.claude{% endif %}"
-  - "{% if not with_engine %}.github{% endif %}"
-  - "{% if not with_engine %}.githooks/pre-commit{% endif %}"
-  - "{% if not with_engine %}.githooks/commit-msg{% endif %}"
-  - "{% if not with_engine %}.githooks/pre-push{% endif %}"
-  - "{% if not with_engine %}.githooks/prepare-commit-msg{% endif %}"
-  - "{% if not with_engine %}ruff.toml{% endif %}"
-  - "{% if not with_engine %}requirements-drift.txt{% endif %}"
-  - "{% if not with_engine %}SECURITY.md{% endif %}"
-  - "{% if not with_engine %}requirements-lint.txt{% endif %}"
-  - "{% if not with_engine %}requirements-audit.txt{% endif %}"
+  - "{% if sealed is defined and not sealed %}docs/keys-runbook.md{% endif %}"  # an update renders the old release with this list too
 
 # Files the project owns: written once, never overwritten by `copier update`. A leading / : only at the top, not in any folder.
 _skip_if_exists:
@@ -58,27 +42,28 @@ package:
   default: "{{ project_name | replace('-', '_') }}"
   validator: "{% if not package|regex_search('^[a-z][a-z0-9_]*$') or package == 'foundation' %}lowercase letters, digits, underscores; not foundation (the engine's own){% endif %}"
 
-env_prefix:
-  type: str
-  help: "Upper-case prefix of the environment variable naming the repo for hooks (ACME gives ACME_REPO)"
-  default: "{{ project_name | upper | replace('-', '_') }}"
+sealed:
+  type: bool
+  help: "Will it hold data that only the owners may open? (sealed to their YubiKeys; no agent reads it)"
+  default: "{{ with_engine|default(false) }}"  # what a project of v0.5.8 or older answered; `false` when none is left
+
+private_files:
+  type: bool
+  help: "Will it hold private data that agents may read? (then the repository must stay private: a push to a public one is refused)"
+  default: "{{ not with_engine|default(false) }}"  # `true`, as above
 
 owners:
   type: str
   help: "Owners who each need a primary key, comma-separated lowercase names (empty: name them later in policy.toml)"
   default: ""
+  when: "{{ sealed }}"
   validator: "{% if owners and not owners|regex_search('^\\s*[a-z]+\\s*(,\\s*[a-z]+\\s*)*$') %}comma-separated lowercase letters{% endif %}"
-
-with_engine:
-  type: bool
-  help: "Install the sealed-bundle engine (tools/foundation) and the Python CI gate? (false: shared hook scripts and make targets only)"
-  default: true
 
 unit_word:
   type: str
   help: "What one sealed unit is called (a house, a patient, a case): used in make variables (CASE=<id>) and messages"
   default: unit
-  when: "{{ with_engine }}"
+  when: "{{ sealed }}"
   # its upper-case form is a make variable: not one that the environment or the make targets already use
   validator: "{% if not unit_word|regex_search('^[a-z][a-z]*$') or unit_word in ['home', 'user', 'path', 'shell', 'host', 'lang', 'mail', 'term', 'make', 'run', 'key', 'name', 'owner', 'kind', 'dest', 'out', 'base', 'head', 'force', 'discard', 'python', 'py', 'b', 'f', 'v', 'ci', 'pwd', 'lint', 'rm', 'cc', 'tmpdir', 'shlvl', 'makeflags'] %}lowercase letters; not a name that make or the environment uses (home, user, key ...){% endif %}"
 
@@ -86,5 +71,11 @@ units_dir:
   type: str
   help: "Folder holding the sealed units, one sub-folder per unit (policy.toml [repo] units_dir)"
   default: units
-  when: "{{ with_engine }}"
+  when: "{{ sealed }}"
   validator: "{% if not units_dir|regex_search('^[a-z][a-z0-9_-]*$') or units_dir in ['unlocked', 'private', 'originals', 'tools', 'tests', 'docs', 'sealed'] or units_dir.startswith('.git') %}lowercase letters, digits, dashes, underscores; not unlocked, private, originals, tools, tests, docs, sealed{% endif %}"
+
+env_prefix:
+  type: str
+  help: "Upper-case prefix of the environment variable naming the repo for hooks (ACME gives ACME_REPO)"
+  default: "{{ project_name | upper | replace('-', '_') }}"
+  when: "{{ sealed }}"

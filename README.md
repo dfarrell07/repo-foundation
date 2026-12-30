@@ -11,7 +11,8 @@ history, a guard for agent sessions, and one gate that runs the same checks loca
 A generated project is a git repository of its own: `git init -b main` in `<dir>`, then `make install` (it sets the
 git hooks) and `make gate`.
 
-`with_engine=false` gives only the shared hook scripts, the common make targets and the drift manifest.
+Two of its questions decide what a project gets. `sealed`: data that only the owners may open, sealed to their YubiKeys (the seal targets, the
+key runbook). `private_files`: private data that agents may read, in a repository that must stay private (a push to a public one is refused).
 
 ## Shared and project-owned files
 

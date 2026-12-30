@@ -171,7 +171,7 @@ with or without a slash, `guard.py`) or that follows a `cd` into them are refuse
   call goes through (a timeout is a non-blocking error); only a crash or exit status 2 blocks.
 
 The hard limits are elsewhere: owner-only file permissions on the key files, the OS account boundary, and the unlock and
-key commands refusing to run without a person at a terminal or while an agent program is running (`docs/keys-runbook.md`).
+key commands refusing to run without a person at a terminal or while an agent program is running{% if sealed %} (`docs/keys-runbook.md`){% endif %}.
 Unlocked working copies are git-ignored and never tracked (`tools/foundation/policy.py` denies them).
 
 ## Changing it

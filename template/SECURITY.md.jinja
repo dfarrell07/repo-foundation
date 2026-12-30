@@ -1,7 +1,7 @@
 # Security policy
 
-`{{ project_name }}` may be a public repository. Privacy comes only from encryption: anything not sealed to a key (see
-`docs/security.md`) is readable by everyone who can reach the repository, today and in its history, including forks and caches.
+{% if private_files %}`{{ project_name }}` is a private repository, and must stay one: everyone who can reach it reads its plain files{% else %}`{{ project_name }}` may be a public repository: everyone who can reach it reads its files{% endif %}, today and in its history,
+including forks and caches{% if sealed %}. Only what is sealed to a key is not readable{% endif %} (see `docs/security.md`).
 
 ## Reporting a leak or a vulnerability
 

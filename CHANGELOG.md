@@ -33,7 +33,10 @@ What moved:
 - `tools/foundation/settings.json` has the shared deny rules and the guard's hook. An update puts them into `.claude/settings.json`, takes
   out those that the template dropped, and adds no permission.
 - `tools/foundation/policy.py` has the allow and deny lists of every project. `[files]` in `policy.toml` only adds to them.
-- `foundation.mk` has `help`, `install`, `check` and `test` too, and without the engine also `lint`, `drift` and `gate`. The `Makefile`
+- Two answers replace `with_engine`: `sealed` (data that only the owners may open) and `private_files` (private data that agents may read, in a
+  repository that must stay private). A project with the engine becomes `sealed` without `private_files` and keeps its lists and rules. One
+  without it now gets the guard, the hooks, the scan and CI too, and `private_files`. The answers are in `tools/foundation/project.toml`.
+- `foundation.mk` has `help`, `install`, `check` and `test` too. The `Makefile`
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.
 - `SECURITY.md`, `CLAUDE.md`, `requirements-lint.txt` and `requirements-audit.txt` are shared files. The two `.in` files are gone.
 - The engine's tests run in repo-foundation only, on Linux and macOS, and the update deletes them. The gate runs lint, then the project's
@@ -44,7 +47,7 @@ What moved:
 
 Newly allowed:
 - Agents merge pull requests after a review panel and green CI, whatever files they touch, updates of this template included. An owner
-  merges only what loosens something (`docs/security.md`, Limits); with the engine, every pull request says so in a line `Loosens: ...`.
+  merges only what loosens something (`docs/security.md`, Limits); every pull request says so in a line `Loosens: ...`.
   The owner of all projects decided this for all of them. A pull request from anybody but an owner's account, its agents or Dependabot is
   not merged.
 - While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass. The removed key opens the old text until

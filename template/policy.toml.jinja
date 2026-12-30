@@ -2,13 +2,13 @@
 
 [repo]
 name = "{{ project_name }}"
-# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
+{% if sealed %}# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
 # config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
 env_prefix = "{{ env_prefix }}"
 unit_word = "{{ unit_word }}"
 # Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
 units_dir = "{{ units_dir }}"
-
+{% endif %}
 [files]
 # Patterns of this project, on top of the lists ALLOW and DENY that every project has (tools/foundation/policy.py explains them). max_mib, the
 # largest file, is 5 where it is not set here.
@@ -31,9 +31,10 @@ words = []
 # Hosts the agent may fetch (WebFetch, curl, wget); a host matches itself and its sub-domains. "websearch" allows the WebSearch tool.
 # Empty: no web access. A person edits this list.
 allow = []
-
+{% if sealed %}
 [keys]
 # Owners who each need a primary key in the human and inventory bundles (lowercase letters; set from the `owners` question, empty until named).
 owners = [{% for o in owners.split(',') | map('trim') | reject('equalto', '') %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 # Units that an owner has retired, or single bundles ("cabin/inventory"): only these may be deleted; CI refuses any other bundle that is gone.
 retired = []
+{% endif %}

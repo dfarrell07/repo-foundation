@@ -34,8 +34,8 @@ def rendered(folder):
     project = folder / "project"
     project.mkdir()
     git_init(project)
-    sh([*COPIER, "copy", "--trust", "--defaults", "--quiet", "-d", "project_name=demo", "-d", "units_dir=plots", str(folder / "template"),
-        str(project)], project)
+    answers = ("project_name=demo", "sealed=true", "private_files=false", "units_dir=plots")
+    sh([*COPIER, "copy", "--trust", "--defaults", "--quiet", *(f"-d{a}" for a in answers), str(folder / "template"), str(project)], project)
     sh(["git", "add", "-A"], project)
     sh(["git", "commit", "-qm", "Add the foundation"], project)
     shutil.copytree(ROOT / "tests" / "engine", project / "tests", ignore=shutil.ignore_patterns("__pycache__"))

@@ -15,6 +15,13 @@ ALLOW = ("*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipi
          ".foundation-managed", ".foundation-paths", "requirements*.txt", "requirements*.in")
 DENY = ("**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*")
 MAX_MIB = 5
+SEALED = ("*.age", "*.recipients", "*.sealed-to")  # a project that holds no sealed data has no check that watches these
+
+
+def answers():
+    """`sealed` and `private_files`, as the project answered the template's questions. In a shared file, where no edit passes CI."""
+    with open(Path(__file__).with_name("project.toml"), "rb") as f:
+        return tomllib.load(f)
 
 
 def load(path):
@@ -27,7 +34,7 @@ def load(path):
         raise SealError(f"{path} is not valid TOML: {e}") from e
     files = found.setdefault("files", {})
     files["allow"] = [*ALLOW, *files.get("allow", [])]
-    files["deny"] = [*DENY, *files.get("deny", [])]
+    files["deny"] = [*DENY, *([] if answers()["sealed"] else SEALED), *files.get("deny", [])]
     files.setdefault("max_mib", MAX_MIB)
     return found
 
