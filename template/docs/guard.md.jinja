@@ -11,8 +11,8 @@ calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does
 ## What is refused, and what to do instead
 
 {% if sealed %}The guard refuses `make seal|reseal|unlock|lock|approve|approve-trust|add-yubikey|add-keys|recovery-key|remove-key`
-and `python3 -m tools.foundation`, in any spelling. These are for a person at a terminal (`docs/keys-runbook.md`). The rest:
-{% else %}The guard refuses `python3 -m tools.foundation`, in any spelling: `make check` and `make scan-range` run it. The rest:
+and `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`. These are for a person at a terminal (`docs/keys-runbook.md`). The rest:
+{% else %}The guard refuses `python3 -m tools.foundation`, in any spelling but the `launch.py tools.foundation check` of `make check`; `make scan-range` runs it too. The rest:
 {% endif %}
 | Refused | Instead |
 | --- | --- |
@@ -26,7 +26,6 @@ and `python3 -m tools.foundation`, in any spelling. These are for a person at a 
 {% endif %}| A write to the guard, `tools/foundation/`, `.githooks/`, `.claude/`, `.codex/`, `foundation.mk`, `GNUmakefile`, Git's own settings and hooks; a restore of the whole tree from another revision; `git apply`, `git am` or `patch` with a patch file that changes one of these files | A pull request to repo-foundation for a shared file. `git restore tools/foundation` undoes an edit of the engine. In any other restore, name the project's own files |
 | A write to `policy.toml` | A person edits it: the guard takes the allowed hosts and the words from it |
 | `python3 -c`, `awk` or `node` beside one of these names, also only to read | `cat`, `sed -n` or the Read tool |
-| `ruff check --fix tools` | `ruff check --fix tools/<package>` |
 | A write to `.venv` | `make install`, or `python3 -m venv --clear .venv` |
 | `--no-verify` (and `--no-v...`), `git commit -n`, a git alias, a change of `core.hooksPath` | Correct what the hook reports. `make install-git` sets the hooks, `git config --get core.hooksPath` shows them |
 | `copier update`, `copy` and `recopy` | The pull request that repo-foundation opens for a release |
