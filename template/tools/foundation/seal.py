@@ -249,6 +249,19 @@ def _texts_under_removed_keys(repo, main, commits, head):
                 yield commit, bundle
 
 
+def _tips(repo, head, bases):
+    """{bundle: [{suffix: (id, bytes)} at `head`, then at each of `bases`]} of every bundle that `head` has."""
+    names = map(BUNDLE_FILE.fullmatch, _git_output(repo, "ls-tree", "-r", "--name-only", head).splitlines())
+    bundles = sorted({found[1] for found in names if found})
+    files = _objects(repo, {f"{at}:{bundle}{end}" for at in (head, *bases) for bundle in bundles for end in SEALED_SUFFIXES})
+    return {bundle: [{end: files[f"{at}:{bundle}{end}"] for end in SEALED_SUFFIXES} for at in (head, *bases)] for bundle in bundles}
+
+
+def _sealed_as_listed(tip):
+    shas = [hashlib.sha256(tip[end][1]).hexdigest() for end in (".recipients", ".age")]
+    return tip[".sealed-to"][1].decode(errors="replace").split() == shas
+
+
 def stale_bundles(repo, main, commits, head):
     """Problems for the bundles of a push or a pull request: a text that a removed key opens, in any of `commits` (those of the range that
     touch a bundle: a new seal on top leaves it in the history), and at `head` a bundle that is neither sealed to the keys listed beside it
@@ -259,19 +272,37 @@ def stale_bundles(repo, main, commits, head):
     first = {}  # each bundle once, with the first commit that has it
     for commit, bundle in _texts_under_removed_keys(repo, main, commits, head) if bases else ():
         first.setdefault(bundle, commit)
-    names = map(BUNDLE_FILE.fullmatch, _git_output(repo, "ls-tree", "-r", "--name-only", head).splitlines())
-    bundles = {found[1] for found in names if found}
-    files = _objects(repo, {f"{at}:{bundle}{end}" for at in (head, *bases) for bundle in bundles for end in SEALED_SUFFIXES})
-    for bundle in sorted(bundles):
-        (blob, text), (_, listed), (_, sealed) = (files[f"{head}:{bundle}{end}"] for end in SEALED_SUFFIXES)
-        current = sealed.decode(errors="replace").split() == [hashlib.sha256(data).hexdigest() for data in (listed, text)]
-        if blob and not current and blob not in [files[f"{base}:{bundle}.age"][0] for base in bases]:
+    for bundle, (now, *before) in _tips(repo, head, bases).items():
+        blob = now[".age"][0]
+        if blob and not _sealed_as_listed(now) and blob not in [tip[".age"][0] for tip in before]:
             first.setdefault(bundle, head)
     why = ("may open with a removed key, and a new seal on top leaves it in the history: keep your edits aside, start again from "
            "origin/main (repeat a key change of your own there), make approve, make unlock, re-apply the edits, make seal")
     why = why if bases else NO_HISTORY
     return [f"{commit[:10]} {unit}/{name}: {name}.age {typed(why, Path(repo, folder, unit), name)}"
             for bundle, commit in first.items() for folder, unit, _, name in [bundle.split("/")]]
+
+
+def unsealed_lists(repo, main, head):
+    """Problems for the lists that the change from `main` to `head` alters without their new seal: until that comes, a removed key opens the
+    text and a new one does not. Only the keys of an owner who comes or leaves with this change may wait, since `make reseal` wants the
+    policy.toml of main. A list that waits on main already is no matter of this change."""
+    def owners(commit):
+        return set(tomllib.loads(_git_output(repo, "show", f"{commit}:policy.toml")).get("keys", {}).get("owners", []))
+
+    out, bases = [], merge_bases(repo, main, head)
+    for bundle, (now, *before) in _tips(repo, head, bases).items():
+        lists = [tip[".recipients"][1] for tip in before]
+        if not bases or now[".recipients"][1] in lists or _sealed_as_listed(now):
+            continue
+        listed, *lists = (parse_recipients(text.decode(errors="replace")) for text in (now[".recipients"][1], *lists))
+        moved = [{"the paper" if kind == "recovery" else owner for owner, kind, _ in set(listed) ^ set(old)} for old in lists]
+        if not any(names and names <= owners(head) ^ owners(base) for names, base in zip(moved, bases, strict=True)):
+            _, unit, _, name = bundle.split("/")
+            out.append(f"{unit}/{name}: this change alters its list of keys without the seal ({pending_change(name, lists[0], listed)}): "
+                       "make reseal, and commit it in the same pull request. Only the keys of an owner whom the change adds to "
+                       "policy.toml, or takes out, go to main first (docs/keys-runbook.md)")
+    return out
 
 
 def branch_bases(repo):

@@ -18,7 +18,9 @@ changed in `sealed/` after every step below.
 
 `make reseal` seals again every bundle whose list of keys changed, with one touch for each and without a file on the disk; any key that
 was listed until then opens them. It asks for the approval of the new list first. A changed list takes effect only then: `make check`
-warns until it is done.
+warns until it is done, and CI refuses a pull request that changes a list without that seal. So the seal goes into the same pull request:
+if you have no key that opens the data now, push the branch, and an owner who has one checks it out, runs `make reseal`, commits and
+pushes it there. Only the keys of an owner who joins or leaves go to `main` first (their sections say so).
 
 **Compare keys** means: `make approve` and `make reseal` print a fingerprint for each new key; read it to the owner who holds that key,
 by phone or in person. A Git name proves nothing. A key marked "approved here before" was compared then.
@@ -60,8 +62,8 @@ The spare opens everything meanwhile.
 1. `make remove-key KEY=<last 8 characters>` (without `KEY=` it lists the keys) takes it out of every {{ unit_word }}. A lost primary's
    spare becomes the primary. It refuses when a list would have nothing left to take over: step 2 first.
 2. The new spare: "A new YubiKey", for each further {{ unit_word }} `make add-keys {{ U }}=<unit id> FROM=<the first>`. It can also come
-   later.
-3. `make reseal`, with the old spare in, commit. The other owner pulls, `make approve` (compare keys).
+   later, in a pull request with a reseal of its own.
+3. `make reseal`, with the old spare in, and commit, all in the pull request of step 1. The other owner pulls, `make approve` (compare keys).
 4. In each other project that step 1 named: what it printed there. It names only checkouts where this computer approved a list: think of
    projects that you use elsewhere.
 5. The lost key still opens old commits and backups: change every password and code it could read, `make backup`, destroy older backups.
@@ -74,7 +76,7 @@ The name and the keys go to `main` in one change: a listed owner without a prima
 2. For each {{ unit_word }}, the new owner's keys: "A new YubiKey", primary and spare; from the second {{ unit_word }} on
    `make add-keys FROM=<the first>`, also when they have keys in another project. `make check` names every {{ unit_word }} still without.
 3. Commit `policy.toml` and the `.recipients` files, get them merged to `main`, pull.
-4. Someone who could already open the data runs `make reseal` (compare keys) and commits. Only then can the new keys open it.
+4. Someone who could already open the data runs `make reseal` (compare keys) and commits: a second pull request. Only then can the new keys open it.
 5. The other computers: pull, `make approve` (compare keys).
 
 ## Retire a {{ unit_word }}

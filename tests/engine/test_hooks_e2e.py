@@ -371,6 +371,54 @@ class PrePush(HookCase):
         done = self.push()
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def owners(self, repo, names):
+        policy = repo.path / "policy.toml"
+        policy.write_text(re.sub(r"(?m)^owners = .*$", f"owners = {names}", policy.read_text()))
+        repo.ok("commit", "-q", "--no-verify", "--allow-empty", "-am", "owners")
+
+    def test_a_changed_list_reaches_main_with_its_seal_or_with_the_owner_whose_keys_it_changes(self):
+        old, spare, joins, paper = (f"# {name}\nage1{name[0] * 20}{name[-1] * 20}\n"
+                                    for name in ("alpha primary", "alpha spare", "gamma primary", "offline recovery"))
+        self.owners(self.a, ["alpha"])
+        self.bundle(self.a, old, "text")
+        self.a.ok("push", "-q", "--no-verify", "origin", "main")
+        refused = f"{UNIT}/human: this change alters its list of keys"
+
+        def branch(*steps):
+            self.a.ok("checkout", "-q", "-B", "work", "origin/main")
+            for step in steps:
+                self.owners(self.a, step) if isinstance(step, list) else self.bundle(self.a, *step)
+            return self.scan(self.a, "origin/main")
+
+        for name, steps, passes in (
+            ("a spare", [(old + spare,)], False),
+            ("a comment", [(old + "\n",)], False),
+            ("a spare, then its seal", [(old + spare,), (old + spare, "sealed")], True),
+            ("a spare that was taken out again", [(old + spare,), (old,)], True),
+            ("a new owner", [["alpha", "gamma"], (old + joins,)], True),
+            ("a new owner and somebody else's spare", [["alpha", "gamma"], (old + spare + joins,)], False),
+            ("an owner who leaves, and the paper", [["gamma"], (joins + paper,)], False),
+            ("an owner in name only", [["alpha", "gamma"], (old + spare,)], False),
+            ("a list that cannot be read", [["alpha", "gamma"], ("a note\n" + old + joins,)], None),
+        ):
+            with self.subTest(name):
+                done = branch(*steps)
+                if passes is None:
+                    self.assertIn("error: recipients line 1", done.stderr)
+                    continue
+                self.assertEqual((done.returncode == 0, refused in done.stderr), (passes, not passes), done.stderr)
+                if not passes:
+                    self.assertIn("make reseal", done.stderr)
+                    self.assertNotIn("Fix it in the history", done.stderr)
+                    self.assertEqual(self.a.git("push", "-q", "-f", "--dry-run", "origin", "work").returncode, 0)  # the hook lets it wait
+        branch(["alpha", "gamma"], (old + joins,))
+        self.a.ok("push", "-q", "--no-verify", "origin", "work:main")
+        self.a.ok("fetch", "-q", "origin")
+        self.a.ok("commit", "-q", "--no-verify", "--allow-empty", "-m", "other work, while main waits for the seal")
+        self.assertEqual(self.scan(self.a, "origin/main").stderr, "")
+        self.assertEqual(branch((old + joins, "sealed")).stderr, "")
+        self.assertIn(refused, branch((old + joins + spare,)).stderr)
+
     def test_an_edit_that_main_had_first_may_be_merged_into_a_waiting_key_change(self):
         self.bundle(self.a, "old keys\n", "text")
         self.a.ok("push", "-q", "origin", "main")

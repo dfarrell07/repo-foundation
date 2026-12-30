@@ -63,8 +63,9 @@ Newly allowed:
   merges only what loosens something (`docs/security.md`, Limits); every pull request says so in a line `Loosens: ...`.
   The owner of all projects decided this for all of them. A pull request from anybody but an owner's account, its agents or Dependabot is
   not merged.
-- While a key change waits for its new seal, `make check`, the commit hook and CI warn and pass. The removed key opens the old text until
-  `make reseal`.
+- While a key change waits for its new seal, `make check` and both hooks warn and pass. The removed key opens the old text until
+  `make reseal`. CI refuses the pull request that changes the list until that seal is in it, except for the keys of an owner whom the same
+  change adds to `policy.toml` or takes out; other pull requests stay green meanwhile.
 - The commit that removes a leaked key can be pushed. A merge that brings a published key into a branch is still refused: rebase instead.
 - The guard no longer refuses text that a plain command only carries: a commit message, a search pattern, a page (`.md`, `.txt`, `.rst`)
   written with a heredoc. Nor ordinary work in a worktree under `.claude/worktrees/`. What `gh` publishes may hold the bare word `private`,

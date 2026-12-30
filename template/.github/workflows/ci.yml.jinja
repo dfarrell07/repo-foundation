@@ -72,7 +72,7 @@ jobs:
       - name: Run the gate (the checks again, lint, then the project's tests)
         run: make gate
 {% endraw %}{% if sealed %}{% raw %}
-  # Red means that an owner merges: whoever is on a list can open the data. Not part of the job above, which stays green for it.
+  # Red means that an owner merges: whoever is on a list can open the data. The job above is green for a changed list once it has its seal.
   key-lists:
     name: Key lists unchanged
     if: github.event_name == 'pull_request'

@@ -142,7 +142,10 @@ def cmd_scan_push(args):
 
 def cmd_scan_range(args):
     """CI: the commits of a pull request or a push (base..head)."""
-    return report_range(args.base, args.head, args.base)  # not origin/main: after a push to main that is `head`
+    status = report_range(args.base, args.head, args.base)  # not origin/main: after a push to main that is `head`
+    for problem in (unsealed := seal.unsealed_lists(ROOT, args.base, args.head)):  # not in the push hook: a branch may wait for who seals
+        print(f"refused: {problem}", file=sys.stderr)
+    return 1 if unsealed else status
 
 
 def cmd_drift_rerender(_args):
