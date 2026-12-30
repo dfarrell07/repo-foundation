@@ -1,4 +1,4 @@
-.PHONY: install test rehearse update-projects project-settings
+.PHONY: install test new-project rehearse update-projects project-settings
 
 install: ## venv with the pinned copier
 	python3 -m venv .venv
@@ -6,6 +6,9 @@ install: ## venv with the pinned copier
 
 test: ## the template's tests, and the engine's in a rendered project
 	.venv/bin/python scripts/run_tests.py
+
+new-project: ## make a project from the newest release, here and on GitHub: NAME=car [PUBLIC=1] [OWNER=...] [<question of copier.yml>=<answer>]
+	.venv/bin/python scripts/new_project.py $(MAKEOVERRIDES)
 
 rehearse: ## try the last commit, or a local tag, on every project before the tag is pushed: [V=v0.5.9] [REPO=owner/name]
 	.venv/bin/python scripts/rehearse.py "$(or $(V),HEAD)" $(if $(REPO),"$(REPO)")

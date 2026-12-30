@@ -30,9 +30,23 @@ def done(value):
     (state / "pulls.json").write_text(json.dumps(pulls))
     print(json.dumps(value))
     sys.exit()
+repos = json.loads((state / "repos.json").read_text())
+if path == "user":
+    done({{"login": "me"}})
+if path == "user/repos":
+    name = "me/" + body["name"]
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(state / name)], check=True)
+    new = {{**body, "full_name": name, "clone_url": str(state / name)}}
+    (state / "repos.json").write_text(json.dumps([*repos, new]))
+    if (state / "lose").exists():
+        sys.exit("gh: Bad Gateway (HTTP 502)")
+    done(new)
 if path.startswith("user/repos"):  # one repository on a page
     page = int(path.rsplit("=", 1)[1])
-    done(json.loads((state / "repos.json").read_text())[page - 1:page])
+    done(repos[page - 1:page])
+if path.count("/") == 2:
+    found = [repo for repo in repos if "repos/" + repo["full_name"] == path]
+    done(found[0]) if found else sys.exit("gh: Not Found (HTTP 404)")
 name, rest = "/".join(path.split("/")[1:3]), path.split("/", 3)[3]
 mine = [p for p in pulls if p["repo"] == name]
 if rest.startswith(("rulesets", "actions/")):
@@ -580,6 +594,54 @@ class UpdateProjects(unittest.TestCase):
         self.assertIn("me/demo: passes\nme/red: FAILS", said)
         self.assertEqual((sh(["git", "for-each-ref"], demo).stdout, self.pulls()), (refs, []))
         self.assertIn("not the newest release", self.run_script("v0.0.1", str(demo), script="rehearse.py", code=1))
+
+    def test_a_new_project_is_one_command_that_can_be_repeated_until_it_is_done(self):
+        def make(*words, code=0):
+            done = subprocess.run(["make", "-s", "new-project", *words], cwd=self.tpl, capture_output=True, text=True, check=False,
+                                  env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", **self.env})
+            self.assertEqual(done.returncode, code, done.stdout[-1500:] + done.stderr[-1500:])
+            return done.stdout + done.stderr
+
+        def names():
+            return [repo["full_name"] for repo in json.loads((self.state / "repos.json").read_text())]
+
+        python = f"mkdir -p .venv/bin; printf '#!/bin/sh\\nexec {sys.executable} \"$$@\"\\n' > .venv/bin/python; chmod +x .venv/bin/python"
+        recipes = self.tpl / "template" / "foundation.mk.jinja"
+        install = recipes.read_text().split("\ninstall:")[1].split("\n", 1)[1].split("\n\n", 1)[0]
+        recipes.write_text(recipes.read_text().replace(install, f"\t{python}\n\t$(MAKE) install-git\n"))  # no download in a test
+        self.release("v0.0.2", {"notes.xyz": "x"})  # its gate fails
+        subprocess.run(["sh", "-c", python.replace("$$", "$")], cwd=self.tpl, check=True)
+        (self.state / "settings.json").write_text("{}")
+        car = self.tmp / "car"
+
+        self.assertIn("make new-project NAME=car", make("NAME=../car", code=2))
+        self.assertIn("does not ask for colour", make("NAME=car", "colour=red", code=2))
+        self.assertIn("notes.xyz: not allowed", make("NAME=car", "unit_word=trip", code=2))
+        self.assertEqual(names(), [])
+        (self.tpl / "template" / "notes.xyz").unlink()
+        self.release("v0.0.3", {})
+        (self.state / "lose").touch()
+        self.assertIn("HTTP 502", make("NAME=car", "unit_word=trip", "owners=ada, bob", code=2))  # created, but the answer was lost
+        (self.state / "lose").unlink()
+        self.assertEqual(names(), ["me/car"])
+
+        said = make("NAME=car", "unit_word=trip", "owners=ada, bob")
+        self.assertIn("me/car is ready, in", said)
+        self.assertIn('"First setup"', said)
+        self.assertTrue(json.loads((self.state / "repos.json").read_text())[0]["private"])
+        bare = self.state / "me" / "car"
+        self.assertEqual(sh(["git", "log", "--format=%s %D", "main"], bare).stdout, "Chore: start from repo-foundation v0.0.3 HEAD -> main\n")
+        self.assertEqual(sh(["git", "status", "--porcelain", "--branch"], car).stdout, "## main...origin/main\n")
+        self.assertEqual(tomllib.loads(self.show(bare, "main", "policy.toml"))["keys"]["owners"], ["ada", "bob"])
+        self.assertIn("unit_word: trip", self.show(bare, "main", ".copier-answers.yml"))
+        self.assertIn('"foundation: main"', (self.state / "settings.json").read_text())
+        self.repos = json.loads((self.state / "repos.json").read_text())
+
+        self.assertIn("car exists", make("NAME=car", code=2))
+        self.other("taken", "")
+        (self.tmp / "taken").rename(self.tmp / "moved")
+        self.assertIn("me/taken exists on GitHub", make("NAME=taken", code=2))
+        self.assertFalse((self.tmp / "taken").exists())
 
     def test_the_settings_are_compared_and_added_only_when_asked(self):
         def settings():
