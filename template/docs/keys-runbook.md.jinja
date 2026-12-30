@@ -40,8 +40,8 @@ it. A Git name proves nothing. A key marked "approved here before" was compared 
 
 `make unlock` and the key commands refuse while an agent program runs, and name its process, program and folder: leave that session with
 `/exit`, or stop the launchd job or systemd unit that would start it again. After `make lock` start the job again, or go on with
-`claude --continue` in that folder. Runs on a timer (`docs/runs.md`) need no pause: none starts while a bundle is unlocked in any project
-on this computer.
+`claude --continue` in that folder. A run through `run_claude` (`docs/runs.md`) needs no pause: it does not start while a bundle is unlocked
+in any project on this computer.
 
 Unlocked files are plain text on the disk: keep them out of cloud sync and lock when done (on a Mac, Time Machine skips them).
 
