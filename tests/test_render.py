@@ -786,6 +786,16 @@ class Render(unittest.TestCase):
             sh(["git", "rm", "-q", "-f", name], dest)
         sh(["make", "check", f"PY={sys.executable}"], dest)  # the real Makefile is fine
 
+    def test_a_worktree_finds_the_python_of_a_main_checkout_whose_path_has_a_space(self):
+        dest = self.hook_project("it's my (own) project")
+        work = self.tmp / "work"
+        self.hermetic(["git", "worktree", "add", "-q", "-b", "side", str(work)], dest)
+        self.hermetic(["make", "check"], work)
+        zizmor = dest / ".venv" / "bin" / "zizmor"  # looked for beside that Python
+        zizmor.write_text("#!/bin/sh\necho found zizmor\n")
+        zizmor.chmod(0o755)
+        self.assertIn("found zizmor", self.hermetic(["make", "lint-extra", "CI="], work, check=False).stdout)
+
     def test_copier_is_installed_when_an_update_or_a_new_render_needs_it(self):
         dest = self.copy("demo", project_name="demo")
         for target, needed in (("install", False), ("drift-rerender", True), ("foundation-update", True)):

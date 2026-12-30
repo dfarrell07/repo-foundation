@@ -2,8 +2,9 @@
 # prerequisite there (`check: my-check`) adds to them.
 .DEFAULT_GOAL := help
 VENV = .venv/bin/python
-# A git worktree without a .venv uses the one of the main checkout, as the git hooks do
-PY ?= $(or $(wildcard $(VENV)),$(wildcard $(dir $(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null))$(VENV)),$(VENV))
+# A git worktree without a .venv uses the one of the main checkout, as the git hooks do. sed: its path may hold a space
+MAIN_PY = $(shell p=$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && p=$${p%/*}/$(VENV) && [ -x "$$p" ] && printf %s "$$p" | sed 's|[^[:alnum:]/._-]|\\&|g')
+PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(VENV))
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
@@ -48,7 +49,7 @@ lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (CI runs it);
 	miss() { if [ -n "$$req" ]; then echo "lint-extra: $$1 is not installed and CI or LINT_EXTRA_REQUIRE is set" >&2; exit 1; fi; \
 	  echo "lint-extra: $$1 is not installed, skipped (CI runs it)"; }; \
 	if command -v actionlint >/dev/null 2>&1; then actionlint || exit 1; else miss actionlint; fi; \
-	z=$$(command -v zizmor || echo $(dir $(PY))zizmor); \
+	z=$$(command -v zizmor || echo "$$(dirname $(PY))/zizmor"); \
 	if [ -x "$$z" ]; then "$$z" --offline .github/workflows || exit 1; else miss zizmor; fi; \
 	if command -v gitleaks >/dev/null 2>&1; then gitleaks git --no-banner --redact || exit 1; else miss gitleaks; fi
 
