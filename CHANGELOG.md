@@ -51,7 +51,8 @@ What moved:
   merge; without it, the account that the repository belongs to.
 - `foundation.mk` has `help`, `install`, `check` and `test` too. The `Makefile`
   includes it last, so its recipe wins over one of the same name there; a prerequisite (`check: my-check`) still adds to it.
-- `make install` no longer installs copier: `make foundation-update` and `make drift-rerender` do it when they need it.
+- `make install` no longer installs copier: `make foundation-update` and `make drift-rerender` do it when they need it, into
+  `.venv/copier`, so that the gate never runs with its packages.
 - In a git worktree without a `.venv`, `make gate` and every other target but the sealing ones use the main checkout's.
   With one, the git hooks take it too, as make does. The path of the main checkout may hold a space.
 - `SECURITY.md`, `CLAUDE.md`, `requirements-lint.txt` and `requirements-audit.txt` are shared files. The two `.in` files are gone.

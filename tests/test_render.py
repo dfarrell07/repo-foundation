@@ -796,6 +796,18 @@ class Render(unittest.TestCase):
         zizmor.chmod(0o755)
         self.assertIn("found zizmor", self.hermetic(["make", "lint-extra", "CI="], work, check=False).stdout)
 
+    def test_copier_does_not_go_into_the_venv_of_the_gate(self):
+        dest = self.hook_project()
+        python, log = dest / ".venv" / "bin" / "python", self.tmp / "log"
+        python.write_text(python.read_text().replace("exec", f'echo "$@" >> "{log}"\nexec'))
+        work = self.tmp / "work"
+        self.hermetic(["git", "worktree", "add", "-q", "-b", "side", str(work)], dest)
+        for folder in (dest, work):
+            self.assertIn("match the template", self.hermetic(["make", "drift-rerender"], folder).stdout)
+            self.assertEqual(self.hermetic(["git", "status", "--porcelain"], folder).stdout, "")
+        self.assertNotIn("pip", log.read_text())
+        self.hermetic(["make", "check"], work)  # with the main checkout's Python, as before
+
     def test_install_git_writes_nothing_that_is_set_already(self):
         dest = self.copy("demo", project_name="demo")
         lock = dest / ".git" / "config.lock"  # what another agent's git holds while it writes
