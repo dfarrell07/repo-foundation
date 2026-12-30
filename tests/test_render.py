@@ -955,6 +955,14 @@ class Render(unittest.TestCase):
         self.assertIn("requirements-drift.txt", (dest / ".foundation-managed").read_text())
         self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
 
+    def test_the_security_guide_gives_agents_no_unlock_that_the_guard_refuses(self):
+        dest = self.copy("demo", project_name="demo")
+        guard = (dest / "docs" / "guard.md").read_text()
+        self.assertIn("make seal|unlock|lock", guard)  # the guard refuses an agent the unlock command ...
+        tiers = (dest / "docs" / "security.md").read_text().split("## Tiers")[1].split("\n\n")[1]
+        self.assertNotIn("Agents may unlock", tiers)  # ... so the guide cannot say that agents may
+        self.assertIn("guard", tiers.split("T2")[0])  # and says what keeps them from it
+
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
         text = (dest / ".github" / "dependabot.yml").read_text()
