@@ -395,7 +395,8 @@ class Files(GuardCase):
                           (f"file://{self.root}/priv%61te/a", "read"), (f"FILE://localhost{self.root}/notes/server%2Ekey", "read"),
                           (f"file://{self.home}/.config/house/x", "read"), ("file:notes/%2e%2e/private%2Fa", "read"),
                           (f"file://{self.root}/notes/server.key?x#y", "read"), (f"file://{self.root}/.claude/settings.json", "write"),
-                          (f"file://{self.root}/policy%2Etoml", "write"), ("file:///$NOT_SET_ANYWHERE/x", "read")):
+                          (f"file://{self.root}/policy%2Etoml", "write"),
+                          ("file:///private/var/../../../policy.toml", "write"),  # `..` climbs no higher than it did ("file:///$NOT_SET_ANYWHERE/x", "read")):
             with self.subTest(uri=uri):
                 self.assert_blocked(f"mcp__fs__{tool}", {"uri": uri})
         for tool in ("read", "write"):
