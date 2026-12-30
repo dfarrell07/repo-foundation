@@ -899,7 +899,7 @@ PATH_KEY = re.compile(r"path", re.I)
 PATH_LIKE_LAST_WORD = {"file", "files", "source", "sources", "destination", "destinations", "uri", "uris", "target", "targets"}
 
 
-FILE_URI = re.compile(r"\s*file:(?://(?:localhost(?=/))?)?", re.I)
+FILE_URI = re.compile(r"\A\s*file:(?://(?:localhost(?=/))?)?", re.I)
 FILE_ADDRESS = re.compile(r"\s*file:(?:/|\S+\s*$)", re.I)  # in a field of any name; prose may start with `file: ` or `file:line of`
 
 
@@ -925,9 +925,11 @@ def check_unrecognised(tool, tool_input, cwd, root):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
                 # as written too, but the `private` of a macOS system folder is not the project's private/ (the level stays, for `..`)
-                paths.append(re.sub(rf"(?i)^(file:(?://(?:localhost)?)?)/private(?=/(?:{'|'.join(MACOS_SYSTEM)})/)", r"\1/_", item))
+                # unless something here has the name of its first part (`file:`): then a tool can follow the text as a path
+                real = isinstance(cwd, str) and os.path.isabs(cwd) and os.path.lexists(os.path.join(cwd, item.split("/", 1)[0]))
+                paths.append(item if real else re.sub(rf"(?i)^(file:(?://(?:localhost)?)?)/private(?=/(?:{'|'.join(MACOS_SYSTEM)})/)", r"\1/_", item))
                 if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
-                    file = FILE_URI.sub("", item)
+                    file = FILE_URI.sub("", item, count=1)
                     paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")
