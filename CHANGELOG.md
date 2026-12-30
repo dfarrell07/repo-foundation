@@ -13,7 +13,7 @@ To do, only where it applies:
 - Keys, by a person: delete `sealed/agent.*` and the agent key in the vault (the `agent` bundle is gone: the guard never let an agent open
   it), and `identity-*.txt` in the config folder (nothing reads it now). On every computer that seals, install `age` 1.3.0
   and `age-plugin-yubikey` 0.6.0 or newer before the next seal.
-- A list of keys with a comment of your own: a person takes the comment out and runs `make approve`. That needs no new seal.
+- A list of keys with a comment of your own: a person takes the comment out. That needs no new seal.
 - A check or test of the project's own that reads a list of keys has to take the line `# removed <owner> <kind> <fingerprint>`, which
   `make remove-key` leaves there, or goes: the engine checks these lists.
 - `policy.toml`: agents merge pull requests of the GitHub accounts in `[repo] github` only. Empty or missing, it is the account that the
@@ -113,8 +113,9 @@ Sealing and keys (`docs/keys-runbook.md`):
 - `make reseal` seals every bundle whose list changed again, one touch each.
 - `make add-keys FROM=<unit or checkout>` takes over the owners' keys and the paper, so nobody enrolls a YubiKey twice.
   `make remove-key KEY=<last 8 characters>` takes a key out of every unit or of none, and names the other projects that have it. With
-  `ALL=1`, these, `make approve` and `make reseal` do every project on the computer, and print as commands what they could not finish.
-  `make approve` marks a key that was approved here before for the same owners.
+  `ALL=1`, these and `make reseal` do every project on the computer, and print as commands what they could not finish.
+- `make approve` is gone: `make unlock`, `seal` and `reseal` show a list that is new to the computer and ask, and mark a key that was
+  approved there before for the same owners.
 - An owner who leaves: take the name out of `[keys] owners`, then `make remove-key` for each key. For a paper it asks whether that is lost
   or only leaves this project; Enter means lost.
 - `make unlock` needs a terminal, as the key commands do.

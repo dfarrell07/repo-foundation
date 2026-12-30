@@ -262,7 +262,7 @@ class Bundles(unittest.TestCase):
         add_key(self.house, ["human"], "alpha", "spare", extra)
         with self.assertRaises(seal.SealError) as caught:
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
-        self.assertIn("never approved", str(caught.exception))
+        self.assertIn("not approved", str(caught.exception))
         # the stale ciphertext no longer matches the recipients: the gate says so
         self.assertTrue(any("its list changed after the seal" in p for p in seal.bundle_warnings(self.house, "human")))
 
@@ -1503,16 +1503,15 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         good = self.recipients_text()
         self.rec_path().write_text(good)
-        args = mock.Mock(unit="x", all=False)
         with self.assertRaises(seal.SealError):
-            self.run_cli_step(cli.cmd_approve, args, ["no"])
+            self.run_cli_step(lambda _: cli.approve_waiting(self.house), None, ["no"])
         self.assertFalse(seal.approved(self.house, "human"))
         self.rec_path().write_text(good.replace("# offline recovery", "# gamma spare"))  # a rule break in the later bundle
         with self.assertRaises(seal.SealError):
-            self.run_cli_step(cli.cmd_approve, args, ["yes"])
+            self.run_cli_step(lambda _: cli.approve_waiting(self.house), None, ["yes"])
         self.assertFalse(seal.approved(self.house, "human"), "the human bundle was recorded although the inventory failed")
         self.rec_path().write_text(good)
-        self.run_cli_step(cli.cmd_approve, args, ["yes"])
+        self.run_cli_step(lambda _: cli.approve_waiting(self.house), None, ["yes"])
         self.assertTrue(seal.approved(self.house, "human"))
 
     # --- losing one key must not lock the owner out (remove-key, recovery swap, a checked paper) ---
@@ -1845,6 +1844,9 @@ class OneSetOfKeys(unittest.TestCase):
         plug_in(self.tmp, f"{owner}-{kind}")
         return self.step(cli.cmd_add_yubikey, unit, "", owner=owner, kind=kind)
 
+    def approve(self, unit, *answers):
+        return self.step(lambda _: cli.approve_unit(unit), unit, *answers)
+
     def take(self, unit, source, paper="same"):
         return self.step(cli.cmd_add_keys, unit, source=str(source), paper=paper)
 
@@ -1853,7 +1855,7 @@ class OneSetOfKeys(unittest.TestCase):
 
     def round_trip(self, unit, text):
         """Approve, open what is there, write, seal, lock, open again: with the YubiKey that is plugged in."""
-        folder, said = unit / "unlocked" / "human", [self.step(cli.cmd_approve, unit, "yes")]
+        folder, said = unit / "unlocked" / "human", [self.approve(unit, "yes")]
         if (unit / "sealed" / "human.age").exists():
             said.append(self.step(cli.cmd_unlock, unit, bundle="human"))
         folder.mkdir(parents=True, exist_ok=True)
@@ -1870,59 +1872,71 @@ class OneSetOfKeys(unittest.TestCase):
         return [self.enroll(self.first, "alpha"), self.enroll(self.first, "alpha", "spare"), self.enroll(self.first, "beta")]
 
     def test_a_first_setup_says_what_is_missing_until_the_list_is_whole(self):
-        self.assertIn("no keys to approve yet: make add-yubikey", self.step(cli.cmd_approve, self.first))
+        self.assertIn("add keys first (make add-yubikey", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
         told = self.first_unit()
         for said in told[:2]:
-            self.assertIn("not complete, so do not approve or commit it yet. human: no primary key for beta (make add-yubikey OWNER=beta", said)
-            self.assertNotIn("Next: make approve", said)
-        self.assertIn("Next: make approve, put the files into first/unlocked/human/", told[2])
+            self.assertIn("not complete, so do not commit it yet. human: no primary key for beta (make add-yubikey OWNER=beta", said)
+            self.assertNotIn("Next: ", said)
+        self.assertIn("Next: make seal, which shows the keys for approval and makes the folder", told[2])
         self.assertIn("Compare the fingerprint", self.round_trip(self.first, "one")[0])
         self.assertIn("make reseal, which shows them for approval", self.enroll(self.first, "beta", "spare"))
 
-    def test_approve_makes_the_folder_for_the_first_files(self):
+    def test_seal_makes_the_folder_for_the_first_files_and_approves_the_list(self):
         """`make lock` removes it, and one made by hand is open to other accounts and in Time Machine."""
         self.first_unit()
         folder, mode = self.first / "unlocked", lambda path: path.stat().st_mode & 0o777
-        self.step(cli.cmd_approve, self.first, "no")
+
+        def sealed(*answers, bundle="human"):
+            return self.step(cli.cmd_seal, self.first, *answers, bundle=bundle, force=False)
+
+        with mock.patch.object(cli, "need_person", side_effect=seal.SealError("for a person")):
+            self.assertIn("refused: for a person", sealed())
+        self.assertIn("refused: not approved", sealed("no"))
         self.assertFalse(folder.exists())
         with mock.patch.object(seal, "exclude_from_backup") as excluded:
-            self.step(cli.cmd_approve, self.first, "yes")
+            self.assertIn(f"put the files into {UNITS}/first/unlocked/human/, then make seal", sealed("yes"))
             self.assertEqual((mode(folder), excluded.call_args_list), (0o700, [mock.call(folder)]))
         self.round_trip(self.first, "one")
         self.assertFalse(folder.exists())
-        self.step(cli.cmd_approve, self.first, "yes")  # nothing comes next
+        self.assertIn("nothing to seal", sealed())
         self.assertFalse(folder.exists())
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.assertIn(f"put the files into {UNITS}/first/unlocked/inventory/", sealed("yes", bundle="inventory"))
         self.assertEqual(mode(folder), 0o700)
         folder.rmdir()
         (folder / "inventory").mkdir(parents=True)
         folder.chmod(0o755)
         (folder / "inventory" / "a.txt").write_text("cable: attic")
-        self.assertEqual(self.step(cli.cmd_seal, self.first, bundle="inventory", force=False), "sealed\n")
+        self.assertEqual(sealed(bundle="inventory"), "sealed\n")
         self.assertEqual(mode(folder), 0o700)
 
-    def test_approve_names_what_is_missing_before_it_asks(self):
-        add_key(self.first, ["human"], "offline", "recovery", self.paper)
-        self.assertIn("refused: human: no primary key for alpha (make add-yubikey OWNER=alpha", self.step(cli.cmd_approve, self.first))
+    def test_unlock_asks_about_a_list_that_is_new_to_this_computer(self):
+        self.first_unit()
+        self.round_trip(self.first, "one")
+        self.enroll(self.first, "beta", "spare")
+        plug_in(self.tmp, "alpha-primary")
+        self.assertIn("refused: not approved", self.step(cli.cmd_unlock, self.first, "no", bundle="human"))
+        self.assertFalse(self.first.joinpath("unlocked").exists())
+        said = self.step(cli.cmd_unlock, self.first, "yes", bundle="human")
+        self.assertRegex(said, r"ADDED   beta spare(.|\n)*Compare the fingerprint(.|\n)*unlocked 1 files")
 
     def test_a_printed_step_works_when_it_is_typed(self):
         """It names the unit where there are several, and the bundle unless it is human, which `make` takes by itself."""
         self.first_unit()
-        self.assertNotIn("UNIT=", self.step(cli.cmd_seal, self.first, bundle="human", force=False))
+        self.assertNotIn("UNIT=", self.step(cli.cmd_seal, self.first, "yes", bundle="human", force=False))
         (self.first / "sealed" / "inventory.recipients").write_bytes((self.first / "sealed" / "human.recipients").read_bytes())
         self.unit(self.one, "second")
-        steps = ((cli.cmd_add_yubikey, {"owner": "beta", "kind": "spare"}, "Next: make approve UNIT=first"),
-                 (cli.cmd_seal, {"bundle": "human", "force": False}, "make unlock UNIT=first, or"),
-                 (cli.cmd_seal, {"bundle": "inventory", "force": False}, "make unlock UNIT=first B=inventory, or"))
+        steps = ((cli.cmd_add_yubikey, {"owner": "beta", "kind": "spare"}, "Next: make seal UNIT=first, which"),
+                 (cli.cmd_seal, {"bundle": "human", "force": False}, "make seal UNIT=first, make lock UNIT=first"),
+                 (cli.cmd_seal, {"bundle": "inventory", "force": False}, "make seal UNIT=first B=inventory, make lock"))
         plug_in(self.tmp, "beta-spare")
         for step, args, said in steps:
             with self.subTest(said=said):
-                self.assertRegex(self.step(step, self.first, "", **args), said)
+                self.assertIn(said, self.step(step, self.first, "yes", **args))
         (self.first / "sealed" / "inventory.age").write_bytes(seal.MAGIC + b"/v1\n")
         with mock.patch.object(cli, "owners", return_value=["alpha", "beta"]):
             self.assertIn("re-seal: make seal UNIT=first B=inventory", "\n".join(cli.check_all(self.one)))
-        self.assertIn("make add-yubikey UNIT=second, or make add-keys UNIT=second", self.step(cli.cmd_approve, self.one / UNITS / "second"))
+        self.assertIn("make add-yubikey UNIT=second, or make add-keys UNIT=second", self.step(cli.cmd_seal, self.one / UNITS / "second", bundle="human", force=False))
 
     def test_the_keys_of_one_unit_serve_the_next_unit(self):
         self.first_unit()
@@ -1933,19 +1947,19 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("no YubiKey with an age key", self.take(second, "first"))
         self.assertEqual(self.listed(second), [])
         plug_in(self.tmp, "alpha-spare")
-        self.assertIn("Next: make approve", self.take(second, "first"))
+        self.assertIn("which shows the keys for approval", self.take(second, "first"))
         self.assertEqual(self.listed(second), self.listed(self.first))
         self.assertIn("no key of alpha, beta that is not in this list already", self.take(second, "first"))
         (second / "unlocked" / "human").mkdir(parents=True)
-        self.assertIn("not approved on this computer", self.step(cli.cmd_seal, second, bundle="human", force=False))
+        self.assertIn("refused: not approved", self.step(cli.cmd_seal, second, "no", bundle="human", force=False))
         self.round_trip(second, "two")
 
     def test_another_project_takes_its_own_owners_keys_and_the_paper_if_wanted(self):
         self.first_unit()
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         plug_in(self.tmp, "alpha-primary")
         whole = self.unit(self.two, "a")
-        self.assertIn("Next: make approve", self.take(whole, self.one))
+        self.assertIn("which shows the keys for approval", self.take(whole, self.one))
         approval = self.round_trip(whole, "two")[0]
         self.assertEqual(approval.count(f"(approved here before, for {self.first}/human)"), 3)
         self.assertRegex(approval, r"ADDED   offline recovery .*[0-9a-f]\n")  # a paper is nobody's by name
@@ -1953,35 +1967,35 @@ class OneSetOfKeys(unittest.TestCase):
         alone = self.unit(self.project("three", "alpha"), "a")
         self.assertIn("one recovery key is required (make recovery-key", self.take(alone, self.first, paper="own"))
         self.assertEqual(self.listed(alone), [("alpha", "primary"), ("alpha", "spare")])
-        self.assertIn("Next: make approve", self.take(alone, self.one))  # the paper after all
+        self.assertIn("which shows the keys for approval", self.take(alone, self.one))  # the paper after all
         self.assertEqual(self.listed(alone)[2:], [("offline", "recovery")])
         self.assertIn("name this project's owners there first", self.take(self.unit(self.project("four"), "a"), self.one))
 
     def test_a_key_under_another_owners_name_is_not_marked_as_compared(self):
         self.first_unit()
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         plug_in(self.tmp, "alpha-primary")
         second = self.unit(self.one, "second")
         self.take(second, "first")
         rec = second / "sealed" / "human.recipients"
         rec.write_text(rec.read_text().replace("# alpha spare", "# beta spare"))
-        shown = self.step(cli.cmd_approve, second, "no")
+        shown = self.approve(second, "no")
         self.assertEqual(shown.count("(approved here before"), 2)
         self.assertIn("Compare the fingerprint", shown)
 
     def test_only_a_list_of_the_same_owners_marks_a_key_as_compared(self):
         """Another project's alpha may be somebody else."""
         self.first_unit()
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         plug_in(self.tmp, "alpha-primary")
         alone = self.unit(self.project("three", "alpha"), "a")
         self.take(alone, self.one)
-        shown = self.step(cli.cmd_approve, alone, "yes")
+        shown = self.approve(alone, "yes")
         self.assertNotIn("(approved here before", shown)
         self.assertIn("Compare the fingerprint", shown)
         same = self.unit(self.project("four", "alpha"), "a")
         self.take(same, self.one)
-        self.assertEqual(self.step(cli.cmd_approve, same, "no").count(f"(approved here before, for {alone}/human)"), 2)
+        self.assertEqual(self.approve(same, "no").count(f"(approved here before, for {alone}/human)"), 2)
 
     def test_a_source_that_is_not_one_list_or_does_not_fit_is_refused(self):
         self.first_unit()
@@ -2001,7 +2015,7 @@ class OneSetOfKeys(unittest.TestCase):
         plug_in(self.tmp, "beta-primary")
         self.take(other, self.one)
         for unit in (self.first, other):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         lost = cli.human_keys(self.first)[1][2]
         self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         self.assertIn(f"# removed alpha primary {seal.fingerprint(lost)}", (self.first / "sealed" / "human.recipients").read_text())
@@ -2013,7 +2027,7 @@ class OneSetOfKeys(unittest.TestCase):
             self.assertEqual(self.listed(unit), before)
         rec = self.first / "sealed" / "human.recipients"  # by hand, or in a pull request
         rec.write_text(rec.read_text() + f"# alpha spare\n{lost}\n")
-        shown = self.step(cli.cmd_approve, self.first, "no")
+        shown = self.approve(self.first, "no")
         self.assertIn(f"WARNING: removed before from {self.first}/human as lost or retired", shown)
         self.assertIn("Compare the fingerprint", shown)
 
@@ -2023,10 +2037,10 @@ class OneSetOfKeys(unittest.TestCase):
         other = self.unit(self.two, "a")
         self.take(other, self.one)
         for unit in (self.first, other):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         new = keygen(self.tmp / "paper2.txt")
         add_key(self.first, ["human"], "offline", "recovery", new)
-        self.assertIn("Next: make approve", self.take(other, self.one))  # both papers are in use
+        self.assertIn("which shows the keys for approval", self.take(other, self.one))  # both papers are in use
         self.step(cli.cmd_remove_key, self.first, "", self.paper[-8:], key=self.paper[-8:])
         self.step(cli.cmd_remove_key, other, "", self.paper[-8:], key=self.paper[-8:])
         self.assertEqual([key for _, kind, key in cli.human_keys(other) if kind == "recovery"], [new])
@@ -2037,7 +2051,7 @@ class OneSetOfKeys(unittest.TestCase):
         other = self.unit(self.two, "a")
         self.take(other, self.one)
         for unit in (self.first, other):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         new, rec = keygen(self.tmp / "paper2.txt"), self.first / "sealed" / "human.recipients"
         add_key(self.first, ["human"], "offline", "recovery", new)
         end, both = self.paper[-8:], rec.read_text()
@@ -2070,7 +2084,7 @@ class OneSetOfKeys(unittest.TestCase):
         second = self.unit(self.one, "second")
         self.take(second, "first")
         for unit, name in ((self.first, "human"), (self.first, "inventory"), (second, "human")):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
             (unit / "unlocked" / name).mkdir(parents=True)
             (unit / "unlocked" / name / "a.txt").write_text(f"{unit.name} {name}")
             seal.seal(unit, name, ["alpha", "beta"])
@@ -2140,7 +2154,7 @@ class OneSetOfKeys(unittest.TestCase):
     def test_reseal_leaves_edits_alone_and_keeps_a_working_copy_without_any_in_step(self):
         second = self.two_units_after_a_key_change()
         for unit in (self.first, second):
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         self.step(cli.cmd_unlock, second, bundle="human")
         note = second / "unlocked" / "human" / "a.txt"
         note.write_text("an edit")
@@ -2160,7 +2174,7 @@ class OneSetOfKeys(unittest.TestCase):
         before = seal.paths(self.first, "human")[0].read_bytes()
         with self.assertRaisesRegex(seal.SealError, "was not approved on this computer"):
             seal.reseal(self.first, "human", None, owners)
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         refusals = (("agents_running", {"return_value": ["claude"]}, "agent programs run"),
                     ("refuse_unmerged", {"side_effect": seal.SealError("unmerged")}, "unmerged"),
                     ("refuse_unreviewed_engine", {"side_effect": seal.SealError("the engine")}, "the engine"),
@@ -2181,7 +2195,7 @@ class OneSetOfKeys(unittest.TestCase):
         for unit, source in ((second, "first"), (other, self.first), (third, self.first)):
             self.take(unit, source)
         for unit in (self.first, other):  # third holds the key too, and was never approved here
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         lost, spare = (key for owner, _, key in cli.human_keys(self.first) if owner == "alpha")
         rec = second / "sealed" / "human.recipients"
         whole = rec.read_text()
@@ -2212,13 +2226,13 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertNotIn("# removed", (self.first / "sealed" / "human.recipients").read_text())
         for unit in units[1:]:
             self.assertEqual(cli.check_all(unit.parents[1]), [])
-        self.assertIn("nothing to approve", self.step(lambda _: cli.cmd_approve(types.SimpleNamespace(unit=None, all=False)), units[1]))
+        self.assertEqual(self.step(lambda _: cli.approve_waiting(units[1]), units[1]), "")
         plug_in(self.tmp, "beta-primary")
         self.assertIn("has no key of alpha that is not in this list already", self.take(self.first, units[1]))
         self.assertIn("unknown owner beta", self.enroll(self.first, "beta"))
         self.assertEqual(self.listed(self.first), [("offline", "recovery"), ("alpha", "primary"), ("alpha", "spare")])
         (self.first / "sealed" / "human.recipients").write_text(before)  # by hand, or by a merge
-        self.assertIn("refused: human: unknown owner beta", self.step(cli.cmd_approve, self.first))
+        self.assertIn("refused: human: unknown owner beta", self.approve(self.first))
         self.assertIn("first/human: human: unknown owner beta", cli.check_all(self.one))
         plug_in(self.tmp, "beta-primary")
         steps, said = self.type_for_all("remove-key", left[2][-8:], answers=[[left[2][-8:]], ["yes"]])
@@ -2235,7 +2249,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         rec.write_text(old)  # a merge that brings the key back into one of the lists
         (second / "unlocked" / "human").mkdir(parents=True)
-        self.step(cli.cmd_approve, second, "yes")
+        self.approve(second, "yes")
         said = f"alpha primary {lost[:12]}...{lost[-8:]}  fingerprint {seal.fingerprint(lost)} was removed from first/human as lost or retired"
         self.assertIn(said, self.step(cli.cmd_seal, second, bundle="human", force=False))
         self.assertIn(f"second/human: {said}: make remove-key KEY={lost[-8:]}", "\n".join(cli.check_all(self.one)))
@@ -2252,7 +2266,7 @@ class OneSetOfKeys(unittest.TestCase):
         a, b, clone = self.unit(spaced, "a"), self.unit(spaced, "b"), self.unit(self.project("clone", "alpha", "beta"), "first")
         for unit in (a, b, clone):
             self.take(unit, self.first)
-            self.step(cli.cmd_approve, unit, "yes")
+            self.approve(unit, "yes")
         for root in (self.one, clone.parents[1]):
             for command in (("init", "-q"), ("remote", "add", "origin", "https://example.invalid/one.git")):
                 subprocess.run(["git", "-C", str(root), *command], check=True, env=GIT_ENV)
@@ -2263,18 +2277,6 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn(f"\n  cd '{spaced}' && make add-keys UNIT=b FROM={self.first} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
         self.assertNotIn(f"cd {clone.parents[1]}", said)
         self.assertIn("git pull", said)
-
-    def test_approve_without_a_unit_covers_each_that_waits(self):
-        self.first_unit()
-        second, third = self.unit(self.one, "second"), self.unit(self.one, "third")
-        plug_in(self.tmp, "alpha-spare")
-        for unit in (second, third):
-            self.take(unit, "first")
-        self.step(cli.cmd_approve, second, "yes")
-        whole = types.SimpleNamespace(unit=None, all=False)
-        said = self.step(lambda _: cli.cmd_approve(whole), self.first, "yes", "yes")
-        self.assertEqual(re.findall(r"^\w+ (\w+):$", said, re.M), ["first", "third"])
-        self.assertIn("nothing to approve", self.step(lambda _: cli.cmd_approve(whole), self.first))
 
     def type_for_all(self, *command, answers):
         """Type a key command in the project one, with ALL=1. `answers`: those for each step, the ones in other checkouts included.
@@ -2343,7 +2345,7 @@ class OneSetOfKeys(unittest.TestCase):
 
     def test_ctrl_c_in_one_project_says_what_is_left_in_all(self):
         one, two = self.tmp / "one", self.tmp / "my two"
-        steps = [(one, "approve"), (one, "reseal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
+        steps = [(one, "remove-key", "age1x"), (one, "reseal"), (two, "--unit", "a", "add-keys", "/x y", "--paper", "own"), (two, "remove-key", "age1" + "k" * 20)]
         with mock.patch.object(cli, "run_in", side_effect=[True, KeyboardInterrupt]), self.assertRaises(seal.SealError) as refused:
             cli.run_all(steps)
         self.assertEqual(str(refused.exception), f"not finished:\n  cd {one} && make reseal\n  cd '{two}' && make add-keys UNIT=a FROM='/x y' "
@@ -2354,7 +2356,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.enroll(self.first, "beta", "spare")
         stranger = self.unit(self.project("theirs", "alpha"), "x")
         self.take(stranger, self.first)
-        self.step(cli.cmd_approve, stranger, "yes")
+        self.approve(stranger, "yes")
         steps, said = self.type_for_all("add-keys", str(self.first), answers=[["yes"], [], [], []])
         self.assertEqual(steps, [f"{name}: --unit {unit} add-keys {self.first} --paper same" for name, unit in (("three", "b"), ("three", "c"), ("two", "a"))], said)
         self.assertEqual([len(self.listed(unit)) for unit in units], [5] * 4)
@@ -2366,9 +2368,9 @@ class OneSetOfKeys(unittest.TestCase):
                          ["three: --unit b", "three: --unit c"])
         self.assertEqual([len(self.listed(unit)) for unit in units], [6, 5, 6, 6])
         plug_in(self.tmp, "alpha-primary")
-        steps, said = self.type_for_all("approve", answers=[["yes"], ["yes", "yes"], ["no"]])
-        self.assertEqual(steps, ["three: approve", "two: approve"])
-        self.assertIn(f"not finished:\n  cd {self.two} && make approve\n", said)
+        steps, said = self.type_for_all("reseal", answers=[["yes"], ["yes", "yes"], ["no"]])
+        self.assertEqual(steps, ["three: reseal", "two: reseal"])
+        self.assertIn(f"not finished:\n  cd {self.two} && make reseal\n", said)
         plug_in(self.tmp, "beta-primary")
         steps, said = self.type_for_all("reseal", answers=[[], [], ["yes"]])
         self.assertEqual(steps, ["three: reseal", "two: reseal"], said)
@@ -2379,11 +2381,11 @@ class OneSetOfKeys(unittest.TestCase):
         other = self.tmp / "other"
         (other / "tools" / "foundation").mkdir(parents=True)
         (other / "tools" / "foundation" / "launch.py").write_text("import os, sys\nsys.exit(sys.argv[1:] + [os.getcwd()] != "
-                                                                  f"['tools.foundation', 'approve', {str(other)!r}])\n")
+                                                                  f"['tools.foundation', 'seal', {str(other)!r}])\n")
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertTrue(cli.run_in(other, "approve"))
+            self.assertTrue(cli.run_in(other, "seal"))
             self.assertFalse(cli.run_in(other, "reseal"))
-        self.assertIn(f"{other}: approve", out.getvalue())
+        self.assertIn(f"{other}: seal", out.getvalue())
 
     def project_with(self, listed):
         unit = self.unit(self.project("elsewhere", "alpha", "beta"), "a")
@@ -2403,7 +2405,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("promoted alpha's spare", said)
         self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
         self.assertNotIn(f"cd {self.one}", said)
-        approval = self.step(cli.cmd_approve, self.first, "no")  # the new primary was compared when it was the spare
+        approval = self.approve(self.first, "no")  # the new primary was compared when it was the spare
         self.assertIn("(was alpha spare)", approval)
         self.assertNotIn("Compare the fingerprint", approval)
         self.enroll(self.first, "alpha", "spare")  # in another slot of the YubiKey that is now the primary
@@ -2424,7 +2426,7 @@ class OneSetOfKeys(unittest.TestCase):
         old = cli.human_keys(self.first)[1][2]
         self.enroll(self.first, "alpha", "spare")
         self.step(cli.cmd_remove_key, self.first, old[-8:], key=old[-8:])
-        self.step(cli.cmd_approve, self.first, "yes")
+        self.approve(self.first, "yes")
         self.assertIn("was sealed before the last change of its list, so it opens with a key of the list before",
                       self.step(cli.cmd_unlock, self.first, bundle="human"))
         plug_in(self.tmp, "alpha-primary")

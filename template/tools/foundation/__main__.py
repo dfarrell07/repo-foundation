@@ -205,11 +205,11 @@ def add_and_say_next(unit, entries):
     print(f"Added to {' and '.join(names)}.")
     missing = seal.check_recipients("human", human_keys(unit), owners())
     if missing:
-        said = "The list is not complete, so do not approve or commit it yet. " + "; ".join(missing)
+        said = "The list is not complete, so do not commit it yet. " + "; ".join(missing)
     elif seal.paths(unit, "human")[0].exists():
         said = "Next, once every list has its new keys: make reseal, which shows them for approval and seals the data again. Commit."
     else:
-        said = f"Next: make approve, put the files into {unit.name}/unlocked/human/, make seal, make lock. Commit."
+        said = "Next: make seal, which shows the keys for approval and makes the folder for the files."
     print(seal.typed(said, unit))
 
 
@@ -384,20 +384,12 @@ def cmd_recovery_key(args):
         print("The old paper opens the data until you make remove-key KEY=<the old recovery key>, make reseal.")
 
 
-def cmd_approve(args):
-    """Without a unit: every list that waits for it."""
-    need_person()
-    lists = seal.key_lists(ROOT / seal.units_dir(ROOT))
-    waiting = list(dict.fromkeys(d for d, name, _ in lists if not seal.approved(d, name)))
-    if args.unit or not lists:
-        waiting = [unit_dir(ROOT, args.unit)]
-    for d in waiting:
+def approve_waiting(d):
+    """Before a unit's bundle is opened or sealed: a list that changed since it was approved on this computer is shown and asked about."""
+    if not all(seal.approved(d, name) for name in seal.BUNDLES if seal.paths(d, name)[1].exists()):
+        need_person()
         print(f"{seal.UNIT_WORD} {d.name}:")
         approve_unit(d)
-    if not waiting:
-        print("nothing to approve: each list is the one approved on this computer")
-    if args.all:
-        run_all([(root, "approve") for root in seal.other_projects(ROOT)])
 
 
 def approve_unit(d):
@@ -407,8 +399,6 @@ def approve_unit(d):
         problems = seal.check_recipients(name, seal.parse_recipients(raw.decode(errors="replace")), owners())
         if problems:
             raise seal.SealError(seal.typed("; ".join(problems), d))
-    if not raws:
-        raise seal.SealError(seal.typed("no keys to approve yet: make add-yubikey, or make add-keys (from another list)", d))
     changes = {name: seal.recipient_changes(d, name, raw) for name, raw in raws.items()}
     for name, lines in changes.items():
         print(f"--- {name}.recipients: changes since the last approval on this computer")
@@ -418,8 +408,6 @@ def approve_unit(d):
         print("your own, and a recovery key, with the one shown when it was made. A Git author name is no proof.")
     if input("Are these the right keys? Type yes: ").strip() != "yes":
         raise seal.SealError("not approved")
-    if any(not seal.paths(d, name)[0].exists() for name in raws):  # its files come next: made by hand, the folder would be open to others
-        seal.make_unlocked(d)
     for name, raw in raws.items():
         seal.approve(d, name, owners(), raw)
     print("approved on this computer")
@@ -447,7 +435,14 @@ def cmd_check(args):
 
 
 def cmd_seal(args):
-    print("sealed" if seal.seal(unit_dir(ROOT, args.unit), args.bundle, owners(), args.force) else "unchanged")
+    d = unit_dir(ROOT, args.unit)
+    age, rec, plain, _ = seal.paths(d, args.bundle)
+    approve_waiting(d)
+    if rec.exists() and not age.exists() and not plain.exists():
+        seal.make_unlocked(d)  # made by hand, it would be open to others, and in Time Machine
+        raise seal.SealError(seal.typed(f"nothing to seal yet: put the files into {plain.relative_to(ROOT)}/, then make seal, make lock",
+                                        d, args.bundle))
+    print("sealed" if seal.seal(d, args.bundle, owners(), args.force) else "unchanged")
 
 
 def cmd_reseal(args):
@@ -460,9 +455,7 @@ def cmd_reseal(args):
     for d, name in waiting:
         seal.refuse_to_open(d, name)  # before any question
     for d in dict.fromkeys(d for d, _ in waiting):
-        if not all(seal.approved(d, name) for unit, name in waiting if unit == d):
-            print(f"{seal.UNIT_WORD} {d.name}:")
-            approve_unit(d)
+        approve_waiting(d)
     for d, name in waiting:
         try:
             entries = seal.reseal(d, name, os.environ.get(seal.IDENTITY_ENV) or None, owners())
@@ -479,7 +472,9 @@ def cmd_reseal(args):
 
 def cmd_unlock(args):
     need_person()
-    files = seal.unlock(unit_dir(ROOT, args.unit), args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
+    d = unit_dir(ROOT, args.unit)
+    approve_waiting(d)
+    files = seal.unlock(d, args.bundle, os.environ.get(seal.IDENTITY_ENV) or None, owners())
     print(f"unlocked {len(files)} files into unlocked/{args.bundle}/ (make lock when done)")
 
 
@@ -534,7 +529,7 @@ def main(argv=None):
     add_keys = command("add-keys", cmd_add_keys, "source")
     add_keys.add_argument("--paper", choices=("same", "own"), default="same")
     command("recovery-key", cmd_recovery_key)
-    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("approve", cmd_approve), command("reseal", cmd_reseal)):
+    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("reseal", cmd_reseal)):
         parser.add_argument("--all", action="store_true", help="and in every other project that has a list approved on this computer")
     args = ap.parse_args(argv)
     try:

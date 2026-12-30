@@ -8,7 +8,7 @@ PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(VENV))
 PYTHON ?= python3
 RUN = $(PY) -I -P tools/foundation/launch.py
 
-.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender{% if sealed %} seal reseal unlock lock backup approve add-yubikey add-keys remove-key recovery-key verify-backup{% endif %}
+.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender{% if sealed %} seal reseal unlock lock backup add-yubikey add-keys remove-key recovery-key verify-backup{% endif %}
 
 help: ## list the targets
 	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -86,7 +86,7 @@ B ?= human
 typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
 everywhere = $(if $(call typed,ALL),--all)
 
-seal: ## UNIT= [B=human] [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
+seal: ## UNIT= [B=human] [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed); asks first about keys that are new to this computer
 	$(F) seal "$(B)" $(if $(call typed,FORCE),--force)
 
 reseal: ## [UNIT=] [ALL=1]  after a change of keys: seal every bundle again whose list changed (person, with a key of the old list; opens them in memory only)
@@ -100,9 +100,6 @@ lock: ## UNIT= [B=human] [DISCARD=1]  remove the plain working copy
 
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums, into a folder of this project in DEST
 	$(F) backup "$(DEST)"
-
-approve: ## [UNIT=] [ALL=1]  approve the lists of keys that wait on this computer, after checking each new key with who holds it
-	$(F) approve $(everywhere)
 
 add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human bundle, and inventory if the unit has it (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"

@@ -429,7 +429,7 @@ class UpdateProjects(unittest.TestCase):
                    ("allow = []", 'allow = ["example.org"]'), ("[scan]", '[spec]\nfields = ["street"]\n\n[scan]'))
             change("Makefile", ("%-12s", "%-17s"), ("include", "serve: ## run it\n\techo run\n\ninclude"))
             change(".claude/settings.json", ('"deny": [', '"allow": ["Bash(ls:*)"],\n    "deny": [\n      "Read(/mine/**)",'),
-                   ('      "Bash(make approve:*)",\n', ""))
+                   ('      "Bash(make unlock:*)",\n', ""))
             change(".gitignore", ("__pycache__/", "/build/\n__pycache__/"))
             change("SECURITY.md", ("may be", "is"))
             (work / "tests" / "test_own.py").write_text("import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        pass\n")
@@ -530,7 +530,7 @@ class UpdateProjects(unittest.TestCase):
         settings = json.loads(self.show(repo, ref, ".claude/settings.json"))
         self.assertEqual(settings["permissions"]["allow"], ["Bash(ls:*)"])
         self.assertEqual(settings["permissions"]["deny"][0], "Read(/mine/**)")
-        self.assertIn("Bash(make approve:*)", settings["permissions"]["deny"])
+        self.assertIn("Bash(make unlock:*)", settings["permissions"]["deny"])
         makefile = self.show(repo, ref, "Makefile")
         self.assertTrue("\nserve: ## run it\n\techo run\n" in makefile and "help:" not in makefile, makefile)
         self.assertTrue(self.show(repo, ref, "AGENTS.md").endswith("\n1. My rule.\n"))

@@ -548,7 +548,7 @@ class Render(unittest.TestCase):
         sh(["git", "worktree", "add", "-q", str(wt)], dest)
         self.assertEqual(sh(["git", "status", "--porcelain"], dest).stdout, "")
         sh(["make", "gate"], wt)
-        steps = ("seal", "unlock", "approve", "remove-key")
+        steps = ("seal", "unlock", "remove-key")
         for target in steps:
             self.assertIn(f"run in the main checkout: {dest}.", sh(["make", target], wt, check=False).stderr)
             self.assertTrue(sh(["make", "-n", target, f"PY={sys.executable}"], wt).stdout.startswith(f"{sys.executable} -I -P -S "), target)
@@ -583,7 +583,7 @@ class Render(unittest.TestCase):
         dest = self.copy("demo", project_name="demo")
         (dest / ".venv" / "bin").mkdir(parents=True)
         (dest / ".venv" / "bin" / "python").symlink_to(sys.executable)
-        for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("approve", "reseal", "remove-key", "add-keys"))):
+        for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("reseal", "remove-key", "add-keys"))):
             for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
                 with self.subTest(target=target, typed=typed, exported=exported):
                     env = {k: v for k, v in os.environ.items() if k != name} | ({name: exported} if exported else {})

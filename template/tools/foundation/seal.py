@@ -77,7 +77,7 @@ UNIT_WORD = answers(Path(__file__).resolve().parents[2]).get("unit_word") or "un
 IDENTITY_ENV = f"{ENV_PREFIX}_IDENTITY"  # names the identity file `unlock` uses
 
 
-MAKE_STEP = re.compile(r"\bmake (seal|unlock|lock|approve|add-yubikey|add-keys|recovery-key)\b(?! (?:UNIT|B)=)")
+MAKE_STEP = re.compile(r"\bmake (seal|unlock|lock|add-yubikey|add-keys|recovery-key)\b(?! (?:UNIT|B)=)")
 
 
 def typed(text, unit, name="human"):
@@ -289,7 +289,7 @@ def stale_bundles(repo, main, commits, head):
         if blob and not _sealed_as_listed(now) and blob not in [tip[".age"][0] for tip in before]:
             first.setdefault(bundle, head)
     why = ("may open with a removed key, and a new seal on top leaves it in the history: keep your edits aside, start again from "
-           "origin/main (repeat a key change of your own there), make approve, make unlock, re-apply the edits, make seal")
+           "origin/main (repeat a key change of your own there), make unlock, re-apply the edits, make seal")
     why = why if bases else NO_HISTORY
     return [f"{commit[:10]} {unit}/{name}: {name}.age {typed(why, Path(repo, folder, unit), name)}"
             for bundle, commit in first.items() for folder, unit, _, name in [bundle.split("/")]]
@@ -816,7 +816,7 @@ def _approved_data(f):
     except ValueError:
         data = None
     if not isinstance(data, dict):  # not passed over: it may hide a bundle that is unlocked, or a key that was removed
-        raise SealError(f"{f} is damaged: make lock in the project that it belongs to, delete it, make approve")
+        raise SealError(f"{f} is damaged: make lock in the project that it belongs to, delete it, and approve its lists again")
     return data
 
 
@@ -1022,10 +1022,10 @@ def seal(unit, name, owners, force=False):
     refuse_symlinks(unit, plain)
     refuse_unmerged(unit, name)
     refuse_unreviewed_engine(unit)
-    if not plain.is_dir():
-        raise SealError(f"nothing to seal: {plain} does not exist (make unlock, or create the folder)")
     if not rec.exists():
         raise SealError(f"no {rec.name}: add keys first (make add-yubikey, or make add-keys FROM=... for keys that another list has)")
+    if not plain.is_dir():
+        raise SealError(f"nothing to seal: {plain} does not exist (make unlock)")
     raw, entries = approved_list(unit, name, owners)
     files = read_tree(plain)
     before = file_sha(age_path)  # verified here; the write below is refused if the file is no longer this
@@ -1051,7 +1051,7 @@ def approved_list(unit, name, owners):
     if problems:
         raise SealError("; ".join(problems))
     if not approved(unit, name, raw):
-        raise SealError(f"{name}.recipients was not approved on this computer: make approve shows its keys")
+        raise SealError(f"{name}.recipients was not approved on this computer: start again, and it shows its keys")
     return raw, entries
 
 
@@ -1133,7 +1133,7 @@ def unlock(unit, name, identity, owners):
     age_path, rec, plain, stamp = paths(unit, name)
     refuse_to_open(unit, name)
     if not approved(unit, name):
-        raise SealError(f"{rec.name} changed or was never approved on this computer: make approve shows its keys")
+        raise SealError(f"{rec.name} was not approved on this computer: start again, and it shows its keys")
     if plain.exists():
         raise SealError(f"{plain} is already unlocked (make lock first)")
     cipher = age_path.read_bytes()  # read once: what is decrypted is what the stamp binds
