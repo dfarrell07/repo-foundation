@@ -282,11 +282,12 @@ def missing_history(repo):
     return not branch_bases(repo) or _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
 
 
-def ciphertext_from_main(repo, rel, path):
-    """Whether the ciphertext at `path` is the one of a commit where this branch left origin/main, and was sealed to the keys listed
-    there when it reached main. That of a key change waiting for its seal is both. One written or merged since the change came from a
-    branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only while main is the first
-    parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared (stale_bundles)."""
+def list_from_main(repo, rel, path):
+    """The list of keys that the ciphertext at `path` was sealed to, "" unless it is the one of a commit where this branch left origin/main,
+    and was sealed to the keys listed there when it reached main. That of a key change waiting for its seal is both. One written or merged
+    since the change came from a branch that did not know the new keys, so the gate does not only warn. On main itself that is seen only
+    while main is the first parent of the merge: a `git pull` makes it the second, so what a push adds to main is also compared
+    (stale_bundles)."""
     ours = _git(repo, "hash-object", "--no-filters", str(path)).stdout.strip()
     sealed = Path(path).with_suffix(".sealed-to").read_text().split()[0]
     for base in branch_bases(repo):
@@ -295,20 +296,30 @@ def ciphertext_from_main(repo, rel, path):
         reached = _git(repo, "log", "-1", "--no-show-signature", "--first-parent", "--format=%H", base, "--", rel).stdout.strip()
         listed = _git(repo, "show", f"{reached}:{Path(rel).with_suffix('.recipients').as_posix()}").stdout
         if sealed == hashlib.sha256(listed.encode()).hexdigest():
-            return True
-    return False
+            return listed
+    return ""
 
 
-def bundle_warnings(unit, name):
-    """Things that are allowed but should not last: a key change that is not sealed yet, and two recovery keys (the
-    old paper still opens it)."""
+def pending_change(name, before, now):
+    """What a change of the list means for the ciphertext that is still sealed to the list `before` (empty: not known)."""
+    if not before:
+        return f"its list changed after the seal: a key added since cannot open {name}.age yet, and one removed since still does"
+    gone, new = ([f"{owner} {kind} ...{key[-8:]}" for owner, kind, key in some if key not in {k for *_, k in others}]
+                 for some, others in ((before, now), (now, before)))
+    said = [f"{key} was removed and still opens {name}.age" for key in gone]
+    said += [f"{key} was added and cannot open {name}.age yet" for key in new]
+    return ", ".join(said) or "a comment in its list changed after the seal"
+
+
+def bundle_warnings(unit, name, sealed_to=""):
+    """Things that are allowed but should not last: a key change that is not sealed yet (`sealed_to`: the list before it, where known), and
+    two recovery keys (the old paper still opens it)."""
     rec = paths(unit, name)[1]
-    pending = [f"{Path(unit).name}/{name}: the recipients changed but {name}.age is still sealed to the old keys, so a removed key "
-               "still opens it: make reseal"] if reseal_pending(unit, name) else []
     try:
-        entries = parse_recipients(rec.read_text()) if rec.exists() else []
+        entries, before = parse_recipients(rec.read_text()) if rec.exists() else [], parse_recipients(sealed_to)
     except (OSError, SealError):
-        return pending
+        entries, before = [], []  # check_bundle names it
+    pending = [f"{Path(unit).name}/{name}: {pending_change(name, before, entries)}: make reseal"] if reseal_pending(unit, name) else []
     if [kind for _, kind, _ in entries].count("recovery") > 1:
         return [*pending, f"{Path(unit).name}/{name}: two recovery keys are listed, so the old paper still opens it: finish replacing it "
                 "(make remove-key, make reseal; docs/keys-runbook.md)"]

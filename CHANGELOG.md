@@ -110,6 +110,7 @@ Sealing:
 - `make seal` refuses, before it writes anything, a bundle that would be larger than `[files] max_mib` lets into a commit.
 - `make reseal` seals every bundle whose list of keys changed again, with one touch each: it asks for the approval of a list where it is
   missing, opens the data in memory only, and refuses while a working copy has edits. It replaces approve, unlock, seal and lock by hand.
+- While a key change waits for its seal, `make check` names the keys that were removed and still open the data, and those added that cannot yet.
 - `make lock` warns while the sealed file is in no commit: it is then the only copy.
 
 Keys:

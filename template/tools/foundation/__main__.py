@@ -56,8 +56,7 @@ def check_all(root):
             if not own and (d / "sealed" / f"{name}.age").exists():
                 found.append(f"{d.name}/{name}: policy.toml [keys] owners is empty")
             age, rel = d / "sealed" / f"{name}.age", f"{seal.units_dir(root)}/{d.name}/sealed/{name}.age"
-            # ROOT: the hook checks an export of the index, which has no .git
-            if seal.reseal_pending(d, name) and not seal.ciphertext_from_main(ROOT, rel, age):
+            if seal.reseal_pending(d, name) and not list_from_main(d, name):
                 if seal.missing_history(ROOT):
                     said = seal.NO_HISTORY
                 else:
@@ -71,10 +70,17 @@ def check_all(root):
     return problems
 
 
+def list_from_main(d, name):
+    """ROOT, not the folder of the unit: the hook checks an export of the index, which has no .git."""
+    age = seal.paths(d, name)[0]
+    return seal.list_from_main(ROOT, age.relative_to(d.parents[1]).as_posix(), age)
+
+
 def warn_all(root):
     """Warnings (the gate still passes) for every unit's bundles."""
     units = sorted((Path(root) / seal.units_dir(root)).glob("*/"))
-    return [seal.typed(w, d, name) for d in units for name in seal.BUNDLES for w in seal.bundle_warnings(d, name)]
+    return [seal.typed(w, d, name) for d in units for name in seal.BUNDLES
+            for w in seal.bundle_warnings(d, name, list_from_main(d, name) if seal.reseal_pending(d, name) else "")]
 
 
 def setup_warnings(root):

@@ -426,7 +426,7 @@ class PrePush(HookCase):
         self.a.write("notes/a.md", "# a\n")
         self.a.ok("add", "notes/a.md")
         for done in (self.a.check(), self.a.commit("Docs: add a note")):
-            self.assertEqual(done.stderr.count("still sealed to the old keys"), 1, done.stderr)
+            self.assertEqual(done.stderr.count("its list changed after the seal"), 1, done.stderr)
 
     def test_a_first_push_with_a_key_change_that_waits_names_the_missing_history(self):
         empty = self.tmp / "empty.git"

@@ -258,7 +258,7 @@ class Bundles(unittest.TestCase):
             seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertIn("never approved", str(caught.exception))
         # the stale ciphertext no longer matches the recipients: the gate says so
-        self.assertTrue(any("still sealed to the old keys" in p for p in seal.bundle_warnings(self.house, "human")))
+        self.assertTrue(any("its list changed after the seal" in p for p in seal.bundle_warnings(self.house, "human")))
 
     def test_unapproved_recipient_change_blocks_seal(self):
         self.make()
@@ -275,7 +275,7 @@ class Bundles(unittest.TestCase):
         rec = self.house / "sealed" / "human.recipients"
         newer = self.tmp / "ew2.txt"
         rec.write_text(rec.read_text().replace(self.keys["beta"][1], keygen(newer)))
-        self.assertTrue(any("still sealed to the old keys" in p for p in seal.bundle_warnings(self.house, "human")))
+        self.assertTrue(any("its list changed after the seal" in p for p in seal.bundle_warnings(self.house, "human")))
         seal.approve(self.house, "human", OWNERS)
         seal.unlock(self.house, "human", self.keys["alpha"][0], OWNERS)
         self.assertTrue(seal.seal(self.house, "human", OWNERS))
@@ -1174,7 +1174,12 @@ class Bundles(unittest.TestCase):
         new = rec.read_text()
         problems, shown = gate()
         self.assertEqual(problems, [])
-        self.assertIn("still sealed to the old keys", shown)
+        self.assertRegex(shown, r"^x/human: beta spare \.\.\.\w{8} was added and cannot open human.age yet: make reseal$")
+        rec.write_text(old.replace(self.keys["beta"][1], keygen(self.tmp / "beta2.txt")))
+        self.assertRegex(gate()[1], rf"beta primary \.\.\.{self.keys['beta'][1][-8:]} was removed and still opens human.age, beta primary \S+ was added")
+        rec.write_text(old + "\n")
+        self.assertIn("x/human: a comment in its list changed", gate()[1])
+        rec.write_text(new)
         # a branch that did not know the key change seals new content to the old keys, and its files are merged over the change
         rec.write_text(old)
         (self.human() / "codes.yml").write_text("newer content")
@@ -1270,7 +1275,7 @@ class Bundles(unittest.TestCase):
         self.assertEqual(history.message_of(self.tmp, "HEAD").strip(), "sealed")
         add_key(self.house, ["human"], "beta", "spare", keygen(self.tmp / "spare.txt"))
         rel = f"{UNITS}/x/sealed/human.age"
-        self.assertTrue(seal.ciphertext_from_main(self.tmp, rel, self.tmp / rel))
+        self.assertTrue(seal.list_from_main(self.tmp, rel, self.tmp / rel))
 
     def test_a_key_change_in_a_clone_without_the_history_of_main_names_what_is_missing(self):
         self.make()
