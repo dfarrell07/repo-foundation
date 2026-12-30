@@ -134,6 +134,8 @@ Sealing:
 - `make reseal` seals every bundle whose list of keys changed again, with one touch each: it asks for the approval of a list where it is
   missing, opens the data in memory only, and refuses while a working copy has edits. It replaces approve, unlock, seal and lock by hand.
 - While a key change waits for its seal, `make check` names the keys that were removed and still open the data, and those added that cannot yet.
+- `make approve` without `UNIT=` asks for each list that waits. With `ALL=1`, `make approve`, `make reseal`, `make remove-key` and
+  `make add-keys` do the same in every other project on the computer.
 - Where an agent program runs, the refusal names its process, program and folder. A program in a folder such as `claude-notes/` is none.
 - `make lock` warns while the sealed file is in no commit: it is then the only copy.
 

@@ -22,6 +22,10 @@ warns until it is done, and CI refuses a pull request that changes a list withou
 if you have no key that opens the data now, push the branch, and an owner who has one checks it out, runs `make reseal`, commits and
 pushes it there. Only the keys of an owner who joins or leaves go to `main` first (their sections say so).
 
+`make approve`, `reseal`, `remove-key` and `add-keys` take `ALL=1`: the same in every other project that has a list approved on this
+computer, one after the other, with the questions of each. First `git pull` in each, on `main` or a new branch; afterwards each needs its
+own commit. `make approve` without `{{ U }}=` asks for each list that waits, in this project.
+
 **Compare keys** means: `make approve` and `make reseal` print a fingerprint for each new key; read it to the owner who holds that key,
 by phone or in person; that of a paper with what you wrote on it. A Git name proves nothing. A key marked "approved here before" was
 compared then, for a list of the same owners.
@@ -46,7 +50,7 @@ Unlocked files are plain text on the disk: keep them out of cloud sync and lock 
 2. Install Python 3.12, git, `age` 1.3.0 and `age-plugin-yubikey` 0.6.0, or newer. Mac: `brew install age age-plugin-yubikey`. Linux: the
    same with Homebrew, or Fedora's `age` and the plugin from its GitHub releases; `pcscd` must run. The `age` of Debian 13 and Ubuntu 26.04
    is too old to seal. Clone, `make install`.
-3. `make approve` for each {{ unit_word }} and each checkout (compare keys).
+3. `make approve` in each checkout (compare keys).
 4. Copy your private-word list, `.git/info/scan-words`, from the old computer: git does not carry it, and `make check` warns
    while it is missing.
 
@@ -66,12 +70,13 @@ a test message.
 The spare opens everything meanwhile.
 
 1. `make remove-key KEY=<last 8 characters>` (without `KEY=` it lists the keys) takes it out of every {{ unit_word }}. A lost primary's
-   spare becomes the primary. It refuses when a list would have nothing left to take over: step 2 first.
-2. The new spare: "A new YubiKey", for each further {{ unit_word }} `make add-keys {{ U }}=<unit id> FROM=<the first>`. It can also come
-   later, in a pull request with a reseal of its own.
+   spare becomes the primary. It refuses when a list would have nothing left to take over: step 2 first, which also saves a
+   reseal when the new YubiKey is at hand. With `ALL=1` it goes on with step 3, and does the same in each other project that has the key.
+2. The new spare: "A new YubiKey", then `make add-keys FROM=<that {{ unit_word }}> ALL=1` for every other list of the same owners. It can also
+   come later, in a pull request with a reseal of its own.
 3. `make reseal`, with the old spare in, and commit, all in the pull request of step 1. The other owner pulls, `make approve` (compare keys).
-4. In each other project that step 1 named: what it printed there. It names only checkouts where this computer approved a list: think of
-   projects that you use elsewhere.
+4. In each other project that step 1 named, unless `ALL=1` did it: what it printed there. It knows only checkouts where this computer
+   approved a list: think of projects that you use elsewhere.
 5. The lost key still opens old commits and backups: change every password and code it could read, `make backup`, destroy older backups.
 
 ## A new owner joins
@@ -105,10 +110,9 @@ CI and the push hook refuse a change that deletes or moves a bundle which `main`
 
 ## Replace the paper
 
-1. New paper: step 3 of First setup. For each further {{ unit_word }} `make add-keys {{ U }}=<unit id> FROM=<the first>`. Two recovery keys
-   may be listed meanwhile.
-2. `make remove-key KEY=<the old recovery key>`, `make reseal`, commit, `make backup`. In each other project it names: what it printed
-   there. Then destroy the old paper and older backups.
+1. New paper: step 3 of First setup, then `make add-keys FROM=<that {{ unit_word }}> ALL=1` for every list that has the old one. Two
+   recovery keys may be listed meanwhile.
+2. `make remove-key KEY=<the old recovery key> ALL=1`, commit in each project, `make backup`. Then destroy the old paper and older backups.
 3. Stolen, not only lost: change what the data holds. Old paper and passphrase open every earlier commit.
 
 ## Only the paper is left

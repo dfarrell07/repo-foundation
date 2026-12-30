@@ -783,14 +783,18 @@ def refuse_removed(unit, entries):
                             "you took it from as well (make remove-key). If it is neither, delete its `# removed` line")
 
 
-def other_lists(root, key):
-    """The unit folders of other checkouts whose lists hold this key now: every unit of each checkout that has a list approved here."""
-    folders = {Path(place).parents[1] for place in approved_lists()} - {(Path(root) / units_dir(root)).resolve()}
-    out = []
-    for folder in sorted(folders):
-        with contextlib.suppress(OSError):
-            out += [unit for unit, _, rec in key_lists(folder) if key in rec.read_text().split()]
-    return list(dict.fromkeys(out))
+def other_projects(root):
+    """{checkout: its unit folders with a list of keys} of the other projects that have a list approved on this computer. One checkout of
+    each, and none of this one: a key change made in two of them would be a conflict."""
+    def project(checkout):
+        return _git(checkout, "remote", "get-url", "origin").stdout or checkout
+
+    out, seen = {}, {project(Path(root).resolve())}
+    for folder in sorted({Path(place).parents[1] for place in approved_lists()}, key=lambda f: (len(f.parts), f)):  # a worktree lies deeper
+        if folder.is_dir() and folder.parent != Path(root).resolve() and project(folder.parent) not in seen:
+            seen.add(project(folder.parent))
+            out[folder.parent] = list(dict.fromkeys(unit for unit, _, _ in key_lists(folder)))
+    return out
 
 
 def approve(unit, name, owners, raw=None):

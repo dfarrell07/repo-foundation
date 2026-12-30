@@ -4,6 +4,7 @@ terminal and refuse to run under an agent program."""
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -198,7 +199,10 @@ def owner_bundles(unit):
 
 def human_keys(unit):
     rec = seal.paths(unit, "human")[1]
-    return seal.parse_recipients(rec.read_text()) if rec.exists() else []
+    try:
+        return seal.parse_recipients(rec.read_text()) if rec.exists() else []
+    except seal.SealError as e:
+        raise seal.SealError(f"{rec}: {e}") from e
 
 
 def add_and_say_next(unit, entries):
@@ -255,18 +259,54 @@ def cmd_add_yubikey(args):
     add_and_say_next(d, [(args.owner, args.kind, key)])
 
 
+def run_in(root, *args):
+    """Run a key command in another checkout, with the engine and the questions of its own. Whether it worked."""
+    print(f"\n{root}: {' '.join(args)}", flush=True)
+    command = [sys.executable, "-I", "-P", "-S", "tools/foundation/launch.py", "tools.foundation", *args]
+    return subprocess.run(command, cwd=root, check=False).returncode == 0
+
+
+def run_all(steps):
+    """Run [(checkout, *arguments)] in turn. One that fails ends the steps of its checkout only."""
+    failed = []
+    for root, *args in steps:
+        if root not in failed and not run_in(root, *args):
+            failed.append(root)
+    if failed:
+        raise seal.SealError(f"not finished: {', '.join(map(str, failed))}")
+
+
+def keys_to_take(unit, offered, own, paper):
+    """What the list of a unit lacks of the `offered` keys: those of its owners, and with `paper` "same" the paper, unless another one is in
+    use there."""
+    before = human_keys(unit)
+    papers, offered_papers = ({key for _, kind, key in some if kind == "recovery"} for some in (before, offered))
+    take = paper == "same" and {key for key in papers if not seal.removed_from(key, unit)} <= offered_papers
+    return [entry for entry in offered if entry[2] not in {key for *_, key in before}
+            and (take if entry[1] == "recovery" else entry[0] in own)]
+
+
 def cmd_add_keys(args):
     """Take over the keys that this project's owners have in another unit or project, so that nobody enrolls a YubiKey twice."""
     need_person()
+    if args.all:
+        folder, offered = seal.keys_from(ROOT, args.source)
+        people, owned = seal.people(offered), {key for _, kind, key in offered if kind != "recovery"}
+        units = {ROOT: sorted({unit for unit, *_ in seal.key_lists(ROOT / seal.units_dir(ROOT))}), **seal.other_projects(ROOT)}
+        todo = [(root, "--unit", unit.name, "add-keys", str(folder), "--paper", args.paper) for root in units for unit in units[root]
+                if seal.people(human_keys(unit)) == people and owned & {key for *_, key in human_keys(unit)}  # not another alpha
+                and keys_to_take(unit, offered, people, args.paper)]
+        print(f"Lists of the same owners that lack a key of {folder}: {'none' if not todo else ''}")
+        print("\n".join(f"  {root}: {unit}" for root, _, unit, *_ in todo))
+        if todo and input("Add them there? Type yes: ").strip() != "yes":
+            raise seal.SealError("not confirmed; nothing added")
+        return run_all(todo)
     d, own = unit_dir(ROOT, args.unit), owners()
     if not own:
         raise seal.SealError("policy.toml [keys] owners is empty: name this project's owners there first")
     folder, offered = seal.keys_from(ROOT, args.source)
     before = human_keys(d)
-    listed = {key for _, _, key in before}
-    papers = {key for _, kind, key in before if kind == "recovery" and not seal.removed_from(key, d)}
-    paper = args.paper == "same" and papers <= {key for _, kind, key in offered if kind == "recovery"}  # no other paper stays in use here
-    new = [(owner, kind, key) for owner, kind, key in offered if key not in listed and (paper if kind == "recovery" else owner in own)]
+    new = keys_to_take(d, offered, own, args.paper)
     if not new:
         raise seal.SealError(f"{folder} has no key of {', '.join(own)} that is not in this list already")
     broken = set(seal.check_recipients("human", before + new, own)) - set(seal.check_recipients("human", before, own))
@@ -311,15 +351,35 @@ def cmd_remove_key(args):
     for place, who, kind, found, note in seal.remove_key(ROOT, key, owners()):
         print(f"REMOVED {place}: {seal.shown(who, kind, found)}  ({note})")
     print("Next: make reseal (with any key that was listed until now), commit the changed files in sealed/, make backup, and retire the")
-    print("older backups. Change what the key could read.")
-    others = seal.other_lists(ROOT, key)
-    if others:
-        print("Other checkouts on this computer have the same key. Another checkout of this project: git pull. Another project, once the "
-              "replacement is in this one:")
-        source = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0]
-        for root in dict.fromkeys(unit.parents[1] for unit in others):
-            steps = [seal.typed(f"make add-keys FROM={source}", unit) for unit in others if unit.parents[1] == root]
-            print(f"  in {root}: {', '.join(steps)}, make remove-key KEY={key[-8:]}, make reseal")
+    print("older backups. Change what the key could read. Another checkout of this project needs a git pull after that.")
+    source = ROOT / seal.units_dir(ROOT) / places[0].partition("/")[0]
+    todo = {root: steps for root, units in seal.other_projects(ROOT).items() if (steps := steps_for_lost_key(units, key, source))}
+    if args.all:
+        return run_all([(ROOT, "reseal"), *((root, *step) for root, steps in todo.items() for step in steps)])
+    if todo:
+        print("Other projects on this computer have the same key. In each (with ALL=1, make remove-key does all of it at once):")
+    for root, steps in todo.items():
+        print("  " + " && ".join([f"cd {shlex.quote(str(root))}", *map(as_make, steps)]))
+
+
+def steps_for_lost_key(units, key, source):
+    """What takes a key out of every list of another project, as arguments of this command: `add-keys` where a list lacks a key that
+    `source` has in its place, then `remove-key` and `reseal`. Nothing where no list has it."""
+    listed = {unit: human_keys(unit) for unit in units}
+    gone = next((entry for keys in listed.values() for entry in keys if entry[2] == key), None)
+    if not gone:
+        return []
+    instead = {new for owner, kind, new in human_keys(source) if (kind == "recovery") == (gone[1] == "recovery") and owner == gone[0]}
+    short = [unit for unit, keys in listed.items() if key in {k for *_, k in keys} and instead - {k for *_, k in keys}]
+    return [*(("--unit", unit.name, "add-keys", str(source)) for unit in short), ("remove-key", key), ("reseal",)]
+
+
+def as_make(step):
+    """A step as a person types it."""
+    unit, (command, *value) = (step[1], step[2:]) if step[0] == "--unit" else ("", step)
+    names = {"add-keys": "FROM", "remove-key": "KEY"}
+    given = [f"UNIT={unit}"] * bool(unit) + [f"{names[command]}={shlex.quote(v[-8:] if command == 'remove-key' else v)}" for v in value]
+    return " ".join(["make", command, *given])
 
 
 def cmd_recovery_key(args):
@@ -344,8 +404,19 @@ def cmd_recovery_key(args):
 
 
 def cmd_approve(args):
+    """Without a unit: every list that waits for it."""
     need_person()
-    approve_unit(unit_dir(ROOT, args.unit))
+    lists = seal.key_lists(ROOT / seal.units_dir(ROOT))
+    waiting = list(dict.fromkeys(d for d, name, _ in lists if not seal.approved(d, name)))
+    if args.unit or not lists:
+        waiting = [unit_dir(ROOT, args.unit)]
+    for d in waiting:
+        print(f"{seal.UNIT_WORD} {d.name}:")
+        approve_unit(d)
+    if not waiting:
+        print("nothing to approve: each list is the one approved on this computer")
+    if args.all:
+        run_all([(root, "approve") for root in seal.other_projects(ROOT)])
 
 
 def approve_unit(d):
@@ -408,6 +479,8 @@ def cmd_reseal(args):
             raise seal.SealError(f"{d.name}/{name}: {e}") from e
         print(f"{d.name}/{name}: sealed again, to {seal.named(entries)}")
     print(f"Commit the files in {seal.units_dir(ROOT)}/*/sealed/ now." if waiting else "nothing to do: each bundle is sealed to its list")
+    if args.all:
+        run_all([(root, "reseal") for root in seal.other_projects(ROOT)])
 
 
 def cmd_unlock(args):
@@ -459,13 +532,13 @@ def main(argv=None):
     command("backup", cmd_backup, "dest")
     command("verify-backup", cmd_verify_backup, "dest")
     command("add-yubikey", cmd_add_yubikey, "owner", "kind")
-    command("add-keys", cmd_add_keys, "source").add_argument("--paper", choices=("same", "own"), default="same")
+    add_keys = command("add-keys", cmd_add_keys, "source")
+    add_keys.add_argument("--paper", choices=("same", "own"), default="same")
     command("remove-owner", cmd_remove_owner, "name")
-    command("remove-key", cmd_remove_key, "key")
     command("recovery-key", cmd_recovery_key)
-    command("approve", cmd_approve)
     command("add-inventory", cmd_add_inventory)
-    command("reseal", cmd_reseal)
+    for parser in (add_keys, command("remove-key", cmd_remove_key, "key"), command("approve", cmd_approve), command("reseal", cmd_reseal)):
+        parser.add_argument("--all", action="store_true", help="and in every other project that has a list approved on this computer")
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0

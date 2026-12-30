@@ -1680,7 +1680,7 @@ class Bundles(unittest.TestCase):
         self.policy_with_owners()
         good = self.recipients_text()
         self.rec_path().write_text(good)
-        args = mock.Mock(unit="x")
+        args = mock.Mock(unit="x", all=False)
         with self.assertRaises(seal.SealError):
             self.run_cli_step(cli.cmd_approve, args, ["no"])
         self.assertFalse(seal.approved(self.house, "human"))
@@ -1729,7 +1729,7 @@ class Bundles(unittest.TestCase):
             seal.seal(self.house, "inventory", OWNERS)
         with self.assertRaises(seal.SealError):  # it exists already
             self.run_cli_step(cli.cmd_add_inventory, mock.Mock(unit="x"), [])
-        self.run_cli_step(cli.cmd_approve, mock.Mock(unit="x"), ["yes"])
+        self.run_cli_step(cli.cmd_approve, mock.Mock(unit="x", all=False), ["yes"])
         self.assertTrue(seal.approved(self.house, "inventory"))
 
     def test_add_inventory_refuses_without_good_human_keys_and_writes_nothing(self):
@@ -1912,7 +1912,7 @@ class Bundles(unittest.TestCase):
                 mock.patch.object(cli, "owners", return_value=OWNERS), \
                 mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or answer), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            cli.cmd_remove_key(mock.Mock(key=key))
+            cli.cmd_remove_key(mock.Mock(key=key, all=False))
         self.asked = asked[0]
         return out.getvalue()
 
@@ -2078,10 +2078,10 @@ class OneSetOfKeys(unittest.TestCase):
         root, left, real = unit.parents[1], list(answers), cli.owners
 
         os.environ[seal.CONFIG_ENV] = str(self.tmp / "config" / root.name)  # as ~/.config/<project>
-        with mock.patch.object(cli, "ROOT", root), mock.patch.object(cli, "owners", lambda: real(root)), \
+        with mock.patch.object(cli, "ROOT", root), mock.patch.object(cli, "owners", lambda at=root: real(at)), \
                 mock.patch("builtins.input", lambda _: left.pop(0)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
-                func(types.SimpleNamespace(unit=unit.name, **args))
+                func(types.SimpleNamespace(**{'unit': unit.name, 'all': False, **args}))
             except seal.SealError as e:
                 print(f"refused: {e}")
         return out.getvalue()
@@ -2253,7 +2253,7 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertEqual([key for _, kind, key in cli.human_keys(other) if kind == "recovery"], [new])
 
     def reseal(self, *answers):
-        return self.step(lambda _: cli.cmd_reseal(types.SimpleNamespace(unit=None)), self.first, *answers)
+        return self.step(lambda _: cli.cmd_reseal(types.SimpleNamespace(unit=None, all=False)), self.first, *answers)
 
     def two_units_after_a_key_change(self):
         """Two sealed and locked units, the first with an inventory, after an owner's only YubiKey was replaced in both. The old one is in."""
@@ -2387,8 +2387,7 @@ class OneSetOfKeys(unittest.TestCase):
         for unit in (self.first, second):
             self.assertIn(f"REMOVED {unit.name}/human: alpha primary", said)
             self.assertNotIn(lost, [key for *_, key in cli.human_keys(unit)])
-            self.assertIn(f"in {self.two}: make add-keys UNIT=a FROM={self.first}, make add-keys UNIT=b FROM={self.first}, "
-                          f"make remove-key KEY={lost[-8:]}", said)
+            self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)  # the spare is there already
 
     def test_a_key_that_a_list_of_the_checkout_marks_as_removed_is_not_sealed_to(self):
         self.first_unit()
@@ -2409,6 +2408,118 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertNotIn("was removed from", "\n".join(cli.check_all(self.one)))
         self.assertIn(f"was removed from {self.first}/human", self.take(self.unit(self.one, "third"), self.project_with(old)))
 
+    def test_what_remove_key_prints_for_another_project_works_as_it_is_typed(self):
+        """add-keys only for a list that lacks what replaces the key, and a checkout may lie in a folder with a space."""
+        add_key(self.first, ["human"], "offline", "recovery", self.paper)
+        for owner in ("alpha", "beta"):
+            self.enroll(self.first, owner)
+        spaced = self.project("my papers", "alpha", "beta")
+        a, b, clone = self.unit(spaced, "a"), self.unit(spaced, "b"), self.unit(self.project("clone", "alpha", "beta"), "first")
+        for unit in (a, b, clone):
+            self.take(unit, self.first)
+            self.step(cli.cmd_approve, unit, "yes")
+        for root in (self.one, clone.parents[1]):
+            for command in (("init", "-q"), ("remote", "add", "origin", "https://example.invalid/one.git")):
+                subprocess.run(["git", "-C", str(root), *command], check=True, env=GIT_ENV)
+        lost = cli.human_keys(self.first)[1][2]
+        self.enroll(self.first, "alpha", "spare")
+        self.take(a, self.first)
+        said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
+        self.assertIn(f"\n  cd '{spaced}' && make add-keys UNIT=b FROM={self.first} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
+        self.assertNotIn(f"cd {clone.parents[1]}", said)
+        self.assertIn("git pull", said)
+
+    def test_approve_without_a_unit_covers_each_that_waits(self):
+        self.first_unit()
+        second, third = self.unit(self.one, "second"), self.unit(self.one, "third")
+        plug_in(self.tmp, "alpha-spare")
+        for unit in (second, third):
+            self.take(unit, "first")
+        self.step(cli.cmd_approve, second, "yes")
+        whole = types.SimpleNamespace(unit=None, all=False)
+        said = self.step(lambda _: cli.cmd_approve(whole), self.first, "yes", "yes")
+        self.assertEqual(re.findall(r"^\w+ (\w+):$", said, re.M), ["first", "third"])
+        self.assertIn("nothing to approve", self.step(lambda _: cli.cmd_approve(whole), self.first))
+
+    def type_for_all(self, *command, answers):
+        """Type a key command in the project one, with ALL=1. `answers`: those for each step, the ones in other checkouts included.
+        Returns the steps that ran after it and what was said."""
+        steps, said, left = [], [], list(answers)
+
+        def run(root, *args):
+            steps.append(f"{root.name}: {' '.join(args)}")
+            config, status = os.environ.get(seal.CONFIG_ENV, ""), []
+            said.append(self.step(lambda _: status.append(cli.main(list(args))), next((root / UNITS).iterdir()), *left.pop(0)))
+            os.environ[seal.CONFIG_ENV] = config
+            return status[0] == 0
+
+        with mock.patch.object(cli, "run_in", run), contextlib.redirect_stderr(io.StringIO()) as refused:
+            run(self.one, *command, "--all")
+        self.assertEqual(left, [])
+        return steps[1:], "".join(said) + refused.getvalue()
+
+    def three_projects(self):
+        """The same keys in three projects, the third with two units, each approved, sealed and locked."""
+        self.first_unit()
+        three, units = self.project("three", "alpha", "beta"), [self.first, self.unit(self.two, "a")]
+        units += [self.unit(three, "b"), self.unit(three, "c")]
+        plug_in(self.tmp, "beta-primary")
+        for root in {unit.parents[1] for unit in units}:
+            (root / "tools" / "foundation").mkdir(parents=True)
+            (root / "tools" / "foundation" / "launch.py").touch()
+        for unit in units:
+            if unit != self.first:
+                self.take(unit, self.first)
+            self.round_trip(unit, unit.name)
+        return units
+
+    def test_a_lost_key_leaves_every_project_with_one_command(self):
+        units = self.three_projects()
+        lost, spare = (key for owner, _, key in cli.human_keys(self.first) if owner == "alpha")
+        c = units[3] / "sealed" / "human.recipients"
+        c.write_text(c.read_text().replace(f"# alpha spare\n{spare}\n", ""))  # one list never got the spare
+        end = lost[-8:]
+        plug_in(self.tmp, "alpha-spare")
+        steps, said = self.type_for_all("remove-key", end, answers=[[end], ["yes"], [], [end], ["yes", "yes"], [end], ["yes"]])
+        self.assertEqual(steps, ["one: reseal", f"three: --unit c add-keys {self.first}", f"three: remove-key {lost}", "three: reseal",
+                                 f"two: remove-key {lost}", "two: reseal"], said)
+
+    def test_a_new_spare_reaches_every_list_of_the_same_owners(self):
+        units = self.three_projects()
+        self.enroll(self.first, "beta", "spare")
+        stranger = self.unit(self.project("theirs", "alpha"), "x")
+        self.take(stranger, self.first)
+        self.step(cli.cmd_approve, stranger, "yes")
+        steps, said = self.type_for_all("add-keys", str(self.first), answers=[["yes"], [], [], []])
+        self.assertEqual(steps, [f"{name}: --unit {unit} add-keys {self.first} --paper same" for name, unit in (("three", "b"), ("three", "c"), ("two", "a"))], said)
+        self.assertEqual([len(self.listed(unit)) for unit in units], [5] * 4)
+        add_key(self.first, ["human"], "offline", "recovery", keygen(self.tmp / "paper2.txt"))  # a paper that replaces the one they share
+        own = units[1] / "sealed" / "human.recipients"
+        own.write_text(own.read_text().replace(self.paper, keygen(self.tmp / "paper3.txt")))
+        self.assertEqual(self.type_for_all("add-keys", str(self.first), "--paper", "own", answers=[[]])[0], [])
+        self.assertEqual([step[:15] for step in self.type_for_all("add-keys", str(self.first), answers=[["yes"], [], []])[0]],
+                         ["three: --unit b", "three: --unit c"])
+        self.assertEqual([len(self.listed(unit)) for unit in units], [6, 5, 6, 6])
+        plug_in(self.tmp, "alpha-primary")
+        steps, said = self.type_for_all("approve", answers=[["yes"], ["yes", "yes"], ["no"]])
+        self.assertEqual(steps, ["three: approve", "two: approve"])
+        self.assertIn(f"not finished: {self.two}", said)
+        plug_in(self.tmp, "beta-primary")
+        steps, said = self.type_for_all("reseal", answers=[[], [], ["yes"]])
+        self.assertEqual(steps, ["three: reseal", "two: reseal"], said)
+        for unit in units:
+            self.assertFalse(seal.reseal_pending(unit, "human"), unit)
+
+    def test_a_step_in_another_checkout_runs_the_engine_there(self):
+        other = self.tmp / "other"
+        (other / "tools" / "foundation").mkdir(parents=True)
+        (other / "tools" / "foundation" / "launch.py").write_text("import os, sys\nsys.exit(sys.argv[1:] + [os.getcwd()] != "
+                                                                  f"['tools.foundation', 'approve', {str(other)!r}])\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(cli.run_in(other, "approve"))
+            self.assertFalse(cli.run_in(other, "reseal"))
+        self.assertIn(f"{other}: approve", out.getvalue())
+
     def project_with(self, listed):
         unit = self.unit(self.project("elsewhere", "alpha", "beta"), "a")
         (unit / "sealed" / "human.recipients").write_text(listed)
@@ -2425,8 +2536,8 @@ class OneSetOfKeys(unittest.TestCase):
         self.assertIn("KEY= is a key of this project or its last 8 characters: \n  offline recovery", self.step(cli.cmd_remove_key, self.first, key=""))
         said = self.step(cli.cmd_remove_key, self.first, lost[-8:], key=lost[-8:])
         self.assertIn("promoted alpha's spare", said)
-        self.assertIn(f"\n  in {self.two}: make add-keys FROM={self.first}, make remove-key KEY={lost[-8:]}", said)
-        self.assertNotIn(f"in {self.one}", said)
+        self.assertIn(f"\n  cd {self.two} && make remove-key KEY={lost[-8:]} && make reseal\n", said)
+        self.assertNotIn(f"cd {self.one}", said)
         approval = self.step(cli.cmd_approve, self.first, "no")  # the new primary was compared when it was the spare
         self.assertIn("(was alpha spare)", approval)
         self.assertNotIn("Compare the fingerprint", approval)

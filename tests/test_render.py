@@ -1042,9 +1042,9 @@ class Render(unittest.TestCase):
         self.assertTrue("unittest discover" in plan and "pytest" not in plan, plan)  # the shared recipe, with the project's prerequisite
         self.assertIn("  own  ", sh(["make"], dest).stdout)
 
-    def test_only_a_typed_1_makes_seal_and_lock_give_up_data(self):
+    def test_only_a_typed_1_gives_up_data_or_reaches_other_projects(self):
         dest = self.copy("demo", project_name="demo")
-        for target, name in (("seal", "FORCE"), ("lock", "DISCARD")):
+        for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("approve", "reseal", "remove-key", "add-keys"))):
             for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
                 with self.subTest(target=target, typed=typed, exported=exported):
                     env = {k: v for k, v in os.environ.items() if k != name} | ({name: exported} if exported else {})

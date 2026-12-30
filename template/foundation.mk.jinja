@@ -79,17 +79,19 @@ foundation-update: ## [V=vX.Y.Z]  take a release into this clean working tree (o
 {% if sealed %}{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
 UNIT ?= $({{ unit_word | upper }})
 {% endif %}# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> [B=human|inventory]. Key steps need a person at a terminal.
+# ALL=1 does the step also in every other project that has a list approved on this computer.
 # Only the Python of this checkout, or one that is named, opens or seals data. -S: a package there cannot run code of its own at the start
 F = $(if $(filter file,$(origin PY)),$(VENV),$(PY)) -I -P -S tools/foundation/launch.py tools.foundation $(if $(UNIT),--unit "$(UNIT)")
 # FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment
 B ?= human
 typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
+everywhere = $(if $(call typed,ALL),--all)
 
 seal: ## UNIT= [B=human] [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
 	$(F) seal "$(B)" $(if $(call typed,FORCE),--force)
 
-reseal: ## [UNIT=]  after a change of keys: seal every bundle again whose list changed (person, with a key of the old list; opens them in memory only)
-	$(F) reseal
+reseal: ## [UNIT=] [ALL=1]  after a change of keys: seal every bundle again whose list changed (person, with a key of the old list; opens them in memory only)
+	$(F) reseal $(everywhere)
 
 unlock: ## UNIT= [B=human]  decrypt a bundle (human, inventory: only with no agent programs running; needs the key)
 	$(F) unlock "$(B)"
@@ -100,8 +102,8 @@ lock: ## UNIT= [B=human] [DISCARD=1]  remove the plain working copy
 backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
 	$(F) backup "$(DEST)"
 
-approve: ## UNIT=  approve the list of keys on this computer after checking each new one with who holds it
-	$(F) approve
+approve: ## [UNIT=] [ALL=1]  approve the lists of keys that wait on this computer, after checking each new key with who holds it
+	$(F) approve $(everywhere)
 
 add-inventory: ## UNIT=  start the optional inventory bundle with the human bundle's keys (person; approve follows)
 	$(F) add-inventory
@@ -109,14 +111,14 @@ add-inventory: ## UNIT=  start the optional inventory bundle with the human bund
 add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human bundle, and inventory if the unit has it (person at the key)
 	$(F) add-yubikey "$(OWNER)" "$(KIND)"
 
-add-keys: ## UNIT= FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
-	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)"
+add-keys: ## UNIT= (or ALL=1) FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
+	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)" $(everywhere)
 
 remove-owner: ## NAME=  an owner leaves: remove their keys from every bundle and from policy.toml owners
 	$(F) remove-owner "$(NAME)"
 
-remove-key: ## KEY=<its last 8 characters>  a key is lost or retired: take it out of every bundle of every unit (a lost primary is replaced by its owner's spare)
-	$(F) remove-key "$(KEY)"
+remove-key: ## KEY=<its last 8 characters> [ALL=1]  a key is lost or retired: take it out of every bundle of every unit (a lost primary is replaced by its owner's spare)
+	$(F) remove-key "$(KEY)" $(everywhere)
 
 recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventory if any) and print its passphrase-protected paper copy
 	$(F) recovery-key
