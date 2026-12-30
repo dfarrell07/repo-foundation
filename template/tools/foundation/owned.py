@@ -9,6 +9,7 @@ does with them is here:
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 BLOCKS = ("AGENTS.md", ".gitignore", ".gitattributes")
@@ -47,13 +48,19 @@ def parts(settings):
 
 
 def settings_problems(root):
-    """What the project's agent settings lack of the template's entries, and a key that would switch these off."""
+    """What the project's agent settings lack of the template's entries, a key that would switch these off, and rules for another folder of
+    sealed data than the project's."""
     shared, keys = json.loads(Path(__file__).with_name("settings.json").read_text()), set()
     try:
         mine = parts(json.loads((Path(root) / SETTINGS).read_text(), object_hook=lambda table: keys.update(table) or table))
     except (OSError, ValueError, AttributeError, TypeError) as e:
         return [f"{SETTINGS}: cannot be read as agent settings ({type(e).__name__})"]
-    return [*(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
+    policy = Path(root) / "policy.toml"
+    units = tomllib.loads(policy.read_text()).get("repo", {}).get("units_dir", "units") if policy.is_file() else None
+    other = units and f"Edit(/{units}/*/sealed/**)" not in shared["permissions"]["deny"]
+    return [*([f"policy.toml: [repo] units_dir is {units!r}, but the deny rules and the shared pages are for another folder: write it into "
+               ".copier-answers.yml too, commit, and make foundation-update V=<the release that _commit names there>"] if other else []),
+            *(f"{SETTINGS}: {json.dumps(entry)} is missing (tools/foundation/settings.json has it)"
               for part, entries in parts(shared).items() for entry in entries if entry not in mine.get(part, [])),
             *(f"{SETTINGS}: {key} is not for a project to set" for key in sorted(keys & OFF_SWITCHES))]
 

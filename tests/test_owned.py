@@ -81,6 +81,13 @@ class Owned(unittest.TestCase):
         (self.tmp / ".claude" / "settings.json").unlink()
         self.assertIn("cannot be read", self.owned.settings_problems(self.tmp)[0])
 
+    def test_the_gate_names_deny_rules_that_are_for_another_folder_than_the_sealed_data(self):
+        for units, problems in (("units", 0), ("cars", 1)):
+            (self.tmp / "policy.toml").write_text((self.dest / "policy.toml").read_text().replace('"units"', f'"{units}"'))
+            found = self.problems(self.shared)
+            self.assertEqual(len(found), problems, found)
+        self.assertIn("units_dir is 'cars', but the deny rules", found[0])
+
     def test_make_check_fails_without_a_shared_deny_rule(self):
         settings = self.dest / ".claude" / "settings.json"
         self.addCleanup(settings.write_text, settings.read_text())

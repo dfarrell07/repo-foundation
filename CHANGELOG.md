@@ -72,6 +72,7 @@ Newly allowed:
 
 Newly refused by the gate, the commit hook and CI:
 - `.claude/settings.json` without one of the shared entries, or with `defaultMode` or `disableAllHooks`.
+- A `units_dir` in `policy.toml` that is not the one in `.copier-answers.yml`: the deny rules protect the other folder.
 - A commit or push that the hooks of the project refuse, also while `<PREFIX>_REPO` names another repository: they took its Python.
 - Whatever `policy.toml` allows: a path in `unlocked/`, `private/` or `originals/`, a file named `identity*`, `*.pem` or `*.key`, a tracked
   `.venv/`, and an `allow` list that lets every file in.
