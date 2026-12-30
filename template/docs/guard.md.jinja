@@ -2,7 +2,8 @@
 
 `.claude/settings.json` gives Claude Code two layers: deny rules for its file tools, and a hook that runs `tools/foundation/guard.py` before every
 tool call. They keep an agent away from data and keys that are for a person, and from what enforces that. The guard reads the call, never runs
-anything, and refuses with a reason (exit status 2). A call that it cannot read, a crash and a missing Python refuse too.
+anything, and refuses with a reason (exit status 2). A call that it cannot read, a crash, a missing Python and a
+minute without an answer refuse too.
 
 **A Codex session has no guard**, until a person adds a `.codex/hooks.json` that runs it and trusts that file in Codex. The guard reads Codex's
 calls (`apply_patch`, `exec_command`), but nothing here starts it. An agent does not add that file: `.codex/` is refused to it.
@@ -73,7 +74,7 @@ Bash is a soft boundary. The guard parses no shell: it stops the accident and th
 - a script, an interpreter, a make recipe, or any file of the project that a hook, a make target or CI runs later;
 - a write by a program that it does not know, or by an archive that is unpacked over a file;
 - a tool field that does not look like a path, and a path that changes between the check and the use;
-- anything after a timeout of the hook itself: Claude Code then lets the call through.
+- a call that Claude Code before 2.1.295 stops waiting for (after ten minutes; the guard ends itself, and refuses, after one).
 
 Grep and Glob from the top of the project are not refused: whether they skip git-ignored folders is not verified.
 

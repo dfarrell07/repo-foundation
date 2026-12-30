@@ -1532,6 +1532,16 @@ class Events(GuardCase):
         self.assertEqual(no.returncode, 2)
         self.assertEqual(run("{").returncode, 2)
 
+    def test_after_a_minute_without_an_answer_it_refuses(self):
+        """Claude Code lets a call through when a hook runs out of its time."""
+        code = ("import re, runpy, signal, sys; real = signal.alarm; signal.alarm = lambda limit: print(limit, flush=True) or real(1)\n"
+                "import json; sys.argv = sys.argv[1:]\n"
+                "Slow = type('Slow', (dict,), {'get': lambda *_: re.fullmatch('(a|a)*b', 'a' * 40)})\n"  # as long as a day, inside `re`
+                "json.load = lambda _: Slow()\nrunpy.run_path(sys.argv[0], run_name='__main__')")
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(GUARD)], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stdout), (2, "60\n"), done.stderr)
+        self.assertIn("blocked: the guard found no answer within a minute", done.stderr)
+
     def test_with_an_old_python_a_newer_one_judges_the_call(self):
         ast.parse(GUARD.read_text(), feature_version=(3, 9))  # the old one reads the whole file first
         # what Apple's Python has: an older version, and no tomllib

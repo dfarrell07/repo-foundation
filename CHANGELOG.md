@@ -82,6 +82,7 @@ Newly refused by the guard (`docs/guard.md` has the whole table, with what to do
 - Writes into `.venv` and to Git's own settings and hooks; to sealed or protected files by a pattern, `curl -o`, `git am` or a patch, by a
   short name from the folder above, through `sh -c`, `eval`, a wrapped line or a `file:` address, or with Codex's tools. A tool that the
   guard does not know counts as writing unless its name says that it reads.
+- A call that the guard does not judge within a minute. Claude Code 2.1.295 and newer also refuses when the guard itself fails or hangs.
 - `gh pr merge` with `--admin` or `--auto`: `gh pr checks --watch`, then `gh pr merge`.
 - Where `private_files` is true: what makes the repository public or adds a reader.
 

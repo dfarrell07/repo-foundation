@@ -1,9 +1,9 @@
 """PreToolUse guard for Claude Code (`.claude/settings.json` runs it before every tool call). Shared file: change it in
 repo-foundation. What it refuses, what to do instead and what it cannot stop: docs/guard.md.
 
-It reads one event and exits 2 (block, with the reason) or 0 (allow). Whatever is unexpected blocks: malformed input, a crash. File tools
-are judged by the resolved path, any other tool by each field that looks like a path, a shell command by its text (a SOFT boundary: no
-shell is parsed) and, where it deletes, moves, resets or copies files, by what is on the disk.
+It reads one event and exits 2 (block, with the reason) or 0 (allow). Whatever is unexpected blocks: malformed input, a crash, a minute
+without an answer. File tools are judged by the resolved path, any other tool by each field that looks like a path, a shell command by its
+text (a SOFT boundary: no shell is parsed) and, where it deletes, moves, resets or copies files, by what is on the disk.
 Standard library only; run it as `python3 -I tools/foundation/guard.py < event.json`.
 """
 
@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -1379,5 +1380,12 @@ def main(stream=None, root=ROOT):
     return 0
 
 
+def give_up(*_):
+    os.write(2, b"blocked: the guard found no answer within a minute; name fewer files, or say it in a shorter command (docs/guard.md)\n")
+    os._exit(2)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(60)  # a hook that runs out of Claude Code's time blocks only where it knows `onFailure` (2.1.295)
     sys.exit(main())

@@ -66,6 +66,7 @@ class Owned(unittest.TestCase):
         self.assertNotIn("matcher", entry)  # every tool, so an unknown or later-added tool is seen
         self.assertIn("${CLAUDE_PROJECT_DIR}/tools/foundation/guard.py", entry["hooks"][0]["command"])
         self.assertTrue(entry["hooks"][0]["command"].endswith("|| exit 2"))  # Claude Code lets a call through on status 1
+        self.assertEqual(entry["hooks"][0]["onFailure"], "block")  # and when a hook runs out of time
 
     def test_the_gate_names_each_shared_entry_that_the_settings_lack(self):
         self.assertEqual(self.problems(self.shared), [])
@@ -137,6 +138,17 @@ class Owned(unittest.TestCase):
         self.assertEqual(updating.with_settings(text, json.dumps(new), json.dumps(new)), text)
         self.assertEqual(json.loads(updating.with_settings("{}", json.dumps(old), json.dumps(new))),
                          {"permissions": {"deny": ["a", "new"]}, "hooks": new["hooks"]})
+
+    def test_an_update_puts_the_new_hook_in_the_place_of_the_old_one(self):
+        old = json.loads(self.shared)
+        del old["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"]  # as it was until v0.5.8
+        [problem] = self.problems(old)
+        self.assertIn('"onFailure": "block"', problem)
+        mine = {**old, "model": "x"}
+        mine["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": []}, *old["hooks"]["PreToolUse"]]}
+        found = json.loads(updating.with_settings(json.dumps(mine), json.dumps(old), self.shared))
+        self.assertEqual(self.problems(found), [])
+        self.assertEqual(found["hooks"]["PreToolUse"], [mine["hooks"]["PreToolUse"][0], *json.loads(self.shared)["hooks"]["PreToolUse"]])
 
     def test_an_update_replaces_the_marked_block_and_keeps_the_rest(self):
         for name in self.owned.BLOCKS:

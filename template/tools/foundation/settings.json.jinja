@@ -52,7 +52,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S \"${CLAUDE_PROJECT_DIR}/tools/foundation/guard.py\" || exit 2"
+            "command": "python3 -I -S \"${CLAUDE_PROJECT_DIR}/tools/foundation/guard.py\" || exit 2",
+            "onFailure": "block"
           }
         ]
       }
