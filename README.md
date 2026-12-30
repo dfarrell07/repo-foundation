@@ -83,4 +83,5 @@ It runs none of the projects' code. Run it from a clone of its own at the newest
 before it is released:
 `git fetch -q --tags && git checkout -q $(git describe --tags --abbrev=0 --match 'v*' origin/main) && make -s install update-projects`.
 
-For one project, also one of another account: `make update-projects REPO=<owner/name>`. No project updates itself.
+For one project, also one of another account: `make update-projects REPO=<owner/name>`. It waits for the first projects like the others. No
+project updates itself.

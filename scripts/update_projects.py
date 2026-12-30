@@ -3,8 +3,8 @@
     make update-projects [DRY_RUN=1] [REPO=<owner/name>]
 
 A timer or a person runs it, signed in to `gh`. It looks through the account's own repositories for a .copier-answers.yml that names this
-template, so a new project needs no entry anywhere; REPO= names one, also of another account. It works in a fresh clone of each in a
-temporary folder, touches no checkout on this machine, runs no code of the project and merges nothing. In each project it
+template, so a new project needs no entry anywhere; REPO= names one, also of another account, which waits like the others. It works in a
+fresh clone of each in a temporary folder, touches no checkout on this machine, runs no code of the project and merges nothing. In each it
 - compares the shared files with the release that the project names, and opens a pull request that puts back what somebody edited;
 - opens a pull request foundation-vX.Y.Z with it. The projects with the GitHub topic foundation-first
   get it first, the others once all of those have merged it: a release that a newer one mends goes no further than the first ones;
@@ -323,7 +323,11 @@ def main(argv=None):
             template = Path(tmp) / "template"
             run("git", "clone", "--quiet", "--bare", TEMPLATE, str(template))
             tags = releases(template)
-            for n, repo in enumerate(sorted(repositories(args.repo), key=lambda repo: FIRST not in repo["topics"])):
+            repos = list(repositories(args.repo))
+            asked = {repo["full_name"] for repo in repos}
+            if args.repo and FIRST not in repos[0]["topics"]:  # a release that was stopped there goes to no named project either
+                repos += [repo for repo in repositories() if FIRST in repo["topics"]]
+            for n, repo in enumerate(sorted(repos, key=lambda repo: FIRST not in repo["topics"])):
                 name, leads = repo["full_name"], FIRST in repo["topics"]
                 try:
                     if leads:
@@ -332,12 +336,17 @@ def main(argv=None):
                     if not answers:
                         first.pop(name, None)
                         continue
-                    found += 1
                     pinned = answers.get("_commit", "")
                     if leads:
                         first[name] = pinned
+                    if name not in asked:
+                        continue
+                    found += 1
                     behind += not leads and not has(template, pinned, tags[0])
-                    release = tags[0] if leads or all(has(template, pin, tags[0]) for pin in first.values()) else None
+                    waits = [] if leads else [one for one, pin in first.items() if not has(template, pin, tags[0])]
+                    release = None if waits else tags[0]
+                    if args.repo and waits and not has(template, pinned, tags[0]):
+                        print(f"{name}: {tags[0]} comes once merged in {', '.join(waits)}")
                     root = Path(tmp) / f"project-{n}"
                     run("git", "clone", "--quiet", repo["clone_url"], str(root))
                     # The project's own CI compares these files too, but with the engine and the workflow of the change itself.
@@ -358,7 +367,7 @@ def main(argv=None):
                 print(line + (f"; projects that wait for it: {behind}" if awaited and behind else ""))
             if opened and not first and not args.repo:
                 print(f"no project has the GitHub topic {FIRST}, so nobody tries a release before the others get it")
-            if not found and not first:
+            if not found and not first.keys() & asked:
                 raise UpdateError(f"no repository of this account was made from {TEMPLATE}")
         except UpdateError as e:
             sys.exit(f"update-projects: {e}")

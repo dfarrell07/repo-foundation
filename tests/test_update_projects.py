@@ -264,6 +264,20 @@ class UpdateProjects(unittest.TestCase):
         self.assertEqual([p["repo"] for p in self.pulls()], ["me/two"])
         self.assertIn("there is no repository me/three", self.run_script("--repo", "me/three", code=1))
 
+    def test_a_named_project_waits_for_the_first_ones_too(self):
+        first = self.project("first", topics=["foundation-first"])
+        self.project("demo")
+        self.other("plain", "")
+        self.release("v0.0.2", {"docs/runs.md": "two"})
+        self.assertEqual(self.run_script("--repo", "me/demo"), "me/demo: v0.0.2 comes once merged in me/first\n")
+        self.assertEqual(self.pulls(), [])  # nor one in a project that was not named
+        self.assertIn("no repository of this account", self.run_script("--repo", "me/plain", code=1))
+        self.assertIn("me/first: opened", self.run_script("--repo", "me/first"))
+        self.edit_pulls(state="closed")  # the release is stopped
+        self.assertIn("comes once merged in me/first", self.run_script("--repo", "me/demo"))
+        sh(["git", "update-ref", "refs/heads/main", "foundation-v0.0.2"], first)
+        self.assertIn("me/demo: opened", self.run_script("--repo", "me/demo"))
+
     def test_a_release_that_a_newer_one_mends_goes_no_further_than_the_first_projects(self):
         self.project("demo")
         one = self.project("one", topics=["foundation-first"])
