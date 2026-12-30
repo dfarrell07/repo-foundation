@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.foundation import runs  # noqa: E402
+from tools.foundation import runs, seal  # noqa: E402
 
 # The fake: records its argv and environment; as a run it prints a result, as a sender it prints SendMessage's success
 # and writes the receiving session's transcript the way FAKE_PUSH says ("ok", "lost" or "none").
@@ -59,7 +59,8 @@ class Base(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.enterContext(mock.patch.dict(os.environ, {"FAKE_LOG": str(self.root / "log"), "FAKE_RESULT": "{}",
-                                                       "FAKE_PUSH": "ok", "ANTHROPIC_API_KEY": "sk-test"}))
+                                                       "FAKE_PUSH": "ok", "ANTHROPIC_API_KEY": "sk-test",
+                                                       seal.CONFIG_ENV: str(self.root / "config" / "demo")}))
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
         self.claude = fake_claude(self.root)
         (self.root / "log").write_text("")
@@ -98,6 +99,34 @@ class Runs(Base):
         slow.chmod(0o755)
         self.assertEqual(runs.run_claude(str(slow), "/go", (), "x", self.root, self.root / "o", timeout=0.2), 124)
 
+    def test_no_agent_starts_while_a_bundle_is_unlocked_in_any_project_of_this_computer(self):
+        plain, out, store = self.root / "other" / "units" / "a" / "unlocked" / "human", self.root / "o", self.root / "config" / "other"
+        plain.mkdir(parents=True)
+        store.mkdir(parents=True)
+        (store / "approved.json").write_text(json.dumps({f"{plain.parents[1]}/human": {"sha256": "", "keys": []}}))
+        self.assertEqual(runs.run_claude(self.claude, "/go", (), "x", self.root, out), 75)
+        self.assertEqual((runs.failed(out), runs.permission_denials(out)), ("a bundle is unlocked on this computer", []))
+        self.assertIn(str(plain), runs.run_result(out)["result"])
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        sent = runs.send(self.config, "main", "Look. Push: Urgent: look.", self.claude, self.root)
+        self.assertEqual(sent, runs.Sent(False, False, "a bundle is unlocked on this computer"))
+        self.assertEqual(self.log(), "")
+        shutil.rmtree(plain)  # what a crash or a hand leaves in the store holds nothing up
+        self.assertEqual(runs.run_claude(self.claude, "/go", (), "x", self.root, out), 0)
+
+    def test_no_agent_starts_while_a_damaged_list_of_approvals_may_hide_an_unlocked_bundle(self):
+        out, store = self.root / "o", self.root / "config" / "other"
+        store.mkdir(parents=True)
+        for text in ('{"a/human": {"sha', "[]", b"\xff"):
+            with self.subTest(text=text):
+                (store / "approved.json").write_bytes(text if isinstance(text, bytes) else text.encode())
+                self.assertEqual(runs.run_claude(self.claude, "/go", (), "x", self.root, out), 75)
+                self.assertEqual(runs.failed(out), "nobody can tell whether a bundle is unlocked on this computer")
+                self.assertIn(f"{store}/approved.json is damaged", runs.run_result(out)["result"])
+                sent = runs.send(self.config, "main", "Look. Push: Urgent: look.", self.claude, self.root)
+                self.assertEqual(sent, runs.Sent(False, False, runs.UNKNOWN))
+        self.assertEqual(self.log(), "")
+
     def test_a_profile_is_passed_as_config_not_inherited(self):
         os.environ["CLAUDE_CONFIG_DIR"] = "/inherited"
         runs.run_claude(self.claude, "/go", (), "x", self.root, self.root / "o", config=self.config)
@@ -135,16 +164,25 @@ class Runs(Base):
                     os.kill(child, 0)
 
     def test_a_second_stop_signal_does_not_cut_the_clean_up_short(self):
-        real, sent = os.killpg, []
+        real, sent, waits = os.killpg, [], [subprocess.TimeoutExpired("sleep", 60)]  # the limit, without a clock: CI may be slow
+        communicate = subprocess.Popen.communicate
+
+        def wait(proc, timeout=None):
+            if waits:
+                raise waits.pop()
+            return communicate(proc, timeout=timeout)
 
         def killpg(pid, signum):
-            if not sent:  # HUP arrives before the first signal of the clean-up is out
-                sent.append(signum)
+            sent.append((pid, signum))
+            if len(sent) == 1:  # HUP arrives before the first signal of the clean-up is out
                 signal.raise_signal(signal.SIGHUP)
             real(pid, signum)
-        with mock.patch.object(runs.os, "killpg", killpg), self.assertRaises(SystemExit) as stopped:  # not only the time limit
-            runs._run(["sleep", "30"], 0.2)
-        self.assertEqual((sent, stopped.exception.code), ([signal.SIGTERM], 129))
+        with mock.patch.object(runs.os, "killpg", killpg), mock.patch.object(runs.subprocess.Popen, "communicate", wait), \
+                self.assertRaises(SystemExit) as stopped:  # not only the time limit
+            runs._run(["sleep", "30"], 60)
+        self.assertEqual(([signum for _, signum in sent], stopped.exception.code), ([signal.SIGTERM, signal.SIGKILL], 129))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(sent[0][0], 0)
 
     def test_a_child_that_left_the_group_and_holds_the_pipe_does_not_stall_the_return(self):
         began = time.monotonic()

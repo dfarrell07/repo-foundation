@@ -1,5 +1,5 @@
 """The command-line entry points, run the way the Makefile and the hooks run them (`python -I -P tools/foundation/launch.py`).
-Shared file: change it in repo-foundation. Nothing here needs a key or `age`."""
+Nothing here needs a key or `age`."""
 
 import os
 import re
@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = ROOT / "tools" / "foundation" / "launch.py"
 TIMEOUT = 60
-COMMANDS = ("seal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "foundation-update", "backup", "verify-backup", "remove-key",
-            "add-yubikey", "remove-owner", "recovery-key", "agent-key", "approve", "add-inventory")
+COMMANDS = ("seal", "reseal", "unlock", "lock", "check", "scan-message", "scan-push", "scan-range", "drift-rerender", "backup", "verify-backup", "remove-key",
+            "add-yubikey", "add-keys", "recovery-key", "approve")
 
 
 def run(module, *args, cwd=ROOT, stdin=None):
@@ -48,7 +48,7 @@ class Entry(unittest.TestCase):
             self.assertEqual(run("tools.foundation", name, "--help").returncode, 0, name)
 
     def test_an_unknown_command_or_a_missing_argument_is_a_usage_error(self):
-        for args in (("nonsense",), ("scan-range", "onlyone"), ("seal",), ("seal", "nobundle"), ("agent-key",)):
+        for args in (("nonsense",), ("scan-range", "onlyone"), ("seal",), ("seal", "nobundle"), ("unlock", "agent")):
             done = run("tools.foundation", *args)
             self.assertEqual(done.returncode, 2, args)
             self.assertIn("usage:", done.stderr)
@@ -63,21 +63,10 @@ class Entry(unittest.TestCase):
         self.assertNotIn("Traceback", done.stderr)
 
     def test_the_project_check_command_takes_only_check(self):
-        package = re.search(r"launch\.py tools\.(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
+        package = re.search(r"launch\.py tools\.(?!foundation )(\w+) check", (ROOT / ".githooks" / "pre-commit").read_text()).group(1)
         self.assertEqual(run(f"tools.{package}", "bogus").returncode, 2)
         done = run(f"tools.{package}", "check")
         self.assertRegex(done.stdout, r"check: \d+ problem")
-
-    def test_a_clean_message_passes_and_a_secret_shaped_one_does_not(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ok = Path(tmp) / "ok.txt"
-            ok.write_text("Docs: a plain note\n")
-            self.assertEqual(run("tools.foundation", "scan-message", str(ok)).returncode, 0)
-            bad = Path(tmp) / "bad.txt"
-            bad.write_text("Docs: key " + "AGE-SECRET-" + "KEY-1" + "Q" * 50 + "\n")  # built here: this file must not hold a key-shaped value
-            done = run("tools.foundation", "scan-message", str(bad))
-            self.assertNotEqual(done.returncode, 0)
-            self.assertNotIn("QQQQQQQQ", done.stderr + done.stdout)  # a finding names the line, never the value
 
 
 if __name__ == "__main__":

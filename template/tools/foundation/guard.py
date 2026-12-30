@@ -1,35 +1,38 @@
 """PreToolUse guard for Claude Code (`.claude/settings.json` runs it before every tool call). Shared file: change it in
-repo-foundation. What is and is not enforced: docs/guard.md.
+repo-foundation. What it refuses, what to do instead and what it cannot stop: docs/guard.md.
 
-It decides by path and by tool class, and exits 2 (block) or 0 (allow):
-- Read, Write, Edit, MultiEdit, NotebookEdit, LSP: the file path is resolved (`~`, `$HOME`, `..`, symlinks, case on macOS)
-  and refused when a folder in it is `unlocked`, `private` or `originals` (in this project or in another checkout of it),
-  or it is the approval store or an identity file (`~/.config/<project>`, `identity*`, `*.key`, `*.pem`). Writes into
-  `sealed/` are refused too (reading ciphertext is fine), and so are writes to this guard and to `.claude/`.
-- Glob, Grep: the search path and the glob text are checked the same way. A search whose path (or the fixed start of a glob) is
-  another checkout's folder holding a protected folder, or is at or above a protected folder, is refused too.
-- Any other tool: each field whose name has `path` in it, or ends in `file`, `source`, `destination`, `uri` or `target`, or that holds
-  a `file:` address, is checked like a file path (a `path` field that is not text is refused).
-- Bash, Monitor, PowerShell: a coarse text check of the command (see `check_command`). Bash is a SOFT boundary: no shell parsing is
-  claimed, so a determined command can slip past. The hard limits are file permissions, the OS and the unlock refusals.
-- Malformed input (not JSON, wrong types, a missing field of a checked tool) is refused, and so is a crash.
+It reads one event and exits 2 (block, with the reason) or 0 (allow). Whatever is unexpected blocks: malformed input, a crash, a minute
+without an answer. File tools are judged by the resolved path, any other tool by each field that looks like a path, a shell command by its
+text (a SOFT boundary: no shell is parsed) and, where it deletes, moves, resets or copies files, by what is on the disk.
 Standard library only; run it as `python3 -I tools/foundation/guard.py < event.json`.
 """
 
 import fnmatch
 import functools
 import glob
+import itertools
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__" and sys.version_info < (3, 11):  # from the Dock or launchd, a Mac's PATH finds only Apple's Python
+    # no tomllib: go on with a newer one, before the event is read. So this file has to parse on Python 3.9.
+    import shutil
+    PLACES = f"{os.environ.get('PATH') or '/usr/bin'}:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
+    for minor in range(30, 10, -1):  # not the one in .venv: an installed package may have written there
+        newer = shutil.which(f"python3.{minor}", path=PLACES)
+        if newer and subprocess.run([newer, "-ISc", "import tomllib"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
+            os.execv(newer, [newer, "-I", "-S", *sys.argv])  # noqa: S606
+    print("blocked: the guard needs Python 3.11 or later, and found none (docs/guard.md)", file=sys.stderr)
+    sys.exit(2)
+import tomllib  # noqa: E402
 
 PATH_FIELD = {
     "Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
@@ -69,23 +72,50 @@ def project_names(root):
     return name, prefix or re.sub(r"[^A-Z0-9]", "_", name.upper())
 
 
+def files_stay_private(file):
+    """The project's answer to that question of the template; without a clear no, they do."""
+    try:
+        with open(file, "rb") as f:
+            return tomllib.load(f).get("private_files") is not False
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+PRIVATE_FILES = files_stay_private(Path(__file__).with_name("project.toml"))
 PROJECT, ENV_PREFIX = project_names(ROOT)
 CONFIG_PARTS = (".config", PROJECT)  # ~/.config/<project>: approval store, identity files, locks
 CONFIG_ENV = f"{ENV_PREFIX}_CONFIG"  # moves that folder
+WORDS_PARTS = (".config", "foundation", "scan-words")  # the private words of a person, for every project on this computer
+STORE_WHY = "the approval store, identity files and private words are for a person"
 MACOS_SYSTEM = {"var", "tmp", "etc"}  # /private/var, /private/tmp, /private/etc: where macOS keeps /var, /tmp and /etc
+MACOS_PRIVATE = re.compile(rf"^/private/(?=(?:{'|'.join(sorted(MACOS_SYSTEM))})(?:/|$))")
 # Project-relative; never written by an agent: the guard, its settings, the engine (sealing, scans, drift), the git hooks, the make rules
 # that run them and policy.toml (the guard reads the allowed hosts, the words and the project name from it, so an edit would loosen it).
 # Shared files change only by a copier update that is reviewed; GNUmakefile would shadow Makefile.
-SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",),
-                  ("foundation.mk",), ("GNUmakefile",),
-                  (".venv",))  # untracked, yet its python runs the hooks and the key commands
+SELF_PROTECTED = ((".claude",), (".codex",), ("tools", "foundation"), (".githooks",), ("policy.toml",), ("foundation.mk",),
+                  ("GNUmakefile",), (".venv",),  # untracked, yet its python runs the hooks and the key commands
+                  (".git", "config"), (".git", "config.worktree"), (".git", "hooks"), (".git", "info", "scan-words"))
 
 
-SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks, policy.toml, foundation.mk, .venv and the agent settings "
-            "are changed by a person")
-SELF_COMMAND_WHY = (SELF_WHY + " (a command that names .claude, .codex, .venv, .githooks, policy.toml, "
-                    "guard.py, seal.py or foundation.mk next to a "
-                    "writing word is refused, a commit message too: put the message in a file and run `git commit -F file`)")
+SELF_WHY = ("the guard, the engine under tools/foundation, the git hooks and settings, policy.toml, foundation.mk, .venv and the agent "
+            "settings are changed by a person (a shared file by a pull request to repo-foundation, .venv by `make install`)")
+SELF_HINTS = (  # what to do instead, by what the refused part of a command holds
+    (r"\.venv(?![\w./-]*/python)", "`make install` or `python3 -m venv --clear .venv` makes .venv anew"),
+    (r"launch\.py", "a step of the engine runs through make: `make check`, `make scan-range`"),
+    (r"--fix", "name the project's own folder: `ruff check --fix tools/<package>`"),
+    (r"(?:python3?|perl|awk|node)(?![\w-])", "to read one use `cat` or the Read tool"),
+    (r"git\s(?!.*commit)", "name the project's own files, not the whole tree or a shared one"),
+    (r"\.claude/worktrees/", "to write a file in a worktree `cd` into it first, or use the Write tool"),
+    (r"", "a text that only names one goes into a file: the Write tool, `git commit -F file`"))
+DATA_HINTS = (
+    (r"(?<![\w.-])gh\s", "in a text for GitHub write the name of the folder without a slash, and no file in it"),
+    (r"git\s.*(?:commit|tag)", "a message that names it goes into a file, `git commit -F file`"),
+    (r"git\s.*clean", "to leave a folder out: `git clean -e private`"),
+    (r"", "to look at a file use the Read tool, to search use Grep: both check the path"))
+
+
+def hint(text, hints):
+    return next(say for pattern, say in hints if re.search(pattern, text, re.S))
 
 
 def fold(text):
@@ -98,10 +128,26 @@ if fold("A") == "A":  # make reads makefile before Makefile: where the two names
 
 
 def config_dirs():
-    found = [os.path.join(os.path.expanduser("~"), *CONFIG_PARTS)]
+    found = [os.path.join(os.path.expanduser("~"), *parts) for parts in (CONFIG_PARTS, WORDS_PARTS[:-1])]
     if os.environ.get(CONFIG_ENV):
         found.append(os.path.abspath(os.path.expanduser(os.environ[CONFIG_ENV])))
     return [fold(os.path.normpath(p)) for p in found] + [fold(os.path.realpath(p)) for p in found]
+
+
+class GitSilent(Exception):
+    """Git is missing or did not answer in time: what depends on it is refused, with this text."""
+
+
+def git_says(folder, *args, limit=5, check=False):
+    try:
+        return os.fsdecode(subprocess.run(["git", "-C", str(folder), *args], capture_output=True, timeout=limit, check=check,
+                                          stdin=subprocess.DEVNULL).stdout)
+    except subprocess.TimeoutExpired:
+        raise GitSilent(f"git did not answer in {limit} s: try again") from None
+    except subprocess.CalledProcessError:
+        raise GitSilent(f"git fails in {folder}: see what `git status` says there") from None
+    except OSError as err:
+        raise GitSilent(f"git does not start ({err.strerror}): this call needs it") from None
 
 
 def roots_of(root):
@@ -125,7 +171,7 @@ def refusal(form, roots, write):
     appear, so another checkout or worktree of this project is as protected as this one."""
     for cfg in config_dirs():
         if form == cfg or form.startswith(cfg + os.sep):
-            return "the approval store and identity files are for a person"
+            return STORE_WHY
     if key_name(os.path.basename(form)):
         return "identity and key files are for a person"
     parts = path_parts(form)
@@ -155,16 +201,17 @@ def check_path(raw, cwd, write, root):
     expanded = os.path.expandvars(raw)
     if UNSET_VARIABLE.search(expanded):
         return "the path holds a variable that is not set"
-    roots = roots_of(root)
+    full = [os.path.join(cwd, os.path.expanduser(spelling)) for spelling in {raw, expanded}]
+    forms, roots = {form for name in full for form in (os.path.normpath(name), os.path.realpath(name))}, roots_of(root)
     if write:  # the guard and settings of another worktree of this project are as protected as this one's
-        roots |= {fold(p) for p in checkouts(root)}
-    for spelling in {raw, expanded}:
-        full = os.path.join(cwd, os.path.expanduser(spelling))
-        for form in (os.path.normpath(full), os.path.realpath(full)):
-            why = refusal(fold(form), roots, write)
-            if why:
-                return why
-    return None
+        try:
+            roots |= {fold(p) for p in checkouts(root)}
+        except GitSilent:  # a path that is in no other checkout is judged without it
+            for form in forms:
+                top = next((top for top in (form, *map(str, Path(form).parents)) if os.path.lexists(os.path.join(top, ".git"))), None)
+                if top and fold(top) not in roots:
+                    raise
+    return next(filter(None, (refusal(fold(form), roots, write) for form in forms)), None)
 
 
 def specific(part):
@@ -177,9 +224,9 @@ def specific(part):
 def check_pattern(text):
     """A glob or search pattern is not a path: refuse one whose parts name a denied folder, key file or the config dir."""
     flat = fold(text).replace("\\", "/")
-    flat = re.sub(rf"^/private/(?={'|'.join(MACOS_SYSTEM)}(?:/|$))", "/", flat)  # /private/var/folders/...: macOS system folders
-    if "/".join(CONFIG_PARTS) in flat:
-        return "the approval store and identity files are for a person"
+    flat = MACOS_PRIVATE.sub("/", flat)
+    if CONFIG_WORD.search(flat):
+        return STORE_WHY
     for part in re.split(r"[/{},]", flat):
         if part.strip("*") and specific(part) and any(fnmatch.fnmatchcase(name, part) for name in DENIED_DIRS):
             return "unlocked, private and original data are for a person"
@@ -193,14 +240,9 @@ GLOB_CHARS = re.compile(r"[*?\[{]")
 
 @functools.cache  # one listing per event: decide() clears it, and a long patch asks for every file
 def checkouts(root):
-    """This checkout and its other git worktrees (a missing git, or no repository, leaves just this one)."""
+    """This checkout and its other git worktrees (no repository leaves just this one)."""
     found = {os.path.normpath(str(root)), os.path.realpath(str(root))}
-    try:
-        listing = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True,
-                                 timeout=5, check=False, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
-        listing = ""
-    for line in listing.splitlines():
+    for line in git_says(root, "worktree", "list", "--porcelain").splitlines():
         if line.startswith("worktree "):
             found |= {os.path.normpath(line[9:]), os.path.realpath(line[9:])}
     return found
@@ -220,14 +262,14 @@ def check_search_dir(raw, cwd, root):
     expanded = os.path.expandvars(raw)
     if UNSET_VARIABLE.search(expanded) or "\0" in raw or "`" in raw:
         return "the path is empty or malformed"
-    own = roots_of(root)
-    known = [fold(p) for checkout in checkouts(root) for p in protected_dirs(checkout)]
+    own, known = roots_of(root), None
     for spelling in {raw, expanded}:
         full = os.path.join(cwd, os.path.expanduser(spelling))
         for form in {os.path.normpath(full), os.path.realpath(full)}:
             folded = fold(form)
             if any(folded == base or folded.startswith(base + os.sep) for base in own):
                 continue
+            known = known if known is not None else [fold(p) for checkout in checkouts(root) for p in protected_dirs(checkout)]
             above = folded.rstrip(os.sep) + os.sep
             if protected_dirs(form) or any(p.startswith(above) for p in known):
                 return "a search there would reach unlocked, private or original data, which is for a person"
@@ -251,15 +293,16 @@ def pattern_start(pattern):
 # defeat it; it catches the plain commands an agent writes by habit.
 NAME = "|".join(sorted(DENIED_DIRS))
 TOKEN = re.compile(r"""'[^']*'|"[^"]*"|[^\s;|&<>()]+""")
+TEMPORARY = re.compile(r"(?:/private)?(?:/var)?/(?:tmp/[^/]+|var/folders)/")  # a copy of a project may lie there
 SYSTEM_PATH = re.compile(r"/(?:tmp|var|usr|opt|etc|private/(?:var|tmp|etc))(?:/|$)")  # not this project's folders
 NOT_PLAIN = re.compile(r"[{}*?\[$~`\\'\"]")  # a word with one of these may name anything, whatever it starts with
 SEGMENT_END = re.compile(r";|&&|\|\||(?<!>)\||\n|(?<![>&])&(?![>&])")  # ; && || | newline and a lone &
 CD_WORD = re.compile(rf"\b(?:cd|pushd)\s+['\"](?:\./)?(?:{NAME})\b", re.I)
 KEY_WORD = re.compile(r"(?<![\w-])identity[-._]|/identity|[\w-]\.(?:key|pem)(?![\w-])", re.I)
-CONFIG_WORD = re.compile(rf"\.config/{re.escape(PROJECT)}\b|{re.escape(CONFIG_ENV)}", re.I)
+CONFIG_WORD = re.compile(rf"\.config/(?:foundation|{re.escape(PROJECT)})\b|{re.escape(CONFIG_ENV)}", re.I)
 COMMANDS = re.compile(
     r"(?<![\w-])g?make(?![\w-])(?:(?!(?<![\w-])g?make(?![\w-]))[^;&|\n])*?(?<=[\s'\"])"  # up to the next `make`: linear on a long line
-    r"(?:seal|unlock|lock|approve|approve-trust|add-inventory|add-yubikey|recovery-key|agent-key|remove-key|remove-owner|foundation-update)"
+    r"(?:seal|reseal|unlock|lock|approve|approve-trust|add-yubikey|add-keys|recovery-key|remove-key)"
     r"(?![\w=.-])"
     r"|-m\s*tools\.foundation\b|tools/foundation/__main__",
     re.I,
@@ -269,26 +312,31 @@ COPIER = re.compile(  # skips the downgrade check
 # git, its options (some take a value: -C dir, -c k=v), then the command. A value that is `git` or ends in `/git` is left to the match that
 # starts there, so a long line is read once.
 GIT = r"git\s+(?:-\S+\s+(?:(?!(?:\S*/)?git\s)[^-\s;&|]\S*\s+)?)*"
-SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])", re.I)
+SEALED_WORD = re.compile(r"(?<![\w.-])sealed/|/sealed(?![\w.-])|\*[\w.-]*\.(?:age|recipients|sealed-to)(?![\w.-])", re.I)
 SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"(?<![\w.-])\.(?:claude|codex|githooks)(?![\w.-])|(?<![\w-])(?:guard|seal|scan|history|drift|launch)\.py(?![\w-])"
     r"|(?<![\w.-])(?:foundation\.mk|GNUmakefile|policy\.toml)(?![\w.-])"
+    r"|(?<![\w.-])\.git/+(?:config|hooks|info/+scan-words)(?![\w-])"
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
-# the words after such a cd are relative to it
-SELF_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation)", re.I)
+MEASURED = re.compile(r"^(\s*(?:\S*python3?\s+-m\s+)?(?:\S*/)?pytest\s(?:.*\s)?)--cov[= ]tools(?=\s|$)", re.S)  # only reads that folder
+TO_NEXT_CD = r"(?:(?!(?<![\w.-])(?:cd|pushd)\s)[^;&|\n])*"  # linear on a long line
+SELF_DIR = re.compile(  # later words are relative to it
+    rf"(?<![\w.-])(?:cd|pushd)\s{TO_NEXT_CD}(?:\.claude|\.codex|\.githooks|tools/foundation|\.git/+hooks)", re.I)
+# After a `cd` to one of these folders, or below it, a shorter name reaches what is protected
+SELF_ABOVE = re.compile(r"(?<![\w.-])(?:cd|pushd)\s+(?:-\S+\s+)*['\"]?(?:[^\s;&|'\"]*/)?(tools|\.git)(?![\w.-])", re.I)
+SHORTER = {above: re.compile(rf"(?<![\w./-])(?:\.{{1,2}}/+)*(?={names}(?![\w.-]))", re.I)
+           for above, names in (("tools", "foundation"), (".git", "(?:config|hooks)"))}
 SELF_RUN = re.compile(r"^\s*python3?\s+(?:-[ISP]\s+)*\S*guard\.py(?![\w-])", re.I)  # running the guard on an event reads it
 SELF_WRITING = re.compile(
-    r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])"
+    r"(?<![\w.-])(?:tee|cp|mv|rm|rmdir|dd|ln|touch|install|truncate|chmod|chown|shred|unlink|rsync|patch|perl|awk|python3?|curl|wget|node|tar|unzip|sponge)(?![\w.-])|(?<!\S)-delete(?!\S)"
     rf"|(?<![\w.-]){GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)(?![\w.-])|--output|--in-place"
     r"|(?<![\w.-])sed(?![\w.-])(?:(?!(?<![\w.-])sed\s)[^;&|\n])*\s-[A-Za-z]*i",  # up to the next `sed`: linear on a long line
     re.I,
 )
-WRITING = re.compile(
-    r"(?<![\d&])>|\b(?:tee|cp|mv|rm|rmdir|sed|dd|ln|touch|install|truncate|chmod|shred|unlink|rsync|perl|awk|python3?)\b"
-    rf"|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b",
-    re.I,
-)
+WRITING = re.compile(  # beside a sealed file: also a name that is part of a longer one (`python3.11`)
+    rf"{SELF_WRITING.pattern}|(?<![\d&])>|\b{GIT}(?:checkout|restore|reset|clean|apply|rm|mv|switch)\b"
+    r"|\b(?:tee|cp|mv|rm|rmdir|sed|dd|ln|touch|install|truncate|chmod|shred|unlink|rsync|perl|awk|python3?)\b", re.I)
 
 
 SED_WRITES = re.compile(  # the command `w file` of sed, and the same after `s/a/b/`
@@ -298,9 +346,10 @@ SED_WRITES = re.compile(  # the command `w file` of sed, and the same after `s/a
 
 def plain_system_path(word):
     """Whether the word is a path under /tmp, /var, /usr, /opt, /etc or a macOS system folder that no `..`, brace, glob,
-    variable or `~` can bend elsewhere. (A symlink made earlier in /tmp can still lead back into a project: a soft spot.)"""
-    return (word.startswith("/") and not NOT_PLAIN.search(word) and ".." not in word.split("/")
-            and bool(SYSTEM_PATH.match(os.path.normpath(word))))
+    variable or `~` can bend elsewhere, and in no `private` of a copy in a temporary folder."""
+    path = os.path.normpath(word)
+    return (word.startswith("/") and not NOT_PLAIN.search(word) and ".." not in word.split("/") and bool(SYSTEM_PATH.match(path))
+            and not (TEMPORARY.match(path) and DENIED_DIRS & {part.casefold() for part in TEMPORARY.sub("", path, count=1).split("/")}))
 
 
 def names_denied_folder(text):
@@ -311,6 +360,9 @@ def names_denied_folder(text):
             continue  # a quoted word without a slash is a pattern or prose, not a path
         if plain_system_path(word):
             continue  # /tmp/x/private/y, /private/var/folders/...
+        if "{" not in word and ".." not in word:
+            word = MACOS_PRIVATE.sub("/", re.sub(r"^(?:-\w|--[\w-]+=)(?=/)", "", word))  # one with a glob or a variable, or behind `-d`
+        word = re.sub(r"^-[Cdt](?=\w)", "", word)  # `tar -Cprivate`, `patch -dprivate`
         if DENIED_DIRS & {part.casefold() for part in re.split(r"[/\\=,:{}\s()$`]", word)}:
             return True
     return False
@@ -319,11 +371,12 @@ def names_denied_folder(text):
 PUBLISHED = re.compile(  # in prose `private` and `public/private` are plain words, and `item.key` is code
     rf"(?<![\w-])(?:{NAME})/|(?<![\s'\"(]public)(?<![\s'\"(]locked)/(?:{NAME})(?![\w-])|(?<![\w-])identity[-._]\w|/identity"
     r"|(?<![\w-])(?!(?<!/)(?:item|entry|event|node|row|self)\.key)[\w-]+\.(?:key|pem)(?![\w-])", re.I)
+LAYOUT = re.compile(r"(?<![\w./~-])unlocked/(?:human|inventory)/?(?!\.?[\w/*?-])")  # what every unit has, and no unit or file is named
 
 
 def names_data(text):
     """Whether a text for GitHub names a denied folder as a folder, a key or identity file or the config folder."""
-    return bool(CONFIG_WORD.search(text) or PUBLISHED.search(text))
+    return bool(CONFIG_WORD.search(text) or PUBLISHED.search(LAYOUT.sub("", text)))
 
 
 ENGINE_NAMES = ("tools", "tools/foundation", "tools/foundation/guard.py")
@@ -404,34 +457,69 @@ def glob_names_engine(segment):
                for words in shell_words(segment) for w in words)
 
 
-def writes_self(text):
-    """Whether a command writes to the guard or `.claude/`: a redirect into it, or a writing command in a segment that names it
-    (or that follows a `cd` into it). Reading it (cat, sed -n, git diff, running the guard on an event) is fine."""
-    inside = in_venv = False
+def writes_self(text, inside=False):
+    """The part of a command that writes to the guard or `.claude/`, or None: a redirect into it, or a writing command in a segment that
+    names it (or that follows a `cd` into it, or runs `inside` it). Reading it is fine: cat, sed -n, git diff, running the guard on an
+    event."""
+    in_venv, above = False, ""
+    text = without_left_out_venv(text)
     for segment in SEGMENT_END.split(text):
+        if above:
+            segment = SHORTER[above].sub(f"{above}/", segment)
+        above = found[1].lower() if (found := SELF_ABOVE.search(segment)) else above
         inside = inside or bool(SELF_DIR.search(segment))
         in_venv = in_venv or bool(VENV_DIR.search(segment))
-        named = inside or bool(SELF_WORD.search(segment))
+        named = inside or bool(SELF_WORD.search(MEASURED.sub(r"\1", segment)))
         for target in re.findall(r">+\|?\s*(\S+)", segment):
             if SELF_WORD.search(target) or ((inside or in_venv) and not target.startswith("&") and target != "/dev/null"):
-                return True
+                return segment
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
-            return True
+            return segment
         if VENV_REDIRECT.search(segment) or ((in_venv or VENV_WORD.search(segment)) and FILE_COMMAND.search(segment)):
-            return True
+            return segment
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
-            return True
-    return bool(re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text))
+            return segment
+    return text if re.search(r"(?<![\w.-])sed(?![\w.-])", text) and SED_WRITES.search(text) else None
+
+
+def without_left_out_venv(text):
+    """A command without the words by which `find`, rsync or tar leaves .venv out, and without a pytest expression, which may
+    hold the word `touch`. In any other form such a word may pick .venv: `find . -path ./.venv -prune -exec`, `-not -path ... -o -exec`."""
+    if ".venv" not in text:
+        return text
+    text = PYTEST_K.sub(r"\1x", FIND_PAST_VENV.sub(find_past_venv, text))
+    return RSYNC_OR_TAR.sub(lambda found: found[0] if TAKES_AWAY.search(found[0]) else EXCLUDES_VENV.sub("", found[0]), text)
+
+
+FIND_TESTS = r"(?:-(?:i?name|type|maxdepth|mindepth|size|mtime|newer)\s+[^\s();&|$`]+\s+)*"
+FIND_PAST_VENV = re.compile(  # one find from the top that only runs sed or deletes, with no `-o` or bracket that turns the words around
+    rf"((?<![\w./-])find\s+\./?\s+{FIND_TESTS})(?:(?:-not|!)\s+-path\s+([\"'])\./\.venv/\*\2|(?P<prune>-path\s+([\"']?)\./\.venv\4\s+-prune\s+-o))\s+"
+    rf"(?=(?P<tests>{FIND_TESTS})(?:-exec\s+g?sed\s(?:(?!\{{\}}|-exec)[^;&|\n])*\{{\}}\s+(?:\+|\\;)"
+    r"|(?P<deletes>-delete|-exec\s+rm\s+(?:-[rf]+\s+)?\{\}\s+(?:\+|\\;)))\s*(?:$|[;&|\n]))")
+
+
+def find_past_venv(found):
+    """What is left of such a find. One that deletes has to say by which name (`check_clears` judges what that takes), and `-delete` goes
+    into a folder that `-prune` leaves out."""
+    named = re.search(r"-i?name\s", found[1] + found["tests"]) and not found["prune"]
+    return found[1] if named or not found["deletes"] else found[0]
+
+
+RSYNC_OR_TAR = re.compile(r"(?<![\w.-])(?:rsync|g?tar)(?=\s)[^;&|\n]*")
+TAKES_AWAY = re.compile(r"\s--(?:delete-e|rem)")  # rsync deletes what it excludes, tar what it packed; it takes a short form too
+EXCLUDES_VENV = re.compile(r"\s--exclude[= ]([\"']?)(?:\./)?\.venv/?\1(?=\s|$)")
+PYTEST_K = re.compile(r"((?<![\w.-])pytest\s(?:(?!pytest\s)[^;&|\n\"'$`<>])*?(?<=\s)-k\s+)([\"'])[\w ()]*\2(?=\s|$)")
 
 
 # A file command beside the name .venv, or a redirect into it. Running what is in it (python, ruff, pip) stays allowed, and so
 # does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
 VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
-VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
-# Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers.
+VENV_DIR = re.compile(rf"(?<![\w.-])(?:cd|pushd)\s{TO_NEXT_CD}(?<![\w.-])\.venv(?![\w.-])", re.I)
+# Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers. `*+`: a wrapper is read
+# in one way only, since each of a long line of `timeout -k env` has two. A Python before 3.11 does not know it, but never gets here.
 AS_COMMAND = (r"(?:^|[({`!]|(?<![\w-])-[a-z]{0,3}c\s+[\"']"
               r"|(?<![\w-])(?=(?:sudo|env|command|then|do|-exec|-execdir|xargs)\s))\s*(?:(?:\w+=\S*|sudo(?:\s+-\S+)*|env|command|time|timeout(?:\s+-\S+)*\s+\S+"
-              r"|nice|nohup|if|then|do|else|while|!|-exec(?:dir)?|xargs(?:\s+-\S+(?:\s+(?:\d+|\{\}))?)*)\s+)*(?:[\w./-]{0,200}/)?")
+              r"|nice|nohup|if|then|do|else|while|!|-exec(?:dir)?|xargs(?:\s+-\S+(?:\s+(?:\d+|\{\}))?)*)\s+)*+(?:[\w./-]{0,200}/)?")
 FILE_COMMAND = re.compile(
     r"(?:(?<![\w./=-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=[\s<>]|$)"
     # words that are also everyday arguments (`pytest -k patch`): only as the command
@@ -442,10 +530,11 @@ FILE_COMMAND = re.compile(
 VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
-    rf"(?<![\w-])--no-v[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
+    rf"(?<![\w-])--no-v(?!erb)[a-z]*(?![\w-])|(?<![\w.-]){GIT}commit(?=\s)[^;&|\n]*\s-[A-Za-z]*n[A-Za-z]*(?![\w-])"
     r"|core\.hookspath|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY|VALUE)",
     re.I,
 )
+SHOWS_HOOKS = re.compile(r"(?<![\w.-])git config (?:--(?:local|global) )?--get core\.hooksPath(?=[ \t]*(?:$|[;&|)\n]|2>))", re.I)
 GIT_ALIAS = re.compile(  # an alias can hide `commit -n`
     r"(?<![\w.-])git(?![\w-])(?:(?!(?<![\w.-])git(?![\w-])).)*(?<![\w-])alias\.[\w-]", re.I | re.S)
 GIT_OPTION_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"}
@@ -461,12 +550,8 @@ def git_skips_hooks(segment):
     return False
 
 
-READ_HINT = "to look at a file use the Read tool, to search use Grep: both check the path"
 HEREDOC_HINT = ("; if only the text of a heredoc names it, write that file in a call of its own with the Write tool "
                 "(a text for GitHub leaves it out)")
-
-
-MESSAGE_ARG = re.compile(r"""(?<!\S)(?:-[A-Za-z]*[mtb]|--message|--title|--body|--grep)(?:=|\s+)(?:'[^']*'|"[^"]*")""")
 
 
 # --- plain commands ----------------------------------------------------------------------------------------------------
@@ -499,18 +584,20 @@ OPTIONS = {  # program: its options with a value that is text (or a folder to st
     "git log": (r"--grep", r"-n|--format|--author|--since|--until", rf"-p|-[0-9]+|{GIT_FLAG}"),
     "git push": (NONE, NONE, r"-[uf]+|--(?:force-with-lease|set-upstream|tags|delete|dry-run)"),
     "git pull": (NONE, NONE, r"--(?:rebase|ff-only|prune)"), "git fetch": (NONE, NONE, r"--(?:prune|tags|all)"),
+    "gh repo": (r"--visibility", r"-R|--repo", r"--accept-visibility-change-consequences"),
     "gh pr": GH, "gh issue": GH, "gh release": GH, "grep": GREP, "egrep": GREP, "fgrep": GREP, "git grep": (NONE, *GREP[1:]),
     "rg": (NONE, r"-[ABCmtTgrEMj]|--(?:type|glob|context|max-count|color)",
            r"-[chilnopqsuvwxFHILNPSU]+|-[ABCm]?[0-9]+|--(?:hidden|no-ignore|files-with-matches|line-number|ignore-case)"),
     "jq": (NONE, NONE, r"-[rcesnMS]+"), "ls": (r"--ignore", NONE, r"-(?:(?![ITw])\w)+|--color"),
     "find": (r"-not -(?:path|name)", r"-(?:path|name|iname|type|maxdepth|mindepth|newer|mtime|size)", r"-print0?|-o|-prune|-empty"),
     "which": (NONE, NONE, r"-a"), "type": (NONE, NONE, NONE), "command -v": (NONE, NONE, NONE),
-    "git check-ignore": (NONE, NONE, r"-[vq]+"),
+    "git check-ignore": (NONE, NONE, r"-[vq]+"), "echo": (NONE, NONE, r"-.*"),
+    "git clean": (r"-e|--exclude", NONE, r"-[ndfxq]+|--(?:force|dry-run|quiet)"),
 }
 FIRST_IS_TEXT = {"grep", "egrep", "fgrep", "git grep", "rg", "jq"}  # the pattern or the filter; of the next, every word is only a name
-ONLY_NAMES = {"which", "type", "command -v", "git check-ignore"}
+ONLY_NAMES = {"echo", "which", "type", "command -v", "git check-ignore"}
 QUIET = re.compile(  # programs that run nothing they are given: their words stay, and are checked
-    r"cd|cat|head|tail|wc|uniq|cut|echo|printf|true|pwd|diff|test|mkdir|touch|sha256sum"
+    r"cd|cat|head|tail|wc|uniq|cut|printf|true|pwd|diff|test|mkdir|touch|sha256sum"
     r"|git (?:add|status|diff|show|switch|checkout|branch|stash|blame|rev-parse|ls-files|merge|restore|rm|mv|worktree)")
 LISTED = re.compile(  # their options that read a list of files to open, or write a file
     r"(?:git )?[\w-]+ --(?:o|stdin|pathspec-f)|sha256sum -(?:-|\w*)c|wc --f")
@@ -524,16 +611,18 @@ MESSAGE_FILE = re.compile(  # but for a message or a text for GitHub that is rea
 GH_FILE = re.compile(r"gh (?:.* )?(?:-F|--(?:body|notes)-file)[ =]", re.S)
 READER = re.compile(  # commands with a name that can write, which here only read their arguments
     r"(?:\S*/)?python3?(?: -[IP])* (?:-m (?:ruff check|mypy|compileall)(?: (?:-q|[\w./][\w./-]*))*"
-    r"|tools/foundation/launch\.py tools\.(?!(?i:foundation))\w+ (?:check|report))"
-    r"|cp(?: -[ap]+)? [\w./][\w./-]* /tmp/[\w-]+\.(?:py|toml|json|mk|md|txt|bak)")
+    r"|tools/foundation/launch\.py tools\.(?:foundation check|(?!(?i:foundation))\w+ (?:check|report)))"
+    r"|cp(?: -[ap]+)? [\w./][\w./-]* /tmp/[\w-]+\.(?:py|toml|json|mk|md|txt|bak)"
+    r"|git (?:restore|checkout --) tools/foundation(?:/[\w./-]*)?")  # undoes an edit, as `git restore .` does
+PYTEST = re.compile(r"(?:(?:\S*/)?python3?(?: -[IP])* -m |(?:\S*/)?)pytest (?!.*(?<= )-- ).*", re.S)
 NESTED = re.compile(rf"(?:~/|/)?(?:(?!(?:{NAME})/)[\w.-]+/)*\.claude/(?:worktrees|projects)/[\w-][\w.-]*(?=(?:/[^*?]*)?$)", re.I)
-IN_GIT = re.compile(r"(?:^|[/=])\.git(?:/(?!\*)|$)", re.I)  # Git's own files hold messages, settings and hooks
+IN_GIT = re.compile(r"(?!--exclude-dir=\.git$)(?:^|.*[/=])\.git(?:/(?!\*)|$)", re.I | re.S)  # its files hold messages and settings
 SETS_UP = re.compile(r"(?:^|[ >/])(?:\.(?:\.|git)(?:/|$)|(?:\.git)?config$)", re.I)  # a redirect out of the folder or into such settings
 
 COPIES = re.compile(  # with one of these words, such a file may replace a shared one or be lost, unless `cp` copies below a worktree
     r"(?!cp(?: -[apr]+)? [\w./][\w./-]* [\w./-]*\.claude/worktrees/[\w-]+/\.?\w[\w./-]*$)"
     r"(?!(?:unzip -l|git(?: -C \S+)? apply --check) [\w./][\w./-]*$)"  # these two only read
-    rf"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|install|tar|unzip|tee|dd|patch|{GIT}apply|rm(?=.*\.claude/))(?!\S)", re.S)
+    rf"(?:.*\s)?(?:\S*/)?(?:cp|mv|ln|rsync|(?<!make )install|tar|unzip|tee|dd|patch|{GIT}apply|rm(?=.*\.claude/))(?!\S)", re.S)
 LOSES = re.compile(r"(?=.*\.claude/projects/).*?(?<![\w-])(?:rm|truncate|unlink|shred)(?!\S)", re.S)
 
 
@@ -563,8 +652,11 @@ def plain_commands(command):
 
 def spelled_out(words, copies):
     """The words as written, but for a worktree and the name of a program that only reads."""
-    if READER.fullmatch(" ".join(value for _, value in words)):
+    line = " ".join(value for _, value in words)
+    if READER.fullmatch(line):
         words = [("read", "read"), *words[1:]]
+    if PYTEST.fullmatch(line):  # the words that pick tests by their names
+        words = [("x", "x") if before[1] == "-k" else word for before, word in zip([("", ""), *words], words, strict=False)]
     if copies:
         return [raw for raw, _ in words]
     return [NESTED.sub(".", raw) if len(raw) < 1000 and NESTED.match(raw) else raw for raw, _ in words]  # a longer word is no path
@@ -619,7 +711,7 @@ def carried(words, texts):
 def said(command):
     """What the checks read of a command: the command as it is written, or a plain one without what it only names or carries."""
     commands = plain_commands(command)
-    if commands is None or any(any(".." in value.split("/") or IN_GIT.search(value) for _, value in words) or any(map(SETS_UP.search, into))
+    if commands is None or any(any(".." in value.split("/") or IN_GIT.match(value) for _, value in words) or any(map(SETS_UP.search, into))
                                for _, words, into, _, _ in commands):
         return command
     plain = [" ".join(value for _, value in words) for _, words, _, _, _ in commands]
@@ -629,6 +721,9 @@ def said(command):
     lean, runs, saves, heredoc, planted, script = [], False, False, "", False, False
     for (before, words, _, saved, body), texts, line in zip(commands, written, plain, strict=True):
         less = carried(words, texts) if words else []
+        if line.startswith("echo "):  # what it says is judged like a heredoc, where it could not stay in the command
+            less = texts if less is None or check_text(line[5:]) is None else less
+            body += f"{line[5:]}\n" if less is not texts else ""
         if less is None and before != "|" and not body and RUNNER.fullmatch(line):
             less, runs = texts, True
         elif saved or body:
@@ -639,13 +734,13 @@ def said(command):
             planted = planted or not all(map(OUTSIDE.fullmatch, saved))
             script = script or not all(PAGE.fullmatch(name) or name in messages for name in saved)
         lean.append(less)
-    if (runs and saves or script or None in lean and (heredoc or "$(" in command)  # what the command holds could be run or opened
+    if (runs and saves or None in lean and (heredoc or "$(" in command)  # what the command holds could be run or opened
             or any(map(GH_FILE.match, plain)) and names_data(heredoc)):  # or published
         return command
-    if None in lean:
+    if None in lean or script:
         lean = written
-    return "".join(f"{before} {' '.join([*texts, *into])} "
-                   for (before, _, into, _, _), texts in zip(commands, lean, strict=True)).strip()
+    text = "".join(f"{before} {' '.join([*texts, *into])} " for (before, _, into, _, _), texts in zip(commands, lean, strict=True)).strip()
+    return f"{text} <<'TEXT'\n{heredoc}TEXT" if script else text  # a file that may be run later: what is in it is checked too
 
 
 QUOTED = re.compile(r"""  # a quote in a comment or in the body of a heredoc opens no quoted word
@@ -673,42 +768,360 @@ def without_quoted_ends(command):
     return QUOTED.sub(plainer, MESSAGE_DOC.sub(lambda m: "''" if PAIRED.fullmatch(m["text"]) else m[0], command))
 
 
-def check_command(command):
-    """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word."""
-    return next(filter(None, map(check_text, dict.fromkeys((command, without_quoted_ends(command))))), None)
+def stands_above(cwd, root):
+    """The `cd` to `tools` or `.git` that a command does without, which runs in one or up to two folders below it."""
+    return next((f"cd {above} && " for above, name in (("tools", "foundation"), (".git", "hooks")) for up in ("", "../", "../../")
+                 if check_path(f"{up}{name}/x", cwd, True, root) == SELF_WHY), "")
 
 
-def check_text(text):
-    bare = MESSAGE_ARG.sub(" ", text)  # what a commit message or PR title says is not a command (copier update, alias.x)
+def check_command(command, inside=None):
+    """Refusal text for a shell command, or None: as it is written, and with no separator in a quoted word. `inside`: why nothing may be
+    written in the folder where it runs."""
+    return next(filter(None, (check_text(text, inside) for text in dict.fromkeys((command, without_quoted_ends(command))))), None)
+
+
+SHELL = re.compile(r"(?:\S*/)?(?:(?:ba|z|da|k)?sh|(eval))")
+
+
+def given_to_shells(command, depth=0):
+    """What a command gives a shell to run: the text of `bash -lc '...'` and `eval '...'`, and what these give one in turn."""
+    if depth > 5:
+        raise ValueError("a shell in a shell in a shell ...")
+    given = {}
+    for segment in quoted_segments(command) if re.search(r"(?:sh|eval)\s", command) else ():
+        for words in shell_words(segment):
+            at = next((i for i, word in enumerate(words) if SHELL.fullmatch(word)), len(words))
+            option = at if words[at:at + 1] == ["eval"] else next(
+                (i for i in range(at, len(words)) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", words[i])), len(words))
+            given |= dict.fromkeys(words[option + 1:option + 2])
+    return [text for word in given for text in (word, *given_to_shells(word, depth + 1))]
+
+
+def check_text(text, inside=None):
     if AGE_DECRYPT.search(text):
         return "decrypting is done by the unlock commands, run by a person (an agent never runs `age -d`)"
-    if SKIP_HOOKS.search(text) or GIT_ALIAS.search(bare) or any(
+    if SKIP_HOOKS.search(SHOWS_HOOKS.sub("", text)) or GIT_ALIAS.search(text) or any(
             git_skips_hooks(seg) for seg in SEGMENT_END.split(text)):
-        return ("the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): ask the owner "
-                "(a commit message that names one goes into a file, `git commit -F file`)")
-    if COMMANDS.search(text) or COPIER.search(bare):
-        return "sealing, unlocking and approving run in a person's terminal, not under an agent"
+        return ("the git hooks are not skipped or moved (--no-verify, git commit -n, core.hooksPath, a git alias): correct what the hook "
+                "reports; `make install-git` sets the hooks, `git config --get core.hooksPath` shows them (a commit message that names one "
+                "goes into a file, `git commit -F file`)")
+    if COMMANDS.search(text):
+        return ("sealing, unlocking and approving run in a person's terminal, not under an agent (a text that only names a step: "
+                "the Write tool, `git commit -F file`)")
+    if COPIER.search(text):
+        return "an update of the shared files comes as a pull request from repo-foundation"
     if CONFIG_WORD.search(text):
-        return f"the approval store and identity files are for a person ({READ_HINT})"
+        return f"{STORE_WHY} ({hint(text, DATA_HINTS)})"
     if KEY_WORD.search(text):
-        return f"identity and key files are for a person ({READ_HINT})"
+        return f"identity and key files are for a person ({hint(text, DATA_HINTS)})"
     if CD_WORD.search(text) or names_denied_folder(text):
-        return ("the command names unlocked, private or original data, which is for a person "
-                f"(a commit message that names it goes into a file, `git commit -F file`; a PR or issue text leaves it out; {READ_HINT})")
+        return f"the command names unlocked, private or original data, which is for a person ({hint(text, DATA_HINTS)})"
     if SEALED_WORD.search(text) and WRITING.search(re.sub(r"\d?>&\d", "", text)):
-        return "sealed bundles change only through the seal commands, run by a person"
-    if writes_self(text):
-        return SELF_COMMAND_WHY
-    return None
+        return "sealed bundles change only through the seal commands, run by a person (to copy them: `make backup`; to read one: `cat`)"
+    found = writes_self(text, bool(inside))
+    return f"{inside or SELF_WHY}: {hint(found, SELF_HINTS)}" if found else None
+
+
+# --- what a clean-up takes with it ------------------------------------------------------------------------------------
+# `rm -rf units/a`, `git clean -fdx` or `git worktree remove` does not name what it destroys. So for a command that deletes, moves or resets
+# files the disk is asked, not the text: is there something in the way that no commit holds, or that only a person changes?
+REMOVES = r"(?:\S*/)?(?:rm|mv|shred|unlink|trash)"
+CLEARS = re.compile(rf"{REMOVES}|(?:\S*/)?(?:find|rsync|sed|git|cd|pushd|popd|cp|scp|ditto|tar|zip|patch|[ef]?grep|rg)")
+COPIES_FOLDERS = {  # the options with which it does
+    "cp": r"-\w*[rRa]\w*|--recursive|--archive", "scp": r"-\w*r\w*", "rsync": r"-\w*[ra]\w*|--recursive|--archive", "ditto": r".*",
+    "tar": r"-?\w*[cru]\w*|--(?:create|append|update)", "zip": r"-\w*r\w*|--recurse-paths"}
+GREP_RUNS = r"-[A-Za-z]*[rR]\w*|--(?:dereference-)?recursive"
+SEARCHES = {"grep": GREP_RUNS, "egrep": GREP_RUNS, "fgrep": GREP_RUNS, "rg": r"-[A-Za-z]*u|--no-ignore\S*"}  # rg skips what git ignores
+COPIED, PATCHED, RESTORED, READ = {"copied"}, {"patched"}, {"restored"}, {"read"}  # in place of the states of files
+PATCH_HEADER = re.compile(rb"^(diff --git|---|\+\+\+|rename to|copy to) (.+)", re.M)
+RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
+SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
+FIND_REMOVES = re.compile(rf"(?:.* )?(?:-delete |-(?:exec|ok)\S* (?:{REMOVES}|\S*sh -c .*\brm) )", re.S)
+ONLY_READS = re.compile(r"(?:\S*/)?(?:[ef]?grep|test|cat|echo|wc|head)")
+HEREDOC_BODY = re.compile(r"(?<!sh )<<-?\s*(['\"]?)(\w+)\1(.*)\n(?:.*\n)*?\s*\2(?=\n|$)")
+HERE, TOP = re.compile(r"\$\(pwd\)|\$PWD\b|\$\{PWD\}"), "$(git rev-parse --show-toplevel)"
+VARIABLE = re.compile(r"""(?<![\w-])(\w+)(?: in ([^;\n`(]+)|=("[^"`(]*"|'[^']*'|[^\s;&|`("']+))""")  # set in the command itself
+ONLY_HERE = ("--no-optional-locks", "status", "--porcelain", "-z", "--ignored=matching", "-uall", "--no-renames", "--",
+             *(f":(glob,icase)**/{name}/**" for name in (*sorted(DENIED_DIRS), SEALED_DIR)))
+
+
+def contains(folder, path):
+    return fold(path + os.sep).startswith(fold(folder.rstrip(os.sep) + os.sep))
+
+
+def checkout_of(path, known):
+    return max((folder for folder in known if contains(folder, path)), key=len, default=None)
+
+
+def only_here(checkout):
+    """(state, file, the folder that protects it) of what a checkout holds and no commit does: all in unlocked, private and originals, and
+    the new or changed files of a sealed bundle. The state is that of `git status`; a git that fails raises, which blocks the call."""
+    if not os.path.lexists(os.path.join(checkout, ".git")):
+        return
+    for entry in filter(None, git_says(checkout, *ONLY_HERE, limit=10, check=True).split("\0")):
+        state, name, parts = entry[:2] if entry[:2] in ("!!", "??") else "changed", entry[3:], entry[3:].split("/")
+        at = next((i for i, part in enumerate(parts[:-1]) if part.casefold() in DENIED_DIRS | {SEALED_DIR}), None)
+        if at is not None and (parts[at].casefold() != SEALED_DIR or name.endswith((".age", ".recipients", ".sealed-to"))):
+            found = os.path.join(checkout, name)
+            for path in [found] if os.path.isfile(found) else (os.path.join(top, n) for top, _, names in os.walk(found) for n in names):
+                yield state, path, os.path.join(checkout, *parts[:at + 1])
+
+
+def named_paths(words, here):
+    """The paths that words name for a shell in the folder `here`: `{a,b}`, `*`, `~` and variables count. A link itself is not followed."""
+    for word in (os.path.expanduser(os.path.expandvars(word)) for word in words if word):
+        if len(here + word) > 4096 or word.count("{") > 5:
+            raise ValueError("a path is too long to follow")
+        if found := re.search(r"\{([^{}]*,[^{}]*)\}", word):
+            yield from named_paths([word[:found.start()] + part + word[found.end():] for part in found[1].split(",")], here)
+            continue
+        for path in glob.glob(os.path.join(glob.escape(here), word)) or [os.path.join(here, word)]:
+            head, name = os.path.split(path)
+            yield os.path.realpath(path) if name in ("", ".", "..") else os.path.join(os.path.realpath(head), name)
+
+
+def operands(args, *valued):
+    return [word for before, word in zip(["", *args], args, strict=False) if not word.startswith("-") and before not in valued]
+
+
+def patched(args, here, top, command):
+    """The paths below `top` that the patch files in `args` change, or a patch in the command itself. One from a pipe is not read."""
+    line = " ".join(args)
+    if re.search(r"(?<!\S)--(?:check|stat|numstat|summary|dry-run)(?!\S)", line) and "--apply" not in args:
+        return
+    strip = re.search(r"(?<!\S)(?:-p ?|--strip[= ])(\d)", line)
+    below = next((after if word in ("-d", "--directory") else re.sub("^(?:-d|--directory=)", "", word)
+                  for word, after in zip(args, [*args[1:], ""], strict=False) if re.match(r"-d|--directory(?:=|$)", word)), "")
+    below = os.path.realpath(os.path.join(top, os.path.expanduser(below)))
+    names = [re.sub(r"^(?:<|-i|--input=)", "", word) for word in args]
+    files = filter(os.path.isfile, [*named_paths(names, here), *named_paths(names, below)])  # patch goes to its `-d` first
+    for patch in itertools.chain([command.encode(errors="replace")], (Path(file).read_bytes() for file in files)):
+        for kind, names in set(PATCH_HEADER.findall(patch)):
+            cut = max(int(strip[1]) if strip else 1, 1) - (b" to" in kind)  # the names of a rename have no `a/` in front
+            for name in os.fsdecode(names).replace('"', "").split():
+                for n in {0, cut}:  # git also takes a patch without `a/`
+                    yield os.path.normpath(os.path.join(below, *name.split("/")[n:]))
+
+
+def brought_back(command, rest, here, top):
+    """The paths that `git restore --source=<rev>` or `git checkout <rev> <path>` puts back as another revision has them. With none named,
+    git finds none either, and nothing is returned."""
+    end = rest.index("--") if "--" in rest else len(rest)
+    named, paths = operands(rest[:end]), operands(rest[end:])
+    if command == "restore":
+        found = re.search(r"(?<!\S)(?:-\w*?s|--so\w*)[ =]?([^\s-]\S*)", " ".join(rest[:end]))
+        paths = [*named, *paths]
+    else:
+        found = re.match(r"\S+", " ".join(named))
+        paths = paths or named[1:]
+    if not found or not paths:
+        return []
+    said = git_says(here, "diff", "--name-only", "--no-renames", "--no-relative", "-z", "--end-of-options", found[found.re.groups], "--",
+                    *paths, *named_paths(paths, here))
+    return [os.path.join(top, name) for name in said.split("\0") if name]
+
+
+def git_clears(args, here, known, whole):
+    """(states, paths, kept) of a git command that deletes, moves or resets files: it takes what is in such a state (see `only_here`) in
+    this checkout, or for None whatever is there, as `rm` does, but for the folders named `kept`."""
+    if args[:1] == ["-C"]:
+        here = next(named_paths(args[1:2], here), here)
+    command, rest = next(git_calls(["git", *args]), ("", []))
+    flags = {word for before, word in zip(["", *rest], rest, strict=False) if word[:1] == "-" and before not in ("-e", "--exclude", "-m")}
+    letters = "".join(word[1:] for word in flags if re.fullmatch(r"-[A-Za-z]+", word))
+    paths, top = operands(rest, "-e", "--exclude"), [checkout_of(here, known) or here]
+    if command == "worktree" and paths[:1] == ["remove"]:  # git also takes the end of a path for the whole
+        return None, [*named_paths(paths[1:], here), *(folder for folder in known for path in paths[1:] if folder.endswith("/" + path))], ()
+    if command == "mv":
+        return None, named_paths(paths[:-1], here), ()
+    if command in ("apply", "am"):
+        return PATCHED, patched(rest, here, top[0], whole), ()
+    if command in ("checkout", "restore") and (older := brought_back(command, rest, here, top[0])):
+        return RESTORED, older, ()
+    if command == "clean" and "n" not in letters and "--dry-run" not in flags:
+        kept = {given.rstrip("/") for option, given in itertools.pairwise(rest) if option in ("-e", "--exclude")}
+        if "X" in letters or not all(re.fullmatch(r"[\w.-]+", name) for name in kept):  # with -X these go, and `!x` takes one back
+            kept = ()
+        return {"!!"} if "X" in letters else {"!!", "??"} if "x" in letters else {"??"}, named_paths(paths or ["."], here), kept
+    if command == "stash" and not {"list", "show", "pop", "apply", "drop", "clear", "branch"} & set(rest[:1]):  # a later `drop` loses it
+        files = operands(rest[1:], "-m", "-um", "-am", "--message") if rest[:1] == ["push"] else []
+        states = {"changed"} | ({"??"} if "u" in letters or "--include-untracked" in flags else set())
+        return states | {"!!", "??"} if "a" in letters or "--all" in flags else states, named_paths(files, here) if files else top, ()
+    if "--hard" in flags or command in ("checkout", "switch") and ("f" in letters or {"--force", "--discard-changes"} & flags):
+        return {"changed"}, top, ()
+    if command in ("checkout", "restore", "rm") and ("--worktree" in flags or not {"--staged", "-S", "--cached"} & flags):
+        return {"changed"}, named_paths(paths, here), ()
+    return None, [], ()
+
+
+def find_names(args, piped):
+    """The name patterns that limit what a removing `find` takes, or none for all it walks: those that hold where it removes (or prints, for
+    `xargs`), in every part between `-o`. A test after that does not narrow it, nor does a negated one. An `-exec grep` removes nothing."""
+    removes = {"-delete"} | ({"-print", "-print0", "-printf"} if piped else set())
+    words, taken = iter(args), []
+
+    def group(limit):
+        parts, now, negated = [], limit, False
+        for word in words:
+            if word == ")":
+                break
+            if word in ("!", "-not"):
+                negated = not negated
+                continue
+            if word in ("-o", "-or", ","):
+                parts.append(now)
+                now = limit
+            elif word in ("-name", "-iname", "-path", "-ipath"):
+                name = [f"*/{next(words, '').removeprefix('./').lstrip('/').casefold()}"]
+                now = now or ([] if negated else name)
+            elif word == "(":
+                inner = group(now)
+                now = now or ([] if negated else inner)
+            elif word in ("-exec", "-execdir", "-ok", "-okdir"):
+                program = []
+                for part in words:  # its arguments are no tests: `grep -o x`
+                    if part == ";" or part == "+" and program[-1:] == ["{}"]:
+                        break
+                    program.append(part)
+                if piped or not ONLY_READS.fullmatch(" ".join(program[:1])):
+                    taken.append(now)
+            elif word in removes:
+                taken.append(now)
+            negated = False
+        parts.append(now)
+        return sum(parts, []) if all(parts) else []
+
+    whole = group([])
+    parts = taken or [whole]
+    return sum(parts, []) if all(parts) else []
+
+
+def clears(command, cwd, known):
+    """(states, paths, kept, names) for each part of a command that deletes, moves or resets files. Of what is below the paths, only what
+    one of the `names` matches goes (a `find`), without names all of it, but for the folders in `kept`. `cd` is followed."""
+    here, closed, whole, command = cwd, False, command, HEREDOC_BODY.sub(r"\3", command)
+    for name, each, one in [found.groups() for found in itertools.islice(VARIABLE.finditer(command), 20)]:
+        value = f"{{{','.join(each.split() * 2)}}}" if each else one.strip("'\"")  # that of a `for` stands for all its words
+        command = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _, value=value: value, command)
+    piped = re.search(rf"\|\s*xargs(?:\s+-\S+|\s+\d+)*\s+{REMOVES}\s", command + " ")
+    for segment in quoted_segments(command):
+        here = cwd if closed else here
+        closed = segment.rstrip().endswith(")") and "(" not in segment  # a subshell ends, and its `cd` with it
+        text = HERE.sub(lambda _: here, segment).replace(TOP, checkout_of(here, known) or here)  # noqa: B023  (used at once)
+        text = re.sub(r"^[\s(]*(?:\w+=\"?\$\()?", "", REDIRECT.sub(" ", text))
+        text = re.sub(r"(?:(?<=\\[) ])|(?<![\\) ]))[) ]+$", "", text)
+        try:
+            words = shlex.split(text, comments=True)
+        except ValueError:  # an open quote
+            words = re.split(r"[\s'\"]+", text)
+        while words and (words[0] in SHELL_WORDS or re.match(r"\w+=", words[0])):
+            words = words[1:]
+        at = next((i for i, word in enumerate(words) if CLEARS.fullmatch(word)), None)
+        if at is None or at and words[0] not in RUNS_ANOTHER:
+            continue
+        name, args = words[at].rsplit("/", 1)[-1], words[at + 1:]
+        if name in ("cd", "pushd", "popd"):
+            back = name == "popd" or args[:1] == ["-"]
+            here = cwd if back else next(named_paths(operands(args) or ["~"], here), here)
+        elif name == "git":
+            yield *git_clears(args, here, known, whole), ()
+        elif name == "patch":
+            yield PATCHED, patched(args, here, here, whole), (), ()
+        elif name == "find":
+            if "-empty" not in args and (piped or FIND_REMOVES.match(" ".join(args) + " ")):
+                args = [word for word in args if word not in ("-H", "-L", "-P")]
+                starts = list(itertools.takewhile(lambda word: word[:1] not in ("-", "!", "("), args))
+                yield None, named_paths(starts or ["."], here), (), find_names(args, piped)
+        elif name in SEARCHES:
+            if any(re.fullmatch(SEARCHES[name], word) for word in args):
+                end = args.index("--") if "--" in args else len(args)
+                valued = [word for word in args if re.fullmatch(r"-\w*[efmABCgt]|--(?:include|exclude|exclude-dir|regexp|file)", word)]
+                paths = operands(args[:end], *valued) + args[end + 1:]
+                paths = paths if any(re.match(r"-\w*[ef]$|-[ef]|--(?:regexp|file)", word) for word in args) else paths[1:]
+                left_out = re.findall(r"--exclude-dir[= ](\S+)", " ".join(args))
+                yield READ, named_paths(paths or ["."], here), left_out, ()
+        elif name in COPIES_FOLDERS:
+            if name == "rsync" and any(word.startswith("--del") for word in args):
+                yield None, named_paths(operands(args)[-1:], here), (), ()
+            if any(re.fullmatch(COPIES_FOLDERS[name], word) for at, word in enumerate(args) if not at or word[:1] == "-"):  # `tar cf x .`
+                start = next(named_paths([args[args.index("-C") + 1]], here), here) if "-C" in args[:-1] else here
+                paths = operands(args, "-C", "-t", "--target-directory", "--exclude")
+                into = name not in ("tar", "zip") and not (name == "cp" and any(re.match(r"-\w*t|--target", word) for word in args))
+                yield COPIED, named_paths(paths[:-1] if into else paths, start), (), ()  # as with `mv`, the last is where to
+        elif name != "sed" or any(word.startswith(("-i", "--in-place")) for word in args):
+            paths = operands(args, "-t", "--target-directory")
+            into = name == "mv" and not any(word.startswith(("-t", "--target-directory")) for word in args)  # the last is where to
+            yield None, named_paths(paths[:-1] if into else paths, here), (), ()
+
+
+def check_clears(command, cwd, root):
+    """Refusal text for a command that deletes, moves or resets what no commit holds, or what only a person changes, or that copies a folder
+    with such data in it, or None."""
+    if not re.search(r"\b(?:rm|mv|shred|unlink|trash|find|rsync|sed|clean|worktree|stash|reset|checkout|switch|restore"
+                     r"|cp|scp|ditto|tar|zip|apply|am|patch)\b", command) and not (
+            re.search(r"\b(?:[ef]?grep|rg)\s", command) and re.search(r"\s-(?:[A-Za-z]*[rRu]|-\S*recursive|-no-ignore)", command)):
+        return None  # most commands: the disk is not asked
+    known = {os.path.realpath(path) for path in checkouts(root)}
+    protected, held, lost = roots_of(root) | {fold(path) for path in known}, {}, set()
+
+    def reached(target, path, names):
+        shown = f"/{os.path.relpath(path, os.path.dirname(target))}/".casefold()
+        steps = [[text[:i] for i, char in enumerate(text) if i and char == "/"] for text in (shown, f"{path}/".casefold())]
+        return contains(target, path) and (not names or any(  # a pattern with folders (`-path`) may start above the target
+            fnmatch.fnmatchcase(step, name) for name in names for step in itertools.chain(*steps[:1 + ("/" in name[2:])])))
+
+    for states, paths, kept, names in clears(command, os.path.realpath(cwd), known):
+        for target in paths:
+            if states in (PATCHED, RESTORED) and (why := refusal(fold(target), protected, True)):
+                shown = os.path.relpath(target, root)
+                return (f"the patch changes {shown}: {why}. Take that file out of the patch" if states == PATCHED else
+                        f"this puts {shown} back as another revision has it: {why}. Name only the other files")
+            if states in (PATCHED, RESTORED) or not os.path.lexists(target):
+                continue
+            if states == READ:  # only while something is unlocked: private/ may always be there, and a search from the top is daily work
+                below = [folder for checkout in known for folder in protected_dirs(checkout) if contains(target, folder)]
+                found = [os.path.relpath(folder, root) for folder in below
+                         if folder.endswith("unlocked") and any(files for _, _, files in os.walk(folder))]
+                if found and "unlocked" not in kept:
+                    return (f"this would read what a person unlocked: {', '.join(found[:5])}. Search with `git grep`, or leave it out: "
+                            "`grep -r --exclude-dir=unlocked`")
+                continue
+            inside, whole = checkout_of(target, known), states in (None, COPIED)
+            for store in filter(os.path.isdir, config_dirs()) if whole else ():
+                if any(reached(target, path, names) for path in (store, *glob.glob(f"{glob.escape(store)}/*"))):
+                    return f"this would take {store} along: {STORE_WHY}. Name only what is to go"
+            if states is None and inside and target != inside and not names and (why := refusal(fold(target), protected, True)):
+                return why
+            for checkout in {inside, *(folder for folder in known if whole and contains(target, folder))} - {None}:
+                worktree = contains(target, checkout) and os.path.isfile(os.path.join(checkout, ".git"))  # one may go, the repository not
+                owned = [os.path.join(*own) for own in SELF_PROTECTED] if states is None and not worktree else []
+                if names and owned:  # by a name, a find also takes a single file below these folders
+                    owned += git_says(checkout, "ls-files", "-z", "--", *owned).split("\0")[:-1]
+                if any(os.path.lexists(own) and reached(target, own, names) for own in (os.path.join(checkout, own) for own in owned)):
+                    return SELF_WHY
+                if checkout not in held:
+                    held[checkout] = list(only_here(checkout))
+                found = {os.path.relpath(folder, root) for state, path, folder in held[checkout]
+                         if (whole or state in states) and reached(target, path, names)
+                         and not set(kept) & set(os.path.relpath(path, checkout).split(os.sep)[:-1])}
+                if states == COPIED and (found := sorted(name for name in found if os.path.basename(name).casefold() in DENIED_DIRS)):
+                    return (f"this would copy what is not for an agent: {', '.join(found[:5])}. For a copy of the checkout use "
+                            "`git worktree add` or `git clone`; else name only folders without such data")
+                lost |= found if states != COPIED else set()
+    return (f"this would delete, move or reset what no commit holds: files in {', '.join(sorted(lost)[:5])}. Name only what is to go. A "
+            "sealed file is safe once it is committed; unlocked, private and original files are put away by an owner") if lost else None
 
 
 WORD_LEFT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # a start, or a lower-to-upper camelCase step
 WORD_RIGHT = r"(?:s?(?![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"  # an end (a plural s allowed), or a camelCase step
 
 
+BETWEEN = r"(?:[-_.,/+\s]|%20)+"  # the words of a phrase, as an address (`Elm Street, Springfield`) or a link (`elm+street`) has them
+
+
 def word_pattern(word):
     """Regex for one protected word as a whole part (scan.py uses it too)."""
-    parts = r"[-_\s.]+".join(re.escape(part) for part in re.split(r"[-_\s.]+", word.strip()))
+    parts = BETWEEN.join(re.escape(part) for part in re.split(BETWEEN, word.strip()))
     return WORD_LEFT + parts + WORD_RIGHT
 
 
@@ -723,21 +1136,26 @@ def protected_words(policy):
     return list(policy.get("identifiers", {}).get("words", [])) + list(policy.get("scan", {}).get("words", []))
 
 
+def words_files(root):
+    """The list of this computer, and that of the clone: in a worktree `.git` is a file, and its info folder the main checkout's."""
+    clone = Path(root) / (git_says(root, "rev-parse", "--git-common-dir").strip() or ".git")
+    return Path(os.path.expanduser("~"), *WORDS_PARTS), clone / "info" / "scan-words"
+
+
 def words_kept_here(root):
-    """The words of .git/info/scan-words, which a person keeps out of the published policy.toml (in a worktree `.git` is a file, and
-    the info folder is that of the main checkout). A file that cannot be read raises, which blocks the call."""
-    git = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=False,
-                         stdin=subprocess.DEVNULL).stdout.strip()
-    try:
-        lines = (Path(root) / (git or ".git") / "info" / "scan-words").read_text().splitlines()
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        raise ValueError(".git/info/scan-words cannot be read as text") from None
+    """The words that a person keeps out of the published policy.toml. A file that cannot be read raises, which blocks the call."""
+    lines = []
+    for file in words_files(root):
+        try:
+            lines += file.read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            raise ValueError(f"{file} cannot be read as text") from None
     return [line.strip() for line in lines if not line.startswith("#")]
 
 
-HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or .git/info/scan-words)"
+HOLDS_WORD = "a protected word (policy.toml [scan] words or [identifiers] words, or scan-words on this computer)"
 
 
 def host_allowed(host, policy):
@@ -817,8 +1235,34 @@ WRAPPED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # the end of a line that goes o
 WRAPPED_POWERSHELL = re.compile(WRAPPED.pattern + r"|`\r?\n")
 OUTBOUND = re.compile(r"(?<![\w.-])(?:curl|wget)(?![\w-])", re.I)
 GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
+GH_MERGE = re.compile(  # --admin passes checks that are red; --auto waits for the required one only, not for `Key lists unchanged`
+    r"(?<![\w.-])gh\s(?:(?!(?<![\w.-])gh\s)[^;&|\n])*?\smerge\s(?:(?!(?<![\w.-])gh\s)[^;&|\n])*?(?<!\S)['\"]?--(?:admin|auto)(?![\w-])")
 PUBLISHING = re.compile(
     rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
+
+
+MORE_READERS = re.compile(r"/(?:collaborators|teams|keys|pages|transfer)(?:/|$)")
+REPOSITORY = re.compile(r"(?:https?://[^/]+)?/?(?:repos/[^/]+|repositories)/[^/]+/?", re.I)
+FIELD = re.compile(r"(?:-[fF]|--(?:raw-)?field=)?(visibility|private)=(.*)", re.S)
+
+
+def opens_project(words):
+    """Whether the words of a command have `gh` show a repository to everybody, or to somebody more."""
+    args = words[next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "gh"), len(words)) + 1:]
+    line, names = " ".join(args), [word for word in args if not word.startswith("-")]
+    if names[:2] == ["repo", "list"] and not re.search(r"[`$(]", line):
+        return False
+    if names[:1] == ["repo"]:
+        shown = set(re.findall(r"(?<!\S)--visibility[ =](\S*)", line))
+        return bool(shown - {"private"} or {"--public", "--internal"} & set(args)) or names[1:3] == ["deploy-key", "add"]
+    methods = {name.upper() for name in re.findall(r"(?<!\S)(?:-X|--method)[ =]?(\w+)", line)}  # without one, a field makes it a POST
+    writes = methods - {"GET", "DELETE"} if methods else re.search(r"(?<!\S)(?:-[fF]|--(?:raw-)?field|--input)", line)
+    if names[:1] != ["api"] or not writes:
+        return False  # it only reads, or takes a reader away
+    fields = [found.groups() for found in map(FIELD.fullmatch, args) if found]
+    whole = "--input" in line and any(map(REPOSITORY.fullmatch, names))  # what the file says is not read
+    return whole or any(map(MORE_READERS.search, names)) or any(
+        value != {"visibility": "private", "private": "true"}[name] for name, value in fields)
 
 
 def quoted_segments(command):
@@ -856,6 +1300,11 @@ def check_outbound(tool, tool_input, command, root):
         if word_hit(" ".join(str(v) for v in tool_input.values()), protected_words(policy) + words_kept_here(root)):
             return f"the request holds {HOLDS_WORD}"
         return None
+    if PRIVATE_FILES and re.search(r"(?<![\w.-])gh\s", tool_input["command"]) and any(
+            opens_project(words) for segment in quoted_segments(tool_input["command"]) for words in shell_words(segment)):
+        return "the files of this project stay private, and with this they may be read by more people: a person does that"
+    if GH_MERGE.search(command):
+        return "a merge waits for every check: use `gh pr checks --watch`, then `gh pr merge` without --admin and --auto"
     if GH_GIST.search(command):
         return "a gist publishes text: a person does that"
     if OUTBOUND.search(command):
@@ -924,14 +1373,14 @@ def check_unrecognised(tool, tool_input, cwd, root):
             if not kind or item is None or item == "" or (kind == "like" and re.match(r"https?://(?!.*\.\.)", str(item), re.I | re.S)):
                 continue  # an optional field left out, the top folder, a web address
             if isinstance(item, str):
-                # as written too, but the `private` of a macOS system folder is not the project's private/ (the level stays, for `..`)
-                # unless something here has the name of its first part (`file:`): then a tool can follow the text as a path
-                real = isinstance(cwd, str) and os.path.isabs(cwd) and os.path.lexists(os.path.join(cwd, item.split("/", 1)[0]))
-                system = rf"(?i)^(file:(?://(?:localhost)?)?)/private(?=/(?:{'|'.join(MACOS_SYSTEM)})/)"
-                paths.append(item if real else re.sub(system, r"\1/_", item))
-                if FILE_URI.match(item):  # also as the file it names, with and without what may be a query or a fragment
-                    file = FILE_URI.sub("", item, count=1)
+                file = FILE_URI.sub("", item)
+                paths.append(file)
+                if file != item:  # an address: also decoded, with and without what may be a query or a fragment
                     paths += [unquote(file), unquote(re.split(r"[?#]", file)[0])]
+                    # also as written where a tool could take that for a path: a `..` folds `file:` away, or something here is named so
+                    if ".." in item or (isinstance(cwd, str) and os.path.isabs(cwd)
+                                        and os.path.lexists(os.path.join(cwd, item.split("/", 1)[0]))):
+                        paths.append(item)
             elif kind == "path":
                 raise ValueError(f"the tool call's {key} is not text")
     if not paths:
@@ -942,7 +1391,8 @@ def check_unrecognised(tool, tool_input, cwd, root):
     write = changes or not named_for_reading(tool)
     for path in paths:
         # EnterWorktree and the git tools are given the folder of a checkout, which for a worktree is below .claude
-        names_checkout = write and not changes and os.path.realpath(os.path.join(cwd, path)) in checkouts(root)
+        folder = os.path.realpath(os.path.join(cwd, path))
+        names_checkout = write and not changes and os.path.lexists(os.path.join(folder, ".git")) and folder in checkouts(root)
         found = check_path(path, cwd, write and not names_checkout, root)
         if found:
             return found
@@ -968,6 +1418,8 @@ def decide(event, root=ROOT):
         raise ValueError("the event has no tool_name and tool_input")
     if tool in ("WebFetch", "WebSearch"):
         return check_outbound(tool, tool_input, None, root)
+    if tool == "ExitWorktree":
+        return check_clears(f'git worktree remove "{TOP}"', cwd, root) if tool_input.get("action") == "remove" else None
     # an unlisted tool that carries a command (Codex has several) is a shell too
     # every such field (a list of words joined), each checked by itself: one must not hide another
     values = [tool_input[key] for key in ("command", "cmd", "chars") if isinstance(tool_input.get(key), (str, list))]
@@ -1030,11 +1482,15 @@ def decide(event, root=ROOT):
     readings = [(command, text)]
     if wrapped.search(text):  # and with the wrapped lines joined: as the shell does it, and with a space, so that no comment hides a word
         readings += [(wrapped.sub(rf"\1{glue}", command), wrapped.sub(rf"\1{glue}", text)) for glue in ("", " ")]
+    readings += [(given, said(given)) for _, text in readings for given in given_to_shells(text)]
+    at_top = fold(os.path.normpath(cwd)) in roots_of(root)  # an earlier `cd` stays
+    inside, above = (None, "") if at_top else (check_path("x", cwd, True, root), stands_above(cwd, root))
     for whole, text in readings:
-        found = check_command(text)
+        found = check_command(above + text, inside)
         if found and re.search(r"<<\s*['\"]?\w", text):
             found += HEREDOC_HINT
-        found = found or check_outbound(tool, {"command": whole}, text, root)
+        found = (found or (check_clears(whole, cwd, root) if tool != "PowerShell" else None)
+                 or check_outbound(tool, {"command": whole}, text, root))
         if found:
             return found
     return None
@@ -1046,13 +1502,19 @@ def main(stream=None, root=ROOT):
         event = json.load(stream or sys.stdin)
         why = decide(event, root)
     except Exception as err:  # fail closed, whatever went wrong
-        print(f"blocked: the guard could not read this tool call ({type(err).__name__}: {err})", file=sys.stderr)
-        return 2
+        why = str(err) if isinstance(err, GitSilent) else f"the guard could not read this tool call ({type(err).__name__}: {err})"
     if why:
         print(f"blocked: {why} (docs/guard.md)", file=sys.stderr)
         return 2
     return 0
 
 
+def give_up(*_):
+    os.write(2, b"blocked: the guard found no answer within a minute; name fewer files, or say it in a shorter command (docs/guard.md)\n")
+    os._exit(2)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(60)  # a hook that runs out of Claude Code's time blocks only where it knows `onFailure` (2.1.295)
     sys.exit(main())

@@ -2,7 +2,8 @@
 .githooks/chain
 .githooks/manifest
 .githooks/pyfind
-{% if with_engine -%}
+CLAUDE.md
+foundation.mk
 .githooks/pre-commit
 .githooks/commit-msg
 .githooks/pre-push
@@ -10,26 +11,25 @@
 .github/workflows/ci.yml
 .github/workflows/monthly.yml
 ruff.toml
+requirements-audit.txt
 requirements-drift.txt
-foundation.mk
-docs/keys-runbook.md
+requirements-lint.txt
+SECURITY.md
+{% if sealed %}docs/keys-runbook.md
+{% endif -%}
 docs/guard.md
 docs/security.md
-docs/restore-drill.md
 docs/runs.md
-tests/test_guard.py
-tests/test_cli.py
-tests/test_hooks_e2e.py
-tests/test_runs.py
-tests/test_seal.py
 tools/foundation/__init__.py
 tools/foundation/__main__.py
 tools/foundation/drift.py
 tools/foundation/guard.py
 tools/foundation/history.py
 tools/foundation/launch.py
+tools/foundation/owned.py
 tools/foundation/policy.py
+tools/foundation/project.toml
 tools/foundation/runs.py
 tools/foundation/scan.py
 tools/foundation/seal.py
-{% endif -%}
+tools/foundation/settings.json

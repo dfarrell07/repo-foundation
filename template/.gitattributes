@@ -1,2 +1,4 @@
+# foundation: shared, changed in repo-foundation
 * text=auto eol=lf
 *.age binary -diff -merge
+# foundation: end

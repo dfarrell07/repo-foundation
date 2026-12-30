@@ -1,6 +1,6 @@
 name: Monthly
 
-# Slow or moving checks kept off the push gate: known vulnerabilities in the pinned tools, and the gate on macOS.
+# Known vulnerabilities in the packages that this project pins itself. The pins of the shared files are audited in repo-foundation.
 on:
   schedule:
     - cron: '23 5 1 * *'
@@ -33,33 +33,4 @@ jobs:
           python -m venv .audit-venv
           .audit-venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-audit.txt
       - name: Audit the pinned requirements
-        run: |  # one file at a time: pip-audit refuses two files that pin different versions of one package
-          status=0
-          .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt || status=1
-          .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-lint.txt || status=1
-          .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-drift.txt || status=1
-          exit "$status"
-
-  gate-macos:
-    name: Gate on macOS
-    runs-on: macos-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0  # make check asks when a sealed bundle reached main
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install age and shellcheck for the tests
-        run: brew install age shellcheck
-      - name: Install and run the gate
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --quiet --only-binary=:all: --require-hashes -r requirements-dev.txt -r requirements-lint.txt
-          make gate
+        run: .audit-venv/bin/pip-audit --require-hashes --disable-pip -r requirements-dev.txt

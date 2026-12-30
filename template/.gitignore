@@ -1,3 +1,4 @@
+# foundation: shared, changed in repo-foundation
 /.venv
 __pycache__/
 **/unlocked/
@@ -8,3 +9,4 @@ __pycache__/
 .DS_Store
 **/sealed/.*.sealing
 **/sealed/*.tmp
+# foundation: end

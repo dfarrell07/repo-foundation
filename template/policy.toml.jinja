@@ -1,21 +1,21 @@
-# What may be tracked. One file, used by the hook, CI and `make check`.
+# What may be tracked. One file, used by the hook, CI and `make check`.{# `hosts` and `file_kinds` are no questions: only make new-project gives them #}
 
 [repo]
 name = "{{ project_name }}"
-# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
+{% if sealed %}# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
 # config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
 env_prefix = "{{ env_prefix }}"
 unit_word = "{{ unit_word }}"
 # Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
 units_dir = "{{ units_dir }}"
+{% endif %}# The owners' GitHub accounts, whose pull requests agents may merge (AGENTS.md, rule 4). Empty: the account that the repository belongs to.
+github = [{% for name in github.split(',') | map('trim') | reject('equalto', '') %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 
-# Globs (case-insensitive): a pattern without "/" matches the basename, one with "/" the full path; "*" never crosses "/",
-# "**/" matches zero or more directories. A path passes when it matches allow and not deny.
 [files]
-allow = ["*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipients", "*.sealed-to", "Makefile", ".gitignore",
-         ".githooks/*", ".claude/settings.json", "foundation.manifest", ".foundation-managed", ".foundation-paths", "foundation.mk", "requirements*.txt", "requirements*.in", ".gitattributes"]
-deny = ["**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*", "GNUmakefile"]  # a lowercase makefile is refused in the code too: make reads both before Makefile
-max_mib = 5
+# Patterns of this project, on top of the lists ALLOW and DENY that every project has (tools/foundation/policy.py explains them). max_mib, the
+# largest file, is 5 where it is not set here.
+allow = [{% for kind in (file_kinds | default('')).split() %}"{{ kind }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+deny = []
 
 [scan]
 # Sealed words: a commit message, branch name or web request holding one as a whole part (`_`, `-` and a camelCase step separate parts, a
@@ -25,15 +25,20 @@ words = []
 
 [identifiers]
 # Names that identify a person or place and must not be sent out (a search query, a commit message, a branch name, a PR text). Fill in
-# by hand; the guard refuses a web request or a publishing command that holds one. The list itself is public: keep real names
-# in the untracked .git/info/scan-words (commit messages, branch and tag names) when they must not appear here.
+# by hand; the guard refuses a web request or a publishing command that holds one. The list itself is public: real names go into
+# ~/.config/foundation/scan-words on each computer (docs/guard.md, Private words).
 words = []
 
 [net]
 # Hosts the agent may fetch (WebFetch, curl, wget); a host matches itself and its sub-domains. "websearch" allows the WebSearch tool.
 # Empty: no web access. A person edits this list.
-allow = []
+allow = [{% for host in (hosts | default('')).split() %}"{{ host }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 
+# With sealed data, the owners of its keys follow here.
+{% if sealed %}
 [keys]
 # Owners who each need a primary key in the human and inventory bundles (lowercase letters; set from the `owners` question, empty until named).
 owners = [{% for o in owners.split(',') | map('trim') | reject('equalto', '') %}"{{ o }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+# Units that an owner has retired, or single bundles ("cabin/inventory"): only these may be deleted; CI refuses any other bundle that is gone.
+retired = []
+{% endif %}

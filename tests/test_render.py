@@ -1,6 +1,8 @@
 """Render the template into scratch repositories and run what a generated project runs."""
 
 import importlib.util
+import itertools
+import json
 import marshal
 import os
 import re
@@ -8,11 +10,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import timeit
 import tomllib
 import unittest
 import venv
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 import yaml
 
@@ -59,13 +63,19 @@ class Render(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def copy(self, name, **answers):
+    def copy(self, name, ref="v0.0.1", **answers):
+        """A project with sealed data in a repository that may be public, unless the answers say otherwise."""
+        answers = {"sealed": "true", "private_files": "false", **answers}
         dest = self.tmp / name
         dest.mkdir()
         git_init(dest)
         args = [a for k, v in answers.items() for a in ("-d", f"{k}={v}")]
-        sh([*COPIER, "copy", "--trust", "--defaults", *args, str(self.tpl), str(dest)], dest)
+        sh([*COPIER, "copy", "--trust", "--defaults", "--vcs-ref", ref, *args, str(self.tpl), str(dest)], dest)
         return dest
+
+    def test_a_copy_by_hand_says_how_the_project_gets_to_github(self):
+        done = sh([*COPIER, "copy", "--trust", "--defaults", "-dproject_name=demo", str(self.tpl), str(self.tmp / "demo")], self.tmp)
+        self.assertIn("gh repo create demo --private --source . --push\n", done.stdout + done.stderr)
 
     def test_engine_project_passes_its_own_gate(self):
         dest = self.copy("demo", project_name="demo")
@@ -80,6 +90,109 @@ class Render(unittest.TestCase):
             sh(["make", "gate", f"PY={sys.executable}"], dest)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
+    def test_each_kind_of_project_passes_its_gate_and_its_first_commit_and_has_only_what_it_needs(self):
+        for sealed, private_files in itertools.product((True, False), repeat=2):
+            with self.subTest(sealed=sealed, private_files=private_files):
+                dest = self.hook_project(f"demo-{sealed}-{private_files}", sealed=str(sealed), private_files=str(private_files))
+                sh(["make", "gate"], dest)
+                self.assertEqual(self.commit(dest, "Chore: start").returncode, 0)
+                (dest / "note.md").write_text("AKIA" + "ABCDEFGHIJKLMNOP\n")
+                sh(["git", "add", "-A"], dest)
+                self.assertIn("an AWS access key id", self.commit(dest, "Docs: a note").stderr)
+                self.assertEqual(tomllib.loads((dest / "tools" / "foundation" / "project.toml").read_text()),
+                                 {"sealed": sealed, "private_files": private_files})
+                self.assertEqual((dest / "docs" / "keys-runbook.md").exists(), sealed)
+                self.assertEqual("  unlock  " in sh(["make"], dest).stdout, sealed)
+                self.assertEqual("[keys]" in (dest / "policy.toml").read_text(), sealed)
+                self.assertEqual("key-lists" in yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"], sealed)
+                for page in ("AGENTS.md", "README.md", "SECURITY.md", "docs/security.md"):
+                    text = (dest / page).read_text()
+                    self.assertEqual(private_files and page != "README.md", "stay private" in text or "must stay one" in text, page)
+                    self.assertFalse(not sealed and re.search(r"YubiKey|recipients|make (?:un)?lock", text), page)
+        self.assertEqual(*((self.tmp / f"demo-{sealed}-True" / ".claude" / "settings.json").read_text() for sealed in (True, False)))
+
+    def test_a_bundle_where_no_command_looks_is_refused(self):
+        """Nothing would watch over it there: its keys are checked nowhere, nor that a change of them reaches an owner."""
+        for sealed, why in (("true", "only units/<unit id>/sealed/ holds such files"), ("false", "denied by policy")):
+            dest = self.copy(f"demo-{sealed}", project_name="demo", sealed=sealed)
+            strays = ("old.recipients", "docs/a.age", "units/a/human.age", "units/a/sealed/old/human.age", "Units/a/sealed/human.AGE", "x.sealed-to")
+            for name in strays:
+                (dest / name).parent.mkdir(parents=True, exist_ok=True)
+                (dest / name).write_text("")
+            sh(["git", "add", "-A"], dest)
+            done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual(done.returncode, 2)
+            for name in strays:
+                self.assertIn(f"{name}: {why}", done.stderr)
+
+    def test_files_that_must_stay_private_are_pushed_only_to_a_private_repository(self):
+        sys.path.insert(0, str(ROOT / "template" / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template" / "tools"))
+        from foundation import policy
+        asked = []
+
+        def github(url, timeout):
+            asked.append(url)
+            if isinstance(status, OSError):
+                raise status
+            if status >= 400:
+                raise HTTPError(url, status, "", {}, None)
+            return mock.MagicMock(**{"__enter__.return_value.status": status})
+        address = "https://github.com/me/my.trips.git/info/refs?service=git-upload-pack"
+        with mock.patch("urllib.request.urlopen", github):
+            for url in ("https://github.com/me/my.trips", "https://x:tok@github.com/me/my.trips.git", "git@github.com:me/my.trips.git",
+                        "ssh://git@github.com/me/my.trips.git", "ssh://git@ssh.github.com:443/me/my.trips.git"):
+                for status, said in ((401, None), (404, None), (200, "everybody can read me/my.trips"), (500, "answered 500"), (301, "answered 301"),
+                                     (URLError("no network"), "no network")):
+                    why = policy.why_not_private(url)
+                    self.assertTrue(why is None if said is None else said in why and "tok" not in why, f"{url} {status}: {why}")
+            self.assertEqual(set(asked), {address})
+            for url in ("/backup/trips.git", "https://github.com.example.org/me/trips", "https://example.org/github.com/me/trips",
+                        "https://gitlab.com/me/trips", "work:me/trips", "https://github.com/me/trips/../../x/y", "", None):
+                self.assertIn("not on github.com", policy.why_not_private(url), url)
+            self.assertEqual(set(asked), {address})
+
+    def test_the_push_hook_asks_only_where_files_must_stay_private_and_ci_looks_too(self):
+        for private_files, allowed in (("true", False), ("false", True)):
+            dest = self.hook_project(f"demo-{private_files}", private_files=private_files)
+            sh(["git", "init", "-q", "--bare", str(self.tmp / f"{private_files}.git")], self.tmp)
+            sh(["git", "remote", "add", "origin", str(self.tmp / f"{private_files}.git")], dest)
+            done = self.push(dest)
+            self.assertEqual((done.returncode == 0, "must stay private" in done.stderr), (allowed, not allowed), done.stderr)
+            self.assertEqual(self.scan_push(dest, f"(delete) {'0' * 40} refs/heads/old {'1' * 40}").returncode, 0)
+            steps = yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["checks"]["steps"]
+            self.assertEqual("private" in steps[0]["name"], not allowed)
+            if not allowed:
+                for private, code in (("true", 0), ("false", 1), ("", 1)):
+                    self.assertEqual(subprocess.run(["bash", "-e", "-c", steps[0]["run"]], env={**os.environ, "PRIVATE": private},
+                                                    capture_output=True, check=False).returncode, code)
+
+    def test_the_gate_runs_the_projects_own_tests_and_says_so_when_there_are_none(self):
+        dest = self.copy("demo", project_name="demo")
+        self.assertFalse((dest / "tests").exists())  # the engine is tested here, not in each project
+        for text, code, said in ((None, 0, "nothing was tested"), ("", 0, "nothing was tested"), ("pass", 0, "Ran 1 test"), ("self.fail()", 2, "FAILED (failures=1)")):
+            if text is not None:
+                (dest / "tests" / "part").mkdir(parents=True, exist_ok=True)
+                (dest / "tests" / "part" / "__init__.py").write_text("")
+            if text:
+                (dest / "tests" / "part" / "test_own.py").write_text(
+                    f"import unittest\n\n\nclass Own(unittest.TestCase):\n    def test_it(self):\n        {text}\n")
+            done = sh(["make", "gate", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertIn(said, done.stdout + done.stderr)
+            self.assertEqual("Ran " in done.stderr, bool(text))
+
+    def test_the_engine_tests_pass_the_lint_of_a_project(self):
+        sh([sys.executable, "-m", "ruff", "check", "--no-cache", "--config", "template/ruff.toml", "tests"], ROOT)
+
+    def test_ruff_format_leaves_the_engine_alone(self):
+        dest = self.copy("demo", project_name="demo")
+        (dest / "tools" / "demo" / "mine.py").write_text("x = {  'a':1 }\n")
+        for words in ((), ("tools",)):
+            sh([sys.executable, "-m", "ruff", "format", "--no-cache", *words], dest)
+        self.assertEqual((dest / "tools" / "demo" / "mine.py").read_text(), 'x = {"a": 1}\n')
+        sh(["make", "drift"], dest)
+
     def test_unit_dir_is_a_question_and_the_project_passes_with_it(self):
         default = self.copy("demo", project_name="demo")
         self.assertIn('units_dir = "units"', (default / "policy.toml").read_text())
@@ -88,11 +201,6 @@ class Render(unittest.TestCase):
         self.assertIn('units_dir = "plots"', (dest / "policy.toml").read_text())
         self.assertIn("plots/first/unlocked/", (dest / "docs" / "keys-runbook.md").read_text())
         self.assertIn("docs/keys-runbook.md", (dest / ".foundation-managed").read_text())
-        example = re.search(r"\(say `(\S+)` for `(\S+)`\)", (ROOT / "README.md").read_text())
-        (dest / example[1]).parent.mkdir()
-        (dest / example[2]).rename(dest / example[1])
-        (dest / ".foundation-paths").write_text(f"{example[2]} {example[1]}\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
         sh(["make", "gate", f"PY={sys.executable}"], dest)
         (dest / "plots" / "x").mkdir(parents=True)
         done = sh([sys.executable, "-m", "tools.foundation", "--unit", "x", "lock", "human"], dest, check=False)
@@ -109,7 +217,7 @@ class Render(unittest.TestCase):
             dest = self.tmp / f"bad-{bad}"
             dest.mkdir()
             git_init(dest)
-            done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", f"{question}={bad}",
+            done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", "sealed=true", "-d", f"{question}={bad}",
                        str(self.tpl), str(dest)], dest, check=False)
             self.assertNotEqual(done.returncode, 0, bad)
 
@@ -123,49 +231,80 @@ class Render(unittest.TestCase):
             dest = self.tmp / f"bad{bad.strip('.')}"
             dest.mkdir()
             git_init(dest)
-            done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", f"units_dir={bad}",
+            done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", "sealed=true", "-d", f"units_dir={bad}",
                        str(self.tpl), str(dest)], dest, check=False)
             self.assertNotEqual(done.returncode, 0, bad)
 
-    def test_unallowed_sealed_to_gets_a_hint(self):
+    def test_a_project_adds_patterns_to_the_shared_lists_and_takes_none_away(self):
         dest = self.copy("demo", project_name="demo")
-        pol = dest / "policy.toml"
-        pol.write_text(pol.read_text().replace('"*.sealed-to", ', ""))
-        (dest / "houses" / "a" / "sealed").mkdir(parents=True)
-        (dest / "houses" / "a" / "sealed" / "human.sealed-to").write_text("x\n")
-        sh(["git", "add", "-A"], dest)
-        done = sh([sys.executable, "-m", "tools.demo", "check"], dest, check=False)
-        self.assertIn('add "*.sealed-to"', done.stderr)
+        policy = dest / "policy.toml"
+        for name in ("a.csv", "a.key", "notes/draft.md"):
+            (dest / name).parent.mkdir(exist_ok=True)
+            (dest / name).write_text("x\n")
+        sh(["git", "add", "-A", "-f"], dest)
+        text = policy.read_text()
+        for files, refused in (("allow = []\ndeny = []", {"a.csv", "a.key"}), ("", {"a.csv", "a.key"}),
+                               ('allow = ["*.csv", "*.key"]\ndeny = ["notes/**"]', {"a.key", "notes/draft.md"})):
+            policy.write_text(text.replace("allow = []\ndeny = []", files, 1))
+            done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual({line.split(":")[0] for line in done.stderr.splitlines() if not line.startswith(("make", "warning"))}, refused, files)
+
+    def test_check_says_what_a_computer_still_lacks(self):
+        dest = self.copy("lacks", project_name="lacks")
+        git_init(dest)
+        sealed = dest / "units" / "one" / "sealed"
+        sealed.mkdir(parents=True)
+        (sealed / "human.age").write_text("")
+        env = {**os.environ, "CI": ""}
+
+        def said(**more):
+            return subprocess.run(["make", "check", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, check=False,
+                                  env={**env, **more}).stderr
+        self.assertRegex(said(), r"(?s)warning: .*make install-git.*warning: no .*scan-words on this computer")
+        self.assertNotIn("on this computer", said(CI="true"))
+        sh(["make", "install-git"], dest)
+        (dest / ".git" / "info").mkdir(exist_ok=True)
+        (dest / ".git" / "info" / "scan-words").write_text("a private word\n")
+        self.assertNotRegex(said(), "install-git|on this computer|ignores")
+        for name in ("2025/originals/w2.pdf", "private/a/b.md", ".venv/lib/private/x.py", "notes/private.md"):
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            (dest / name).write_text("x")
+        self.assertNotIn("ignores", said())  # the place for them while everybody may read the plain files
+        project = dest / "tools" / "foundation" / "project.toml"
+        project.write_text(project.read_text().replace("private_files = false", "private_files = true"))
+        self.assertRegex(said(), r"warning: git ignores 2 file\(s\) ")
+        self.assertNotIn("w2", said())
+        self.assertNotIn("ignores", said(CI="true"))
 
     def test_pre_commit_hook_runs_the_projects_own_package(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app")
         hook = (dest / ".githooks" / "pre-commit").read_text()
         self.assertIn("tools/foundation/launch.py tools.acme_app check", hook)
         self.assertNotIn("tools.house", hook)
-        self.assertNotIn("tools.foundation check", hook)
 
     def test_policy_allows_gitattributes_and_requirements_in(self):
         dest = self.copy("demo", project_name="demo")
-        text = (dest / "policy.toml").read_text()
-        self.assertIn('".gitattributes"', text)
-        self.assertIn('"requirements*.in"', text)
-        self.assertIn("owners = []", text)
+        self.assertTrue({"owners = []", "github = []"} <= set((dest / "policy.toml").read_text().splitlines()))
+        (dest / "requirements-dev.in").write_text("PyYAML\n")
+        sh(["git", "add", "-A"], dest)
         sh(["make", "check", f"PY={sys.executable}"], dest)
 
     def test_owners_come_from_a_question(self):
-        dest = self.copy("demo", project_name="demo", owners="alpha, beta")
+        dest = self.copy("demo", project_name="demo", owners="alpha, beta", github="Alpha-1,beta")
+        self.assertEqual(tomllib.loads((dest / "policy.toml").read_text())["repo"]["github"], ["Alpha-1", "beta"])
         self.assertIn('owners = ["alpha", "beta"]', (dest / "policy.toml").read_text())
         bad = self.tmp / "badowners"
         bad.mkdir()
         git_init(bad)
-        done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", "owners=Bad Name",
+        done = sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=bad", "-d", "sealed=true", "-d", "owners=Bad Name",
                    str(self.tpl), str(bad)], bad, check=False)
         self.assertNotEqual(done.returncode, 0)
 
     def test_the_docs_name_only_make_targets_and_files_that_exist(self):
-        lite = self.copy("lite", project_name="lite", with_engine="false")
         dest = self.copy("demo", project_name="demo", units_dir="plots", unit_word="plot")
-        for project in (lite, dest):
+        private = self.copy("private", project_name="private", private_files="true")
+        for project in (dest, private, *(self.copy(f"open-{answer}", project_name="open", sealed="false", private_files=answer)
+                                         for answer in ("true", "false"))):
             rules = "".join(p.read_text() for p in (project / "Makefile", project / "foundation.mk") if p.exists())
             targets = set(re.findall(r"^([a-z][a-z-]*):", rules, re.MULTILINE)) | {"approve-trust"}  # a project's own; the guard knows it
             for doc in (*(project / "docs").glob("*.md"), *project.glob("*.md")):
@@ -174,10 +313,12 @@ class Render(unittest.TestCase):
                     self.assertLessEqual(set(names.split("|")), targets, f"{doc}: make {names}")
                 for path in re.findall(r"\b((?:docs|tools/foundation|tests|\.githooks|\.github)/[\w./-]+\w)", text):
                     self.assertTrue((project / path).exists(), f"{doc}: {path}")
+            self.assertEqual("sealed" in (project / "docs" / "guard.md").read_text(), project in (dest, private), project)
         runbook = (dest / "docs" / "keys-runbook.md").read_text()
         self.assertIn("PLOT=<unit id>", runbook)
         # add-yubikey refuses a unit without a folder
-        self.assertLess(runbook.index("mkdir -p plots/first`"), runbook.index("make add-yubikey PLOT="))
+        setup = runbook[runbook.index("## First setup"):]
+        self.assertLess(setup.index("mkdir -p plots/first`"), setup.index('"A new YubiKey"'))
         self.assertIn("plots/", runbook)
 
     def test_make_install_git_sets_fsync_and_hooks_path_idempotently(self):
@@ -188,23 +329,14 @@ class Render(unittest.TestCase):
             self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], dest).stdout.strip(), ".githooks")
             self.assertEqual(sh(["git", "config", "--local", "--get-all", "core.fsync"], dest).stdout.split(), ["committed"])
 
-    def test_without_engine_make_help_works(self):
-        dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        done = sh(["make", "help"], dest)
-        self.assertIn("gate", done.stdout)
-        sh(["make", "gate"], dest)
-
-    def test_claude_skeleton_follows_units_dir_and_engine(self):
+    def test_claude_skeleton_follows_units_dir(self):
         dest = self.copy("plotsdemo", project_name="plotsdemo", units_dir="plots")
         settings = (dest / ".claude" / "settings.json").read_text()
         self.assertIn("Read(/plots/*/unlocked/**)", settings)
         self.assertNotIn("defaultMode", settings)
         self.assertIn("plots/*/unlocked/**", (dest / "docs" / "guard.md").read_text())
-        for managed in ("tools/foundation/guard.py", "tests/test_guard.py", "docs/guard.md"):
+        for managed in ("tools/foundation/guard.py", "docs/guard.md"):
             self.assertIn(managed, (dest / ".foundation-managed").read_text())
-        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        self.assertFalse((lite / ".claude").exists())
-        self.assertFalse((lite / "docs" / "guard.md").exists())
 
     def test_rendered_files_carry_no_private_names(self):
         """Generic leftovers always; real private names only when RF_PRIVATE_NAMES (comma separated) is set."""
@@ -215,86 +347,49 @@ class Render(unittest.TestCase):
         for tree, words in ((dest, ["dfarrell", *private]), (ROOT, private)):
             for path in tree.rglob("*"):
                 if (path.is_file() and not {".git", ".venv", "__pycache__"} & set(path.parts)
-                        and path.name != ".copier-answers.yml" and path != Path(__file__).resolve()):
+                        and path.name not in (".copier-answers.yml", "drift.py") and path != Path(__file__).resolve()):
                     text = path.read_text(errors="ignore").lower()
                     for word in words:
                         self.assertNotIn(word, text, f"{word} in {path}")
 
-    def test_quality_tier_files_are_rendered_and_managed(self):
+    def test_every_rendered_file_is_shared_or_the_projects(self):
+        """A file in neither list would be checked by nothing, and an update would merge it line by line."""
+        owned = {f.lstrip("/").replace("{{ package }}", "demo") for f in yaml.safe_load((ROOT / "copier.yml").read_text())["_skip_if_exists"]}
+        for sealed in ("true", "false"):
+            dest = self.copy(f"demo-{sealed}", project_name="demo", sealed=sealed)
+            shared = {line for line in (dest / ".foundation-managed").read_text().splitlines() if line and not line.startswith("#")}
+            files = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file() and ".git" not in p.relative_to(dest).parts}
+            self.assertEqual({f for f in files - shared if f not in owned and not f.startswith("tools/demo/")},
+                             {".copier-answers.yml", ".foundation-managed"})
+
+    def test_the_hooks_are_executable_and_a_push_to_main_is_never_cancelled(self):
         dest = self.copy("demo", project_name="demo")
-        managed = (dest / ".foundation-managed").read_text()
-        for name in (".github/workflows/ci.yml", ".github/workflows/monthly.yml", ".githooks/commit-msg", "ruff.toml",
-                     "tools/foundation/scan.py"):
-            self.assertTrue((dest / name).is_file(), name)
-            self.assertIn(name, managed)
-        for name in ("SECURITY.md", ".gitattributes", ".github/dependabot.yml", "requirements-lint.txt", "requirements-lint.in",
-                     "requirements-audit.txt", "requirements-audit.in"):
-            self.assertTrue((dest / name).is_file(), name)
         for hook in ("pre-commit", "commit-msg", "chain"):
             self.assertTrue(os.access(dest / ".githooks" / hook, os.X_OK), f"{hook} is not executable")
-        agents = (dest / "AGENTS.md").read_text()
-        self.assertIn("make foundation-update", agents)
-        self.assertNotIn("copier update --trust", agents)  # the guard refuses it
         ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("name: All Checks Pass", ci)
-        self.assertIn("needs: [gate, lint-extra, drift-rerender]", ci)
-        self.assertIn("if: always()", ci)
-        self.assertIn("cancel-in-progress: true", ci)
-        self.assertIn("github.event_name == 'pull_request' && github.ref || github.sha }}\n", ci)  # a push to main is never cancelled
-        self.assertIn("make lint-extra", ci)
-        monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
-        for needle in ("schedule:", "workflow_dispatch:", "pip-audit", "macos-latest", "make gate"):
-            self.assertIn(needle, monthly)
-        for flow in (ci, monthly):
-            self.assertNotIn("paths-ignore", flow)
-            self.assertIn("permissions: {}", flow)
-            for line in flow.splitlines():
-                if "uses:" in line:
-                    self.assertRegex(line, r"uses: [\w./-]+@[0-9a-f]{40}  # v", line)
-        dependabot = (dest / ".github" / "dependabot.yml").read_text()
-        for needle in ("pip", "weekly", "groups:", 'prefix: "Chore:"'):
-            self.assertIn(needle, dependabot)
-        attrs = (dest / ".gitattributes").read_text()
-        self.assertIn("* text=auto eol=lf", attrs)
-        self.assertIn("*.age binary -diff -merge", attrs)
-        checks = (dest / "docs" / "security.md").read_text().split("## Checks")[1]
-        for needle in ("make lint", "make lint-extra", "commit-msg", "gitleaks", "actionlint", "zizmor", "pip-audit", "All Checks Pass"):
-            self.assertIn(needle, checks)
-        self.assertIn("gate: drift check test lint", (dest / "foundation.mk").read_text())  # the project Makefile carries no gate recipe
-        self.assertNotIn("ruff", (dest / "Makefile").read_text())
-        for pinned in ("requirements-lint.txt", "requirements-audit.txt"):
-            text = (dest / pinned).read_text()
-            self.assertIn("--hash=sha256:", text)
-        self.assertRegex((dest / "requirements-lint.txt").read_text(), r"(?m)^ruff==\S+ \\$")
-        self.assertRegex((dest / "requirements-lint.txt").read_text(), r"(?m)^zizmor==\S+ \\$")
-        self.assertRegex((dest / "requirements-audit.txt").read_text(), r"(?m)^pip-audit==\S+ \\$")
-        sh(["sh", ".githooks/manifest", "check"], dest)
-
-    def test_lite_project_has_the_light_quality_files_only(self):
-        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        for name in ("ruff.toml", "SECURITY.md", ".github", ".githooks/commit-msg", "requirements-lint.txt", "requirements-drift.txt",
-                     "policy.toml", "docs/security.md", "docs/restore-drill.md"):
-            self.assertFalse((lite / name).exists(), name)
-        self.assertTrue((lite / ".gitattributes").is_file())
-        make = (lite / "Makefile").read_text()
-        self.assertNotIn("ruff", make)
-        self.assertNotIn("lint-extra", make)
-        done = sh(["make", "lint"], lite)
-        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("github.event_name == 'pull_request' && github.ref || github.sha }}\n", ci)
 
     def test_make_lint_passes_and_lint_extra_skips_missing_tools(self):
         dest = self.copy("demo", project_name="demo")
-        for project in (self.copy("lite", project_name="lite", with_engine="false"), dest):
-            sh(["make", "lint", f"PY={sys.executable}"], project)
-            script = project / "a b.sh"
-            for text, fine in (("unused=1\n", not shutil.which("shellcheck")), ("echo ok\n", True)):
-                script.write_text("#!/bin/sh\n" + text)
-                sh(["git", "add", "-f", script.name], project)
-                self.assertEqual(sh(["make", "lint", f"PY={sys.executable}"], project, check=False).returncode == 0, fine, text)
+        sh(["make", "lint", f"PY={sys.executable}"], dest)
+        script = dest / "a b.sh"
+        for text, fine in (("unused=1\n", not shutil.which("shellcheck")), ("echo ok\n", True)):
+            script.write_text("#!/bin/sh\n" + text)
+            sh(["git", "add", "-f", script.name], dest)
+            self.assertEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode == 0, fine, text)
         bad = dest / "tools" / "demo" / "bad.py"
         bad.write_text("import os\n")
         self.assertNotEqual(sh(["make", "lint", f"PY={sys.executable}"], dest, check=False).returncode, 0)
         bad.unlink()
+        empty = self.tmp / "tools-only"  # a PATH without shellcheck
+        empty.mkdir()
+        for tool in ("sh", "git", "make"):
+            (empty / tool).symlink_to(shutil.which(tool))
+        for ci, code in (("", 0), ("true", 2)):
+            done = subprocess.run([shutil.which("make"), "lint", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, check=False,
+                                  env={**os.environ, "PATH": str(empty), "CI": ci})
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertIn("shellcheck is not installed", done.stdout + done.stderr)
         env = {**os.environ, "PATH": "/usr/bin:/bin", "CI": "", "LINT_EXTRA_REQUIRE": ""}
         done = subprocess.run(["make", "lint-extra"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -310,8 +405,8 @@ class Render(unittest.TestCase):
             self.assertIn("is not installed and CI or LINT_EXTRA_REQUIRE is set", done.stderr)
             self.assertNotIn("skipped", done.stdout + done.stderr)
 
-    def hook_project(self, name="demo"):
-        dest = self.copy(name, project_name=name)
+    def hook_project(self, name="demo", **answers):
+        dest = self.copy(name, project_name="demo", **answers)
         (dest / ".venv" / "bin").mkdir(parents=True)
         py = dest / ".venv" / "bin" / "python"
         py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
@@ -354,29 +449,6 @@ class Render(unittest.TestCase):
         done = sh([".githooks/commit-msg", "msg.txt"], dest)  # alone: pre-commit runs the project's code, which may need its packages
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(ran.exists())
-
-    def test_commit_msg_hook_reads_project_words_and_ignores_comment_lines(self):
-        dest = self.hook_project()
-        pol = dest / "policy.toml"
-        pol.write_text(pol.read_text().replace("words = []", 'words = ["codename-x"]', 1))
-        self.assertNotEqual(self.commit(dest, "Docs: mention Codename-X here").returncode, 0)
-        (dest / "houses" / "a" / "unlocked").mkdir(parents=True)
-        message = dest / "msg.txt"
-        message.write_text("Docs: fine\n# houses/a/unlocked/x is only in a comment line, and git keeps no meaning in it\n")
-        done = self.commit_file(dest, message)
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_commit_msg_hook_also_reads_identifiers_words(self):
-        dest = self.hook_project()
-        pol = dest / "policy.toml"
-        pol.write_text(pol.read_text().replace(
-            "words = []\n\n[net]", 'words = ["Elm Street"]\n\n[net]', 1))
-        self.assertIn('"Elm Street"', pol.read_text())
-        done = self.commit(dest, "Docs: the Elm Street visit")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("commit-msg: refused", done.stderr)
-        self.assertNotIn("Elm", done.stderr)
-        self.assertEqual(self.commit(dest, "Docs: an elmstreet note").returncode, 0)
 
     def commit_file(self, dest, message):
         return subprocess.run(["git", "commit", "--allow-empty", "-q", "-F", str(message)], cwd=dest, capture_output=True, text=True,
@@ -477,18 +549,7 @@ class Render(unittest.TestCase):
         own.chmod(0o644)
         sh(["make", "install-git"], clone)
         self.assertTrue(os.access(own, os.X_OK))  # a hook the project added
-        self.assertEqual(sh(["git", "status", "--porcelain"], clone).stdout, "")  # seal, unlock and foundation-update need this
-
-    def test_lite_install_sets_the_hooks_path_only_when_the_project_has_a_hook(self):
-        lite = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        recipe = (lite / "Makefile").read_text().split("\ninstall:", 1)[1].split("\n\n", 1)[0]
-        loop = next(line for line in recipe.splitlines() if "for h in" in line).strip().lstrip("@").replace("$$", "$")
-        sh(["git", "config", "--unset", "core.hooksPath"], lite)
-        sh(["sh", "-c", loop], lite)
-        self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], lite, check=False).stdout, "")  # the global hooks keep running
-        (lite / ".githooks" / "pre-commit").write_text("#!/bin/sh\n")
-        sh(["sh", "-c", loop], lite)
-        self.assertEqual(sh(["git", "config", "--local", "core.hooksPath"], lite).stdout.strip(), ".githooks")
+        self.assertEqual(sh(["git", "status", "--porcelain"], clone).stdout, "")  # seal and unlock need this
 
     def test_pre_commit_drift_check_reads_what_is_staged(self):
         dest = self.hook_project()
@@ -539,36 +600,6 @@ class Render(unittest.TestCase):
             self.hermetic(["make", "-n", "drift"], dest)
             self.assertEqual((dest / name).read_text(), before, name)
 
-    def test_pre_push_scans_every_commit_not_only_the_tip(self):
-        dest = self.hook_project()
-        self.remote_for(dest)
-        self.hermetic(["git", "push", "-q", "origin", "HEAD:refs/heads/main"], dest)
-        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
-        (dest / "houses" / "a" / "private").mkdir(parents=True)
-        (dest / "houses" / "a" / "private" / "n.md").write_text("x\n")
-        self.hermetic(["git", "add", "-f", "houses/a/private/n.md"], dest)
-        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: add a note"], dest)  # a hook that was skipped
-        self.hermetic(["git", "rm", "-q", "houses/a/private/n.md"], dest)
-        self.hermetic(["git", "commit", "-q", "-m", "Docs: remove it again"], dest)  # the tip is clean
-        pushed = self.push(dest)
-        self.assertNotEqual(pushed.returncode, 0)
-        self.assertIn("houses/a/private/n.md", pushed.stderr)
-        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
-        self.assertNotEqual(ranged.returncode, 0)
-        self.assertIn("houses/a/private/n.md", ranged.stderr)
-        token = "ghp_" + "a1B2c3D4" * 5
-        self.hermetic(["git", "reset", "-q", "--hard", base], dest)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: rotate {token}"], dest)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: a clean tip"], dest)
-        refused = self.push(dest)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("message", refused.stderr)
-        self.assertNotIn(token, refused.stderr)
-        self.hermetic(["git", "reset", "-q", "--hard", base], dest)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: fine"], dest)
-        self.assertEqual(self.push(dest).returncode, 0)
-        self.assertEqual(self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest).returncode, 0)
-
     def test_range_scan_reads_a_message_the_way_the_hook_does_with_the_repository(self):
         dest = self.hook_project()
         base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
@@ -581,22 +612,6 @@ class Render(unittest.TestCase):
         kept = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
         self.assertNotEqual(kept.returncode, 0)  # git kept it, so it is in the commit
         self.assertIn("message: line 3: a path into a folder of unsealed data", kept.stderr)
-
-    def test_range_scan_finds_a_key_added_in_a_binary_or_no_diff_file_and_removed_again(self):
-        dest = self.hook_project()
-        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
-        key = "AGE-SECRET-KEY-1" + "A" * 40
-        (dest / ".gitattributes").write_text("docs/hidden.md -diff\n")
-        (dest / "docs" / "blob.md").write_bytes(b"\0\0" + key.encode() + b"\n")
-        (dest / "docs" / "hidden.md").write_text(key + "\n")
-        self.hermetic(["git", "add", "-A"], dest)
-        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: add two files"], dest)
-        self.hermetic(["git", "rm", "-q", "docs/blob.md", "docs/hidden.md"], dest)
-        self.hermetic(["git", "commit", "-q", "--no-verify", "-m", "Docs: remove them again"], dest)  # the tip is clean
-        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
-        self.assertNotEqual(ranged.returncode, 0)
-        self.assertIn("adds an age secret key", ranged.stderr)
-        self.assertNotIn(key, ranged.stderr)
 
     def test_range_scan_finds_a_key_that_a_diff_filter_would_hide(self):
         """A textconv filter (set in a clone's config, named by .gitattributes) prints something else than the file: the scan skips it."""
@@ -712,22 +727,6 @@ class Render(unittest.TestCase):
         clean = self.scan_push(dest, f"refs/heads/main {head} refs/heads/main {unknown}")
         self.assertEqual(clean.returncode, 0, clean.stderr)
 
-    def test_range_scan_reads_the_commits_of_a_merged_branch_and_the_merge_message(self):
-        dest = self.hook_project()
-        base = sh(["git", "rev-parse", "HEAD"], dest).stdout.strip()
-        token = "ghp_" + "a1B2c3D4" * 5
-        self.hermetic(["git", "checkout", "-q", "-b", "topic"], dest)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "--no-verify", "-m", f"Docs: rotate {token}"], dest)
-        self.hermetic(["git", "checkout", "-q", "-"], dest)
-        self.hermetic(["git", "commit", "-q", "--allow-empty", "-m", "Docs: work on main"], dest)
-        self.hermetic(["git", "merge", "-q", "--no-ff", "--no-verify", "-m", "Docs: merge the topic", "topic"], dest)
-        ranged = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
-        self.assertNotEqual(ranged.returncode, 0)
-        self.assertEqual(ranged.stderr.count("message"), 1, ranged.stderr)  # the topic commit, once; the merge itself is clean
-        self.hermetic(["git", "commit", "-q", "--amend", "--allow-empty", "--no-verify", "-m", f"Docs: merge {token}"], dest)
-        again = self.hermetic(["make", "scan-range", f"BASE={base}", "HEAD=HEAD"], dest, check=False)
-        self.assertEqual(again.stderr.count("message"), 2, again.stderr)
-
     def test_scan_words_of_the_main_checkout_apply_in_a_linked_worktree(self):
         dest = self.hook_project()
         (dest / ".git" / "info").mkdir(exist_ok=True)
@@ -741,21 +740,39 @@ class Render(unittest.TestCase):
         self.assertIn("line 1", done.stderr)
         self.assertEqual(self.commit(work, "Docs: a clean message").returncode, 0)
 
-    def test_ci_runs_the_range_scan_on_full_history(self):
+    def test_ci_is_one_job_in_which_the_engine_judges_before_anything_of_the_project_runs(self):
         dest = self.copy("demo", project_name="demo")
-        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        # the engine alone, and before `make gate` or an install runs anything of the project
-        order = [ci.index(x) for x in ("manifest check", "launch.py tools.foundation check", "launch.py tools.foundation scan-range", "pip install", "make gate")]
+        job, lists = yaml.safe_load((dest / ".github" / "workflows" / "ci.yml").read_text())["jobs"].values()
+        for name, code in (("units/a/sealed/human.recipients", 1), ("docs/a.md", 0), ("units/a/sealed/human.age", 0)):
+            repo = self.tmp / f"lists{code}{len(name)}"
+            (repo / name).parent.mkdir(parents=True)
+            git_init(repo)
+            sh(["git", "commit", "-qm", "base", "--allow-empty"], repo)
+            (repo / name).write_text("x\n")
+            sh(["git", "add", "-A"], repo)
+            sh(["git", "commit", "-qm", "change"], repo)
+            self.assertEqual(sh(["bash", "-e", "-c", lists["steps"][-1]["run"]], repo, check=False).returncode, code, name)
+        self.assertEqual(job["name"], "All Checks Pass")  # the required check of every project
+        self.assertGreaterEqual(job["timeout-minutes"], 30)
+        self.assertEqual([step["uses"].split("@")[0] for step in job["steps"] if "uses" in step], ["actions/checkout", "actions/setup-python"])
+        # the scan reads the history, the comparison of the template source needs origin/main
+        self.assertEqual(job["steps"][0]["with"], {"persist-credentials": False, "fetch-depth": 0})
+        for step in job["steps"]:
+            self.assertFalse({"if", "continue-on-error"} & set(step), step["name"])
+        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        engine = ("sh .githooks/manifest check", "launch.py tools.foundation check", "launch.py tools.foundation scan-range",
+                  "requirements-drift.txt", "launch.py tools.foundation drift-rerender")
+        order = [commands.index(x) for x in (*engine, "requirements-dev.txt -r requirements-lint.txt", "make lint-extra", "make gate")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("fetch-depth: 0", ci.split("lint-extra:")[0])
 
     def test_a_planted_standard_module_is_never_imported_by_make_or_the_hooks(self):
         dest = self.hook_project()
         planted = dest / "PLANTED"
         for name in ("shlex", "tomllib", "subprocess", "copier", "yaml"):
             (dest / f"{name}.py").write_text(f"open({str(planted)!r}, 'w').close()\nraise SystemExit(0)\n")
+        (dest / "pip.py").write_text((dest / "yaml.py").read_text())
         for cmd in (["make", "check"], ["make", "scan-range", "BASE=HEAD", "HEAD=HEAD"], ["make", "drift-rerender"],
-                    ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread' && make foundation-update V=v0.0.1"]):
+                    ["sh", "-c", "git add . && git commit -qm 'Docs: planted modules stay unread'"]):
             done = self.hermetic(cmd, dest, check=False)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(planted.exists(), "a file in the repository shadowed a standard module")
@@ -790,6 +807,48 @@ class Render(unittest.TestCase):
             sh(["git", "rm", "-q", "-f", name], dest)
         sh(["make", "check", f"PY={sys.executable}"], dest)  # the real Makefile is fine
 
+    def test_a_worktree_finds_the_python_of_a_main_checkout_whose_path_has_a_space(self):
+        dest = self.hook_project("it's my (own) project")
+        work = self.tmp / "work"
+        self.hermetic(["git", "worktree", "add", "-q", "-b", "side", str(work)], dest)
+        self.hermetic(["make", "check"], work)
+        zizmor = dest / ".venv" / "bin" / "zizmor"  # looked for beside that Python
+        zizmor.write_text("#!/bin/sh\necho found zizmor\n")
+        zizmor.chmod(0o755)
+        self.assertIn("found zizmor", self.hermetic(["make", "lint-extra", "CI="], work, check=False).stdout)
+        said = self.hermetic(["make", "seal"], work, check=False).stderr  # only with the .venv of its own checkout
+        self.assertIn(f"the key and sealing steps run in the main checkout: {dest}.", said)
+        shutil.rmtree(dest / ".venv")
+        self.assertIn("this checkout has no .venv: make install.", self.hermetic(["make", "unlock"], dest, check=False).stderr)
+
+    def test_copier_does_not_go_into_the_venv_of_the_gate(self):
+        dest = self.hook_project()
+        python, log = dest / ".venv" / "bin" / "python", self.tmp / "log"
+        python.write_text(python.read_text().replace("exec", f'echo "$@" >> "{log}"\nexec'))
+        work = self.tmp / "work"
+        self.hermetic(["git", "worktree", "add", "-q", "-b", "side", str(work)], dest)
+        for folder in (dest, work):
+            self.assertIn("match the template", self.hermetic(["make", "drift-rerender"], folder).stdout)
+            self.assertEqual(self.hermetic(["git", "status", "--porcelain"], folder).stdout, "")
+        self.assertNotIn("pip", log.read_text())
+        self.hermetic(["make", "check"], work)  # with the main checkout's Python, as before
+
+    def test_install_git_writes_nothing_that_is_set_already(self):
+        dest = self.copy("demo", project_name="demo")
+        lock = dest / ".git" / "config.lock"  # what another agent's git holds while it writes
+        lock.write_text("")
+        self.assertIn("could not lock", self.hermetic(["make", "install-git"], dest, check=False).stderr)
+        lock.unlink()
+        self.hermetic(["make", "install-git"], dest)
+        self.assertEqual([sh(["git", "config", key], dest).stdout.strip() for key in ("core.fsync", "core.hooksPath")], ["committed", ".githooks"])
+        lock.write_text("")
+        self.hermetic(["make", "install-git"], dest)
+
+    def test_copier_is_installed_when_a_new_render_needs_it(self):
+        dest = self.copy("demo", project_name="demo")
+        for target, needed in (("install", False), ("drift-rerender", True)):
+            self.assertEqual("requirements-drift.txt" in sh(["make", "-n", target], dest).stdout, needed, target)
+
     def test_install_refuses_an_old_python_with_a_clear_message(self):
         dest = self.copy("demo", project_name="demo")
         old = self.tmp / "oldpython"
@@ -813,6 +872,17 @@ class Render(unittest.TestCase):
         sh(["make", "install", f"PYTHON={new}"], dest, check=False)
         self.assertEqual(log.read_text().splitlines()[-1], "-m venv .venv")
 
+    def test_a_variable_does_not_give_the_hooks_the_python_of_another_repository(self):
+        dest, other = self.hook_project(), self.tmp / "other"
+        (other / ".venv" / "bin").mkdir(parents=True)
+        git_init(other)
+        (other / ".venv" / "bin" / "python3").symlink_to(shutil.which("true"))
+        (dest / "private").mkdir()
+        (dest / "private" / "a.md").write_text("x\n")
+        sh(["git", "add", "-f", "private/a.md"], dest)
+        done = self.commit(dest, "Docs: a clean message", env={"DEMO_REPO": str(other)})
+        self.assertIn("private/a.md: denied by policy", done.stderr)
+
     def test_hooks_fail_closed_without_a_venv(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
@@ -822,32 +892,9 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("make install", done.stderr)
 
-    def test_force_added_plaintext_and_a_secret_key_fail_make_check(self):
-        dest = self.copy("demo", project_name="demo")
-        sh(["make", "check", f"PY={sys.executable}"], dest)
-        (dest / "units" / "first" / "unlocked" / "human").mkdir(parents=True)
-        (dest / "units" / "first" / "unlocked" / "human" / "codes.yml").write_text("plain: 1\n")
-        sh(["git", "add", "-f", "units/first/unlocked/human/codes.yml"], dest)
-        done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("unlocked/human/codes.yml: denied by policy", done.stderr + done.stdout)
-        sh(["git", "rm", "-q", "-f", "--cached", "units/first/unlocked/human/codes.yml"], dest)
-        (dest / "units" / "first" / "sealed").mkdir(parents=True)
-        (dest / "units" / "first" / "sealed" / "notes.yml").write_text("plain: 1\n")
-        done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("sealed/notes.yml", done.stderr + done.stdout)
-        (dest / "units" / "first" / "sealed" / "notes.yml").unlink()
-        (dest / "docs" / "oops.md").write_text("key: AGE-SECRET-KEY-1" + "Q" * 20 + "\n")
-        sh(["git", "add", "-f", "docs/oops.md"], dest)
-        done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("docs/oops.md: holds an age secret key", done.stderr + done.stdout)
-        self.assertNotIn("QQQQQQQQ", done.stderr + done.stdout)
-
     def test_shared_engine_files_name_no_house_and_take_names_from_the_answers(self):
         dest = self.copy("acme-app", project_name="acme-app", package="acme_app", env_prefix="ACME", unit_word="case", owners="alpha,beta")
-        shared = [p.strip() for p in (dest / ".foundation-managed").read_text().splitlines() if p.strip() and not p.startswith("#") and not p.startswith("tests/")]
+        shared = [p.strip() for p in (dest / ".foundation-managed").read_text().splitlines() if p.strip() and not p.startswith("#")]
         self.assertIn("tools/foundation/seal.py", shared)
         for rel in shared:
             text = (dest / rel).read_text()
@@ -864,15 +911,14 @@ class Render(unittest.TestCase):
         done = sh([sys.executable, "-c", code], dest)
         self.assertEqual(done.stdout.split()[:4], ["ACME_CONFIG", "ACME_IDENTITY", "acme-app", "ACME_CONFIG"])
         # CASE=<id> reaches the engine as --unit, and the id is optional while exactly one unit exists
-        done = sh(["make", "-n", "seal", "CASE=x", "B=human", f"PY={sys.executable}"], dest)
-        self.assertIn('--unit "x"', done.stdout)
+        done = sh(["make", "-n", "seal", "CASE=x", f"PY={sys.executable}"], dest)
+        self.assertIn('--unit "x" seal "human"', done.stdout)
         (dest / "units" / "only").mkdir(parents=True)
         done = sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False)
-        self.assertNotIn("is required", done.stderr + done.stdout)
+        self.assertNotIn("UNIT=", done.stderr + done.stdout)
         (dest / "units" / "second").mkdir()
         done = sh([sys.executable, "-m", "tools.foundation", "lock", "human"], dest, check=False)
-        self.assertIn("--unit ID is required", done.stderr + done.stdout)
-        self.assertIn("only", done.stderr + done.stdout)
+        self.assertIn("UNIT=<only or second>", done.stderr + done.stdout)
 
     def test_manifest_update_runs_only_in_a_copier_task_unless_forced(self):
         dest = self.copy("demo", project_name="demo")
@@ -891,11 +937,6 @@ class Render(unittest.TestCase):
                               env={**env, "COPIER_OPERATION": "update"}, check=False)
         self.assertEqual(task.returncode, 0, task.stderr)
 
-    def test_the_minimum_copier_version_sets_copier_operation(self):
-        """.githooks/manifest `update` runs only when COPIER_OPERATION is set: copier added it to tasks in 9.6.0 (9.4.0 and 9.5.0 lack it)."""
-        wanted = re.search(r'^_min_copier_version:\s*"?([\d.]+)"?', (ROOT / "copier.yml").read_text(), re.MULTILINE).group(1)
-        self.assertGreaterEqual(tuple(int(n) for n in wanted.split(".")), (9, 6))
-
     def test_drift_rerender_finds_an_edit_that_a_forced_manifest_update_hides(self):
         dest = self.copy("demo", project_name="demo")
         sh(["git", "add", "-A"], dest)
@@ -913,21 +954,11 @@ class Render(unittest.TestCase):
         (dest / ".copier-answers.yml").write_text("# no source\n")
         self.assertIn("no _src_path", sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False).stderr)
 
-    def test_workflows_agree_with_the_engine(self):
+    def test_each_pin_is_audited_where_it_is_set(self):
         dest = self.copy("demo", project_name="demo")
         monthly = (dest / ".github" / "workflows" / "monthly.yml").read_text()
-        for pinned in ("requirements-dev.txt", "requirements-lint.txt", "requirements-drift.txt"):
-            self.assertRegex(monthly, rf"pip-audit [^\n]*--disable-pip -r {re.escape(pinned)} \|\|")  # alone: two files may differ in a pin
-        self.assertIn("fetch-depth: 0", monthly.split("  gate-macos:", 1)[1])  # make check reads the history of a bundle whose keys changed
-        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        job = ci.split("  drift-rerender:", 1)[1].split("\n  all-checks-pass:", 1)[0]
-        self.assertIn("fetch-depth: 0", job)  # the _src_path check compares with origin/main, which a shallow checkout lacks
-        # drift.py imports from its package: read the tuple from the source
-        owned = re.search(r"PROJECT_OWNED = \((.*?)\)\n", (dest / "tools" / "foundation" / "drift.py").read_text(), re.DOTALL).group(1)
-        kept = re.findall(r"^  - (requirements\S+)$", (ROOT / "copier.yml").read_text(), re.MULTILINE)
-        self.assertTrue(kept)
-        for name in kept:
-            self.assertIn(f'"{name}"', owned)
+        self.assertEqual(re.findall(r"pip-audit .* -r (\S+)", monthly), ["requirements-dev.txt"])  # the project's own; the shared pins:
+        self.assertIn("in requirements-dev.txt template/requirements-*.txt; do", (ROOT / ".github" / "workflows" / "monthly.yml").read_text())
 
     def test_drift_rerender_refuses_a_local_template_source(self):
         dest = self.copy("demo", project_name="demo")
@@ -936,7 +967,7 @@ class Render(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "FOUNDATION_DRIFT_SOURCE"}
         done = subprocess.run(["make", "drift-rerender", f"PY={sys.executable}"], cwd=dest, capture_output=True, text=True, env=env, check=False)
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("is not a GitHub template", done.stderr)
+        self.assertIn("refusing to render it", done.stderr)
 
     def test_a_pull_request_moves_the_pin_only_to_a_newer_release(self):
         for name in ("v0.0.2", "side", "v0.0.3"):  # `side` is a branch, v0.0.3 a tag that never reached the template's main
@@ -970,39 +1001,36 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("tools/foundation/scan is not a file of the engine", done.stderr)
 
-    def test_unlocked_data_is_refused_whatever_the_policy_says(self):
+    def test_check_refuses_a_policy_that_allows_every_file(self):
         dest = self.copy("demo", project_name="demo")
         policy = dest / "policy.toml"
-        policy.write_text(policy.read_text().replace('"**/unlocked/**", ', ""))
-        self.assertNotIn("unlocked/", policy.read_text().split("deny =", 1)[1].split("]", 1)[0])
-        note = dest / "units" / "a" / "Unlocked" / "human" / "x.md"
-        note.parent.mkdir(parents=True)
-        note.write_text("x\n")
-        sh(["git", "add", "-f", "-A"], dest)
-        done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("unlocked data is never committed", done.stdout + done.stderr)
+        for pattern, fine in (("*.md", True), ("*", False), ("**", False), ("*.*", False)):
+            policy.write_text(re.sub(r"allow = \[.*", f'allow = ["{pattern}"]', policy.read_text(), count=1))
+            done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
+            self.assertEqual((done.returncode == 0, "lets every file in" in done.stderr), (fine, not fine), pattern)
 
-    def test_drift_rerender_refuses_a_map_that_moves_a_test_and_lists_the_others(self):
-        dest = self.copy("demo", project_name="demo")
+    def test_the_commit_hook_and_make_check_run_the_engines_check_whatever_the_projects_own_check_does(self):
+        dest = self.hook_project()
+        (dest / "tools" / "demo" / "__main__.py").write_text("")
+        (dest / "units" / "a" / "sealed").mkdir(parents=True)
+        (dest / "units" / "a" / "sealed" / "human.age").write_text("not ciphertext\n")
+        (dest / "data.bin").write_text("x\n")
+        settings = dest / ".claude" / "settings.json"
+        fine = settings.read_text()
+        settings.write_text("{}\n")
         sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "init"], dest)
-        (dest / "tools" / "check").mkdir()
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        kept = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest)
-        self.assertIn("tools/foundation/runs.py is kept at tools/check/runs.py", kept.stderr)  # the owner sees every mapped file
-        (dest / "tests" / "test_seal.py").rename(dest / "docs" / "moved.txt")  # the test no longer runs, the hashes still match
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\ntests/test_seal.py docs/moved.txt\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-        done = sh(["make", "drift-rerender", f"PY={sys.executable}"], dest, check=False)
+        settings.write_text(fine)  # what is staged counts
+        (dest / "units" / "a" / "sealed" / "human.age").unlink()
+        done = self.commit(dest, "Docs: a clean message")
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("tests/test_seal.py: cannot be mapped", done.stderr)
+        self.assertIn("not an age file", done.stderr)
+        self.assertIn('"Edit(/policy.toml)" is missing', done.stderr)
+        self.assertIn("data.bin: not allowed by policy.toml", done.stderr)
+        self.assertIn("data.bin: not allowed by policy.toml", sh(["make", "check"], dest, check=False).stderr)
 
     def test_the_gate_fails_when_age_is_missing_instead_of_skipping_the_seal_tests(self):
         dest = self.copy("demo", project_name="demo")
+        shutil.copytree(ROOT / "tests" / "engine", dest / "tests")
         empty = self.tmp / "nopath"
         empty.mkdir()
         env = {k: v for k, v in os.environ.items() if k != "PATH"}
@@ -1011,20 +1039,6 @@ class Render(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stderr[-400:])
         self.assertIn("age is required", done.stderr)
         self.assertNotIn("skipped", done.stderr)
-
-    def test_guard_and_seal_tests_ignore_the_developers_git_config(self):
-        dest = self.copy("demo", project_name="demo")
-        hooks = self.tmp / "badhooks"
-        hooks.mkdir()
-        (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
-        (hooks / "pre-commit").chmod(0o755)
-        gitconfig = self.tmp / "gitconfig"
-        gitconfig.write_text(f"[core]\n\thooksPath = {hooks}\n[init]\n\tdefaultBranch = nonsense\n")
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": str(gitconfig)}
-        for module in ("tests.test_guard", "tests.test_seal"):
-            done = subprocess.run([sys.executable, "-m", "unittest", module], cwd=dest, capture_output=True, text=True, env=env,
-                                  check=False)
-            self.assertEqual(done.returncode, 0, f"{module}: {done.stderr[-600:]}")
 
     def test_the_hook_finds_the_main_checkouts_venv_from_a_worktree_without_one(self):
         dest = self.copy("demo", project_name="demo")
@@ -1042,23 +1056,47 @@ class Render(unittest.TestCase):
         self.assertNotIn("no .venv", done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_worktree_without_a_venv_uses_the_main_checkouts_but_never_to_open_or_seal_data(self):
+        dest = self.hook_project()
+        wt = dest / ".claude" / "worktrees" / "wt"
+        sh(["git", "worktree", "add", "-q", str(wt)], dest)
+        sh(["make", "gate"], wt)
+        steps = ("seal", "unlock", "approve", "remove-key")
+        for target in steps:
+            self.assertIn(f"run in the main checkout: {dest}.", sh(["make", target], wt, check=False).stderr)
+            self.assertTrue(sh(["make", "-n", target, f"PY={sys.executable}"], wt).stdout.startswith(f"{sys.executable} -I -P -S "), target)
+        (wt / ".venv" / "bin").mkdir(parents=True)
+        (wt / ".venv" / "bin" / "python").symlink_to(sys.executable)
+        for target in steps:
+            self.assertTrue(sh(["make", "-n", target], wt).stdout.startswith(".venv/bin/python -I -P -S "), target)
+        self.assertTrue(sh(["make", "-n", "check"], wt).stdout.startswith(".venv/bin/python "))
+        env = {**os.environ, "PY": "/other/python"}  # as before
+        self.assertIn("/other/python", subprocess.run(["make", "-n", "seal"], cwd=wt, env=env, capture_output=True, text=True, check=True).stdout)
+
     def test_the_gate_recipes_live_in_the_managed_foundation_makefile(self):
         dest = self.copy("demo", project_name="demo")
         project = (dest / "Makefile").read_text()
         shared = (dest / "foundation.mk").read_text()
-        self.assertNotRegex(project, r"(?m)^drift:")
-        self.assertNotRegex(project, r"(?m)^gate:")
+        self.assertNotRegex(project, r"(?m)^[a-z-]+:")
         self.assertRegex(shared, r"(?m)^drift:.*\n\tsh \.githooks/manifest check")
-        self.assertRegex(shared, r"(?m)^gate: drift check test lint")
+        self.assertRegex(shared, r"(?m)^gate: drift check lint test")
+        (dest / "tests").mkdir()
+        (dest / "tests" / "test_own.py").write_text("")
         plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
-        for step in ("manifest check", "ruff check", "unittest discover"):
-            self.assertIn(step, plan)
-        lite = self.copy("litedemo", project_name="litedemo", with_engine="false")
-        self.assertRegex((lite / "Makefile").read_text(), r"(?m)^gate: drift lint")
+        steps = [plan.index(step) for step in ("manifest check", "tools.foundation check", "tools.demo check", "ruff check tools tests",
+                                               "shellcheck", "unittest discover")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn("  install  ", sh(["make"], dest).stdout)  # help, whatever target the project puts first
+        (dest / "Makefile").write_text("own: ## mine\n\ntest: own\n\tpytest\n\n" + project)
+        plan = sh(["make", "-n", "gate", f"PY={sys.executable}"], dest).stdout
+        self.assertTrue("unittest discover" in plan and "pytest" not in plan, plan)  # the shared recipe, with the project's prerequisite
+        self.assertIn("  own  ", sh(["make"], dest).stdout)
 
-    def test_only_a_typed_1_makes_seal_and_lock_give_up_data(self):
+    def test_only_a_typed_1_gives_up_data_or_reaches_other_projects(self):
         dest = self.copy("demo", project_name="demo")
-        for target, name in (("seal", "FORCE"), ("lock", "DISCARD")):
+        (dest / ".venv" / "bin").mkdir(parents=True)
+        (dest / ".venv" / "bin" / "python").symlink_to(sys.executable)
+        for target, name in (("seal", "FORCE"), ("lock", "DISCARD"), *((step, "ALL") for step in ("approve", "reseal", "remove-key", "add-keys"))):
             for typed, exported, given in (("1", None, True), ("0", None, False), ("no", None, False), ("", None, False), (None, "1", False)):
                 with self.subTest(target=target, typed=typed, exported=exported):
                     env = {k: v for k, v in os.environ.items() if k != name} | ({name: exported} if exported else {})
@@ -1066,19 +1104,13 @@ class Render(unittest.TestCase):
                                           capture_output=True, text=True, check=True).stdout
                     self.assertEqual(f"--{name.lower()}" in plan, given, plan)
 
-    def test_the_cli_entry_points_have_tests_in_every_project(self):
+    def test_a_project_pins_what_its_own_list_of_packages_names(self):
         dest = self.copy("demo", project_name="demo")
-        self.assertIn("tests/test_cli.py", (dest / ".foundation-managed").read_text())
-        sh([sys.executable, "-m", "unittest", "tests.test_cli"], dest)
-
-    def test_ci_runs_the_rerender_job_and_the_aggregate_needs_it(self):
-        dest = self.copy("demo", project_name="demo")
-        ci = (dest / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("drift-rerender:", ci)
-        self.assertIn("launch.py tools.foundation drift-rerender", ci)
-        self.assertRegex(ci, r"needs: \[[^\]]*drift-rerender[^\]]*\]")
-        self.assertIn("requirements-drift.txt", (dest / ".foundation-managed").read_text())
-        self.assertRegex((dest / "requirements-drift.txt").read_text(), r"(?m)^copier==\S+ \\$")
+        names = [line.lower() for line in (dest / "requirements-dev.in").read_text().splitlines() if not line.startswith("#")]
+        pins = (dest / "requirements-dev.txt").read_text()
+        self.assertEqual(re.findall(r"(?m)^([\w-]+)==", pins), names)
+        [command] = sh(["make", "-n", "lock-deps"], dest).stdout.splitlines()
+        self.assertIn(command.replace(" --quiet", ""), pins)  # the header, by which Dependabot finds the pair
 
     def test_dependabot_leaves_managed_workflow_actions_to_template_releases(self):
         dest = self.copy("demo", project_name="demo")
@@ -1089,7 +1121,7 @@ class Render(unittest.TestCase):
         # a pinned requirements file is either the project's own or kept out of Dependabot: a bump of a shared one fails the drift check
         managed = (dest / ".foundation-managed").read_text().split()
         shared = {p.name for p in dest.glob("requirements*") if p.name in managed}
-        self.assertEqual(shared, {"requirements-drift.txt"})
+        self.assertEqual(shared, {"requirements-audit.txt", "requirements-drift.txt", "requirements-lint.txt"})
         excluded = yaml.safe_load(text)["updates"][0]["exclude-paths"]
         self.assertEqual(set(excluded), shared)
 
@@ -1110,129 +1142,6 @@ class Render(unittest.TestCase):
                               text=True, timeout=60, env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)}, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_drift_is_detected(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "foundation" / "seal.py").write_text("# edited\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-
-    def test_a_path_map_tracks_a_vendored_copy_elsewhere(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        moved = dest / "tools" / "check" / "runs.py"
-        (dest / "tools" / "foundation" / "runs.py").rename(moved)
-        (dest / ".foundation-paths").write_text("# vendored elsewhere\ntools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertIn("tools/foundation/runs.py", (dest / "foundation.manifest").read_text())
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-        moved.write_text(moved.read_text() + "# edited\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-
-    def test_an_update_writes_a_mapped_file_to_where_the_project_keeps_it(self):
-        dest = self.copy("demo", project_name="demo")
-        moved = dest / "tools" / "check" / "runs.py"
-        moved.parent.mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(moved)
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "t"], dest)
-        for name in ("runs.py", "seal.py"):  # seal.py: the manifest line next to the map's own
-            source = self.tpl / "template" / "tools" / "foundation" / name
-            source.write_text(source.read_text() + "# next release\n")
-        sh(["git", "commit", "-qam", "next"], self.tpl)
-        sh(["git", "tag", "v0.0.2"], self.tpl)
-        sh([*COPIER, "update", "--trust", "--defaults"], dest)
-        self.assertTrue(moved.read_text().endswith("# next release\n"))
-        self.assertFalse((dest / "tools" / "foundation" / "runs.py").exists())
-        sh(["sh", ".githooks/manifest", "check"], dest)
-        sh(["git", "add", "-A"], dest)
-        self.assertEqual(sh([sys.executable, "-m", "tools.demo", "check"], dest).returncode, 0)
-
-    def test_a_path_map_to_a_missing_file_fails(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/nowhere/runs.py\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "update", "--force"], dest, check=False).returncode, 0)
-
-    def map_fails(self, name, mapping, setup=None):
-        dest = self.copy(name, project_name="demo")
-        if setup:
-            setup(dest)
-        (dest / ".foundation-paths").write_text(mapping)
-        for verb in ("update", "check"):
-            self.assertNotEqual(sh(["sh", ".githooks/manifest", verb], dest, check=False).returncode, 0, verb)
-
-    def test_path_map_refuses_both_copies_present(self):
-        def both(dest):
-            (dest / "alt").mkdir()
-            shutil.copy(dest / "tools" / "foundation" / "runs.py", dest / "alt" / "runs.py")
-        self.map_fails("demo", "tools/foundation/runs.py alt/runs.py\n", both)
-
-    def test_path_map_refuses_a_hook_a_workflow_and_the_init_file_of_the_engine(self):
-        for name, path in (("a", ".githooks/manifest"), ("b", ".github/workflows/ci.yml"), ("c", "tools/foundation/__init__.py")):
-            def moved(dest, path=path):
-                (dest / "alt").mkdir()
-                shutil.copy(dest / path, dest / "alt" / "m")
-            self.map_fails(name, f"{path} alt/m\n", moved)
-
-    def test_path_map_refuses_unsafe_targets(self):
-        def gone(dest):
-            (dest / "tools" / "foundation" / "runs.py").unlink()
-        outside = self.tmp / "outside.py"
-        outside.write_text("x\n")
-        self.map_fails("a", f"tools/foundation/runs.py {outside}\n", gone)
-        self.map_fails("b", "tools/foundation/runs.py ../outside.py\n", gone)
-        self.map_fails("c", "tools/foundation/runs.py a/../b.py\n", gone)
-
-        def link(dest):
-            gone(dest)
-            (dest / "real.py").write_text("x\n")
-            os.symlink("real.py", dest / "alt.py")
-        self.map_fails("d", "tools/foundation/runs.py alt.py\n", link)
-
-    def test_path_map_refuses_a_target_under_a_symlinked_parent(self):
-        outside = self.tmp / "elsewhere"
-        outside.mkdir()
-        (outside / "runs.py").write_text("x\n")
-
-        def link(dest):
-            (dest / "tools" / "foundation" / "runs.py").unlink()
-            os.symlink(outside, dest / "vendor")
-        self.map_fails("e", "tools/foundation/runs.py vendor/runs.py\n", link)
-
-    def test_path_map_allows_comments_with_indent_and_trailing(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_text(
-            "  # indented comment\n\t# tab comment\n   \ntools/foundation/runs.py tools/check/runs.py  # why\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-
-    def test_path_map_with_cr_characters_says_so(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_bytes(b"tools/foundation/runs.py tools/check/runs.py\r\n")
-        for verb in ("update", "check"):
-            r = sh(["sh", ".githooks/manifest", verb], dest, check=False)
-            self.assertNotEqual(r.returncode, 0, verb)
-            self.assertIn("map has CR characters", (r.stderr or "") + (r.stdout or ""), verb)
-
-    def test_path_map_must_be_a_readable_regular_file(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "real-map").write_text("# nothing\n")
-        os.symlink("real-map", dest / ".foundation-paths")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-        (dest / ".foundation-paths").unlink()
-        (dest / ".foundation-paths").write_text("# x\n")
-        (dest / ".foundation-paths").chmod(0)
-        try:
-            if os.access(dest / ".foundation-paths", os.R_OK):
-                self.skipTest("running as a user that reads mode 000")
-            self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-        finally:
-            (dest / ".foundation-paths").chmod(0o644)
-
     def test_hash_failure_fails_and_records_nothing_empty(self):
         dest = self.copy("demo", project_name="demo")
         runs = dest / "tools" / "foundation" / "runs.py"
@@ -1245,27 +1154,18 @@ class Render(unittest.TestCase):
         finally:
             runs.chmod(0o644)
 
-    def test_editing_the_map_shows_as_drift(self):
-        dest = self.copy("demo", project_name="demo")
-        (dest / "tools" / "check").mkdir(parents=True)
-        (dest / "tools" / "foundation" / "runs.py").rename(dest / "tools" / "check" / "runs.py")
-        (dest / ".foundation-paths").write_text("tools/foundation/runs.py tools/check/runs.py\n")
-        sh(["sh", ".githooks/manifest", "update", "--force"], dest)
-        self.assertIn(".foundation-paths", (dest / "foundation.manifest").read_text())
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
-        (dest / ".foundation-paths").write_text("# edited\ntools/foundation/runs.py tools/check/runs.py\n")
-        self.assertNotEqual(sh(["sh", ".githooks/manifest", "check"], dest, check=False).returncode, 0)
-
-    def test_manifest_has_no_map_line_without_a_map(self):
-        dest = self.copy("demo", project_name="demo")
-        self.assertNotIn(".foundation-paths", (dest / "foundation.manifest").read_text())
-
-    def test_without_engine_only_shared_hook_scripts(self):
-        dest = self.copy("lite", project_name="lite", with_engine="false", env_prefix="LITE")
-        self.assertFalse((dest / "tools").exists())
-        self.assertFalse((dest / "foundation.mk").exists())
-        self.assertIn("LITE_REPO", (dest / ".githooks" / "pyfind").read_text())
-        self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
+    def test_a_shared_file_in_a_folder_may_have_the_name_of_a_project_file(self):
+        guide = self.tpl / "template" / "docs" / "README.md"
+        for tag in ("v0.0.2", "v0.0.3"):
+            guide.write_text(tag + "\n")
+            sh(["git", "add", "-A"], self.tpl)
+            sh(["git", "commit", "-qm", tag], self.tpl)
+            sh(["git", "tag", tag], self.tpl)
+        dest = self.copy("demo", "v0.0.2", project_name="demo")
+        sh(["git", "add", "-A"], dest)
+        sh(["git", "commit", "-qm", "init"], dest)
+        sh([*COPIER, "update", "--trust", "--defaults"], dest)
+        self.assertEqual((dest / "docs" / "README.md").read_text(), "v0.0.3\n")
 
     def test_update_keeps_project_files_and_replays_template_changes(self):
         dest = self.copy("demo", project_name="demo")
@@ -1290,60 +1190,74 @@ class Render(unittest.TestCase):
         (dest / "foundation.manifest").write_text(old)  # a manifest of an older release has no comment line
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
 
-    def test_foundation_update_refuses_a_dirty_tree_and_then_updates_and_shows_the_files_copier_keeps(self):
+    def take(self, dest, release):
+        """Update a checkout as update_projects.py does it; what it prints there."""
+        code = "import sys, updating\ndone = updating.update(*sys.argv[1:])\nprint(done.kept, done.diff, *done.dropped, sep='\\n')"
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(ROOT / "scripts")}):
+            return sh([sys.executable, "-c", code, str(dest), release], dest).stdout
+
+    def test_an_update_brings_the_release_into_the_projects_files_too(self):
         dest = self.copy("demo", project_name="demo")
-        (dest / "policy.toml").write_text((dest / "policy.toml").read_text() + "# mine\n")
+        for name in ("policy.toml", ".gitignore"):
+            (dest / name).write_text((dest / name).read_text() + "# mine\n")
+        settings = dest / ".claude" / "settings.json"
+        settings.write_text(settings.read_text().replace('"deny"', '"allow": ["Bash(ls:*)"], "deny"'))
         sh(["git", "add", "-A"], dest)
         sh(["git", "commit", "-qm", "init"], dest)
-        (dest / "notes.md").write_text("dirty\n")
-        dirty = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest, check=False)
-        self.assertNotEqual(dirty.returncode, 0)
-        self.assertIn("clean", dirty.stderr)
-        (dest / "notes.md").unlink()
-        tools = self.tpl / "template" / "tools" / "foundation"
-        (tools / "seal.py").write_text((tools / "seal.py").read_text() + "\n# new in template\n")
-        make = self.tpl / "template" / "Makefile.jinja"
-        make.write_text(make.read_text() + "\n# new makefile line in the template\n")
+        template = self.tpl / "template"
+        for name, old, new in (("tools/foundation/seal.py", '"""', '# new\n"""'), ("Makefile.jinja", "include", "# new\ninclude"),
+                               (".gitignore", "# foundation: end", "/new\n# foundation: end"),
+                               ("policy.toml.jinja", "[repo]", "# new\n[repo]"),
+                               ("tools/foundation/settings.json.jinja", '"Bash(make seal:*)"', '"Bash(make new:*)"')):
+            text = (template / name).read_text()
+            (template / name).write_text(text.replace(old, new, 1) + ("# last\n" if name == "policy.toml.jinja" else ""))
         sh(["git", "commit", "-qam", "change"], self.tpl)
         sh(["git", "tag", "v0.0.2"], self.tpl)
-        done = sh(["make", "foundation-update", "V=v0.0.2", f"PY={sys.executable}"], dest)
-        self.assertIn("# new in template", (dest / "tools" / "foundation" / "seal.py").read_text())
-        self.assertIn("# mine", (dest / "policy.toml").read_text())
+        said = self.take(dest, "v0.0.2")
+        self.assertIn("# new", (dest / "tools" / "foundation" / "seal.py").read_text())
+        self.assertIn("# new", (dest / "Makefile").read_text())
+        ignored = (dest / ".gitignore").read_text()
+        self.assertTrue("\n/new\n" in ignored and ignored.endswith("# mine\n"), ignored)
+        permissions = json.loads(settings.read_text())["permissions"]
+        self.assertEqual(permissions["allow"], ["Bash(ls:*)"])
+        self.assertTrue("Bash(make new:*)" in permissions["deny"] and "Bash(make seal:*)" not in permissions["deny"], permissions)
+        policy = (dest / "policy.toml").read_text()  # both changed the last line: the project's stays there, and the release's is shown
+        self.assertTrue(policy.endswith("# mine\n") and "# last" not in policy and "\n# new\n[repo]\n" in policy, policy)
+        self.assertIn("['policy.toml']\n", said)
+        self.assertIn("\n+# last\n", said)
         self.assertEqual(sh(["sh", ".githooks/manifest", "check"], dest).returncode, 0)
         self.assertEqual((dest / "foundation.manifest").read_text().splitlines()[0], "# template: v0.0.2")
-        self.assertIn("never overwrites", done.stdout)
-        self.assertIn("+# new makefile line in the template", done.stdout)  # the diff of the kept Makefile against a fresh render
-        self.assertIn("-# mine", done.stdout)  # and policy.toml: the project's own line is what a fresh render lacks
 
-    def test_an_update_from_the_oldest_release_in_use_passes_the_gate(self):
-        """A project rendered at v0.5.0, updated to the working tree of this branch."""
-        if subprocess.run(["git", "rev-parse", "-q", "--verify", "v0.5.0"], cwd=ROOT, capture_output=True, check=False).returncode:
-            self.skipTest("no v0.5.0 tag in this clone (git fetch --tags)")
-        tpl = self.tmp / "releases"
-        tpl.mkdir()
-        git_init(tpl)
-        archive = subprocess.run(["git", "archive", "v0.5.0"], cwd=ROOT, capture_output=True, check=True).stdout
-        subprocess.run(["tar", "-x", "-C", str(tpl)], input=archive, check=True)
-        sh(["git", "add", "-A"], tpl)
-        sh(["git", "commit", "-qm", "v0.5.0"], tpl)
-        sh(["git", "tag", "v0.5.0"], tpl)
-        dest = self.tmp / "old"
-        dest.mkdir()
-        git_init(dest)
-        sh([*COPIER, "copy", "--trust", "--defaults", "-d", "project_name=old", str(tpl), str(dest)], dest)
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "init"], dest)
-        sh(["git", "fetch", "-q", str(self.tpl), "main"], tpl)
-        sh(["git", "read-tree", "-u", "--reset", "FETCH_HEAD"], tpl)  # the files of this branch as the next release
-        sh(["git", "commit", "-qm", "next"], tpl)
-        sh(["git", "tag", "v9.0.0"], tpl)
-        sh([*COPIER, "update", "--trust", "--defaults", "--conflict", "inline"], dest)
-        self.assertEqual(sh(["git", "grep", "-l", "^<<<<<<< "], dest, check=False).stdout, "")
-        settings = dest / ".claude" / "settings.json"  # the hand-merge that CHANGELOG.md names
-        settings.write_text(settings.read_text().replace('"Bash(make seal:*)",', '"Bash(make seal:*)", "Bash(make add-inventory:*)",'))
-        sh(["git", "add", "-A"], dest)
-        sh(["git", "commit", "-qm", "Chore: template update"], dest)  # the project's tests seed repositories from tracked files
-        sh(["make", "gate", f"PY={sys.executable}"], dest)
+    def test_an_update_puts_an_edited_shared_file_back_also_at_the_same_release(self):
+        dest, outside = self.copy("demo", project_name="demo"), self.tmp / "outside"
+        fresh = {path: (dest / path).read_bytes() for path in ("docs/runs.md", ".githooks/pre-push", "ruff.toml", "tools/foundation/seal.py")}
+        outside.write_text("mine\n")
+
+        def spoil():
+            (dest / ".githooks" / "pre-push").unlink()
+            (dest / "ruff.toml").unlink()
+            (dest / "ruff.toml").symlink_to(outside)
+            for path in ("docs/runs.md", "tools/foundation/seal.py"):
+                (dest / path).write_text("# mine\n" + (dest / path).read_text())
+            sh(["sh", "-c", ".githooks/manifest update --force; git add -A && git commit --allow-empty -qm spoil"], dest)
+
+        def update(release):
+            said = self.take(dest, release).splitlines()
+            self.assertEqual(sorted(said[-4:]), [".githooks/pre-push", "docs/runs.md", "ruff.toml", "tools/foundation/seal.py"])
+            for path, text in fresh.items():
+                self.assertEqual((dest / path).read_bytes(), text)
+            self.assertEqual(outside.read_text(), "mine\n")
+            sh(["sh", ".githooks/manifest", "check"], dest)
+
+        spoil()
+        update("v0.0.1")
+        spoil()
+        for path in ("docs/runs.md", "ruff.toml", "tools/foundation/seal.py"):  # the lines that the project changed as well
+            (self.tpl / "template" / path).write_text("# new\n" + (self.tpl / "template" / path).read_text())
+            fresh[path] = b"# new\n" + fresh[path]
+        sh(["git", "commit", "-qam", "change"], self.tpl)
+        sh(["git", "tag", "v0.0.2"], self.tpl)
+        update("v0.0.2")
 
 
 class HouseScanCompat(unittest.TestCase):
@@ -1368,31 +1282,37 @@ class HouseScanCompat(unittest.TestCase):
         self.assertTrue(self.kinds("iban: DE89 3704 0044 0532 0130 00"))
         self.assertTrue(self.kinds("iban: GB82WEST12345698765432"))
 
+    def test_each_secret_is_found_in_the_bytes_of_a_photo_and_quickly(self):
+        shapes = {"an age secret key": ["AGE-SECRET-" + "KEY-1" + "Q" * 20, "AGE-SECRET-" + "KEY-PQ-1" + "Q" * 20],
+                  "a private key block": [f"-----BEGIN {name}PRIVATE" + " KEY-----" for name in ("", "RSA ", "OPENSSH ", "EC ", "PGP ")],
+                  "an AWS access key id": ["AKIA" + "A1" * 8, "ASIA" + "B2" * 8],
+                  "a GitHub token": [*(f"gh{letter}_" + "a1" * 18 for letter in "pousr"), "github_" + "pat_" + "a1" * 30],
+                  "a Slack token": [f"xox{letter}-" + "1234567890-ab" for letter in "abeprs"]}
+        self.assertEqual(list(shapes), [shape[0] for shape in self.scan.FILE_SHAPES])
+        photo = bytes(range(256)) * 80_000  # 20 MB
+        with tempfile.TemporaryDirectory() as tmp:
+            for kind, values in shapes.items():
+                for value in values:
+                    Path(tmp, "a.jpg").write_bytes(photo[:300] + value.encode() + photo[:300])
+                    self.assertEqual(self.scan.secret_files(tmp), [("a.jpg", kind)], kind)
+            Path(tmp, "a.jpg").write_bytes(photo)
+            took = min(timeit.repeat(lambda: self.scan.secret_files(tmp), number=1, repeat=3))
+        text = photo.decode("latin-1")
+        plain = min(timeit.repeat(lambda: [shape[-1].search(text) for shape in self.scan.FILE_SHAPES], number=1, repeat=3))
+        self.assertLess(took, plain / 2)
+
     def test_ordinary_text_is_quiet(self):
         for text in ("width: 3.2 m", "id: rm-living-room", "date: 2026-12-15", "note: see docs/some-long-file-name.md",
                      "ref: 0123456789abcdef", "sha: abc", "x: " + "word-" * 12):
             self.assertEqual(self.kinds(text), [], text)
 
-    def test_scan_files_names_the_file_and_skips_other_suffixes(self):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp)
-        (tmp / "a.yml").write_text("ssn: 123-45-6789\n")
-        (tmp / "b.bin").write_text("ssn: 123-45-6789\n")
-        out = self.scan.scan_files(tmp, ["a.yml", "b.bin", "missing.yml"])
-        self.assertEqual(len(out), 1)
-        self.assertTrue(out[0].startswith("a.yml:"))
-        self.assertEqual(out[0], "a.yml: looks like a social-security-like number")
-
-    def test_fixed_clean_text_has_no_findings(self):
-        self.assertEqual(self.scan.scan_text("name: front door\ncount: 3\n"), [])
-
-    def test_aggregate_job_fails_unless_every_needed_job_succeeded(self):
-        workflow = (ROOT / "template" / ".github" / "workflows" / "ci.yml").read_text()
-        script = re.search(r"Fail unless every job succeeded.*?run: \|\n(.*?)(?:\n\n|\Z)", workflow, re.DOTALL).group(1)
-        script = "\n".join(line[10:] for line in script.splitlines())
-        for results, code in (("success success", 0), ("success failure", 1), ("success skipped", 1), ("success cancelled", 1), ("", 0)):
-            done = subprocess.run(["sh", "-c", script], env={**os.environ, "RESULTS": results}, capture_output=True, text=True, check=False)
-            self.assertEqual(done.returncode, code, results)
+    def test_ci_runs_every_test_on_linux_and_the_engines_on_macos(self):
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+        self.assertEqual([jobs[job]["name"] for job in jobs], ["All Checks Pass", "macOS"])
+        self.assertIn("make test", jobs["linux"]["steps"][-1]["run"])
+        parts = re.search(r"run_tests\.py (.+)", jobs["macos"]["steps"][-1]["run"])[1].split()
+        for part in parts[1:]:  # a renamed test would drop out of the macOS job without a word
+            self.assertTrue([name for name in dir(Render) if part in name], part)
 
     def test_message_scan_judges_paths_by_the_repository(self):
         repo = Path(tempfile.mkdtemp())

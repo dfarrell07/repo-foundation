@@ -1,0 +1,123 @@
+# The targets that every project has. The Makefile includes this file last, so these recipes win over one of the same name there, which
+# `make check` refuses; a prerequisite there (`check: my-check`) adds to them.
+.DEFAULT_GOAL := help
+VENV = .venv/bin/python
+# A git worktree without a .venv uses the one of the main checkout, as the git hooks do. sed: its path may hold a space
+MAIN_PY = $(shell p=$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && p=$${p%/*}/$(VENV) && [ -x "$$p" ] && printf %s "$$p" | sed 's|[^[:alnum:]/._-]|\\&|g')
+PY ?= $(or $(wildcard $(VENV)),$(MAIN_PY),$(VENV))
+PYTHON ?= python3
+RUN = $(PY) -I -P tools/foundation/launch.py
+
+.PHONY: help install lock-deps gate drift lint check test lint-extra install-git scan-range drift-rerender{% if sealed %} seal reseal unlock lock backup approve add-yubikey add-keys remove-key recovery-key verify-backup{% endif %}
+
+help: ## list the targets
+	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+install: ## create .venv from the pinned requirements and install the git hooks
+	@$(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "install: $(PYTHON) is older than Python 3.12 (tomllib needs 3.11 at least, and the checks are written for 3.12): install a newer one, then: make install PYTHON=python3.12" >&2; exit 1; }
+	@# --clear only where its Python is gone (a Homebrew upgrade removes it): a venv that works is kept, so this also runs offline
+	$(PYTHON) -m venv $$(.venv/bin/python -c '' 2>/dev/null || echo --clear) .venv
+	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.txt
+	.venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r requirements-lint.txt
+	$(MAKE) install-git
+
+lock-deps: ## pin what requirements-dev.in names in requirements-dev.txt, with hashes; a pin that still fits stays (needs uv)
+	uv pip compile --quiet --universal --python-version 3.12 --generate-hashes --output-file=requirements-dev.txt requirements-dev.in
+
+gate: drift check lint test ## everything a commit must pass
+
+drift: ## shared files still match foundation.manifest
+	sh .githooks/manifest check
+
+lint: ## ruff check on tools and tests, shellcheck on the shell scripts (part of gate)
+	@$(PY) -m ruff --version >/dev/null 2>&1 || { echo "lint: ruff is not in the venv; run: .venv/bin/pip install --require-hashes -r requirements-lint.txt (make install does)" >&2; exit 1; }
+	$(PY) -m ruff check tools $(wildcard tests)
+	@if command -v shellcheck >/dev/null 2>&1; then { printf '%s\0' .githooks/*; git ls-files -z '*.sh'; } | xargs -0 shellcheck -S warning; \
+	elif [ -n "$(CI)" ]; then echo "lint: shellcheck is not installed and CI is set" >&2; exit 1; \
+	else echo "lint: shellcheck is not installed, skipped here (CI runs it)"; fi
+
+check: ## the engine's checks and the project's own
+	$(RUN) tools.foundation check
+	$(RUN) tools.{{ package }} check
+
+test: ## the project's own tests, in tests/ (the engine's run in repo-foundation)
+	$(if $(shell find tests -name 'test*.py' 2>/dev/null),$(PY) -m unittest discover -s tests,@echo "test: no tests in tests/, nothing was tested")
+
+# In CI a missing tool is an error: a broken tool install must not turn the job green.
+lint-extra: ## actionlint, zizmor (offline), gitleaks; not in gate (CI runs it); a missing tool is skipped unless CI or LINT_EXTRA_REQUIRE is set
+	@req="$(or $(LINT_EXTRA_REQUIRE),$(CI))"; \
+	miss() { if [ -n "$$req" ]; then echo "lint-extra: $$1 is not installed and CI or LINT_EXTRA_REQUIRE is set" >&2; exit 1; fi; \
+	  echo "lint-extra: $$1 is not installed, skipped (CI runs it)"; }; \
+	if command -v actionlint >/dev/null 2>&1; then actionlint || exit 1; else miss actionlint; fi; \
+	z=$$(command -v zizmor || echo "$$(dirname $(PY))/zizmor"); \
+	if [ -x "$$z" ]; then "$$z" --offline .github/workflows || exit 1; else miss zizmor; fi; \
+	if command -v gitleaks >/dev/null 2>&1; then gitleaks git --no-banner --redact || exit 1; else miss gitleaks; fi
+
+install-git: ## set core.fsync committed, core.hooksPath .githooks and make every hook executable (safe to repeat; `make install` runs it)
+	@# only what differs is written: git refuses while another git writes, and several agents may run this at once
+	@put() { [ "$$(git config --local "$$1")" = "$$2" ] || git config "$$1" "$$2"; }; put core.fsync committed && put core.hooksPath .githooks
+	@# manifest and pyfind are no hooks: a mode change of a tracked file leaves the tree dirty
+	@for h in .githooks/*; do case $$h in */manifest|*/pyfind) ;; *) chmod +x "$$h" ;; esac; done
+	@# .githooks/chain runs the global hook of the same name (commit-msg, prepare-commit-msg, pre-commit, pre-push), which this
+	@# repository's core.hooksPath shadows.
+	@for h in commit-msg prepare-commit-msg pre-commit pre-push chain; do [ -x ".githooks/$$h" ] || { echo "install-git: .githooks/$$h is missing" >&2; exit 1; }; done
+
+# The same scan as the pre-push hook, over the commits BASE..HEAD (CI calls the engine for it, with a pull request's base and head).
+scan-range: ## BASE= HEAD=  scan the message, paths and diff of every commit in the range (what CI and pre-push run)
+	$(RUN) tools.foundation scan-range "$(BASE)" "$(or $(HEAD),HEAD)"
+
+# Only this needs copier. It has a venv of its own, so that the gate never runs with its packages. -I: a file `venv.py` or `pip.py` of the
+# repository is not taken for the package
+COPIER = .venv/copier/bin/python
+drift-rerender: ## render the template again at the pinned commit and compare the shared files (CI runs it)
+	$(PY) -I -m venv $$($(COPIER) -c '' 2>/dev/null || echo --clear) .venv/copier
+	$(COPIER) -I -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements-drift.txt
+	$(COPIER) -I -P tools/foundation/launch.py tools.foundation drift-rerender
+
+{% if sealed %}{% if unit_word != 'unit' %}# {{ unit_word | upper }}=<id> works as UNIT=<id>
+UNIT ?= $({{ unit_word | upper }})
+{% endif %}# Sealed bundles (docs/keys-runbook.md). UNIT=<unit id> [B=human|inventory]. Key steps need a person at a terminal.
+# ALL=1 does the step also in every other project that has a list approved on this computer.
+# Only the Python of this checkout, or one that is named, opens or seals data. -S: a package there cannot run code of its own at the start
+NO_VENV = this checkout has no .venv: $(if $(MAIN_PY),the key and sealing steps run in the main checkout: $(subst \,,$(patsubst %/$(VENV),%,$(MAIN_PY))),make install)
+F = $(if $(filter file,$(origin PY)),$(or $(wildcard $(VENV)),$(error $(NO_VENV))),$(PY)) -I -P -S tools/foundation/launch.py tools.foundation $(if $(UNIT),--unit "$(UNIT)")
+# FORCE and DISCARD give up data: only a 1 typed on this command line counts, not `0`, `no` or a variable of the environment
+B ?= human
+typed = $(and $(filter 1,$($1)),$(filter command,$(origin $1)))
+everywhere = $(if $(call typed,ALL),--all)
+
+seal: ## UNIT= [B=human] [FORCE=1]  seal unlocked/<B>/ to its recipients (no secret needed)
+	$(F) seal "$(B)" $(if $(call typed,FORCE),--force)
+
+reseal: ## [UNIT=] [ALL=1]  after a change of keys: seal every bundle again whose list changed (person, with a key of the old list; opens them in memory only)
+	$(F) reseal $(everywhere)
+
+unlock: ## UNIT= [B=human]  decrypt a bundle (human, inventory: only with no agent programs running; needs the key)
+	$(F) unlock "$(B)"
+
+lock: ## UNIT= [B=human] [DISCARD=1]  remove the plain working copy
+	$(F) lock "$(B)" $(if $(call typed,DISCARD),--discard)
+
+backup: ## DEST=  copy the ciphertext and recipients outside the repo, with checksums
+	$(F) backup "$(DEST)"
+
+approve: ## [UNIT=] [ALL=1]  approve the lists of keys that wait on this computer, after checking each new key with who holds it
+	$(F) approve $(everywhere)
+
+add-yubikey: ## UNIT= OWNER= KIND=primary|spare  enroll a YubiKey for the human bundle, and inventory if the unit has it (person at the key)
+	$(F) add-yubikey "$(OWNER)" "$(KIND)"
+
+add-keys: ## UNIT= (or ALL=1) FROM=<a unit, or a checkout of another project> [PAPER=own]  take over the owners' keys, and the paper key unless PAPER=own
+	$(F) add-keys "$(FROM)" --paper "$(or $(PAPER),same)" $(everywhere)
+
+remove-key: ## KEY=<its last 8 characters> [ALL=1]  a key is lost or retired: take it out of every bundle of every unit (a lost primary is replaced by its owner's spare)
+	$(F) remove-key "$(KEY)" $(everywhere)
+
+recovery-key: ## UNIT=  make the offline recovery recipient (human, and inventory if any) and print its passphrase-protected paper copy
+	$(F) recovery-key
+
+verify-backup: ## DEST=  check a backup folder against its checksums
+	$(F) verify-backup "$(DEST)"
+
+{% endif %}# make has a built-in rule that makes any file from the same name with `.sh`: a Makefile.sh would replace the Makefile before a target runs
+$(sort Makefile $(firstword $(MAKEFILE_LIST)) $(lastword $(MAKEFILE_LIST))): ;

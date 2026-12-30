@@ -1,0 +1,11 @@
+# shellcheck shell=sh disable=SC2034
+# Sourced by the hooks at the top of the repository: sets $py to the Python of the project's own .venv (of this checkout, as make takes it, or
+# of the main one for a worktree without a .venv), or ends the hook with an error: a python3 from PATH never checks a commit. Homebrew's
+# directories are appended to PATH: a git GUI or a Dock launch starts with only /usr/bin:/bin.
+PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin
+export PATH
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=/nonexistent/.git
+for py in ./.venv/bin/python3 ./.venv/bin/python "${common%/*}/.venv/bin/python3" "${common%/*}/.venv/bin/python" ''; do
+    [ -x "$py" ] && "$py" -I -S -P -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && break
+done
+[ -n "$py" ] || { echo "$(basename "$0"): no .venv with Python 3.12 or later (here or in the main checkout); run make install" >&2; exit 1; }

@@ -1,0 +1,62 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(/{{ units_dir }}/*/unlocked/**)",
+      "Read(**/unlocked/**)",
+      "Read(/private/**)",
+      "Read(/originals/**)",
+      "Read(**/identity*)",
+      "Read(**/*.key)",
+      "Read(**/*.pem)",
+      "Read(~/.config/{{ project_name }}/**)",
+      "Read(~/.config/foundation/**)",
+      "Edit(/{{ units_dir }}/*/unlocked/**)",
+      "Edit(**/unlocked/**)",
+      "Edit(/private/**)",
+      "Edit(/originals/**)",
+      "Edit(**/identity*)",
+      "Edit(**/*.key)",
+      "Edit(**/*.pem)",
+      "Edit(~/.config/{{ project_name }}/**)",
+      "Edit(~/.config/foundation/**)",
+      "Edit(/{{ units_dir }}/*/sealed/**)",
+      "Edit(/.claude/**)",
+      "Edit(/.codex/**)",
+      "Edit(/tools/foundation/**)",
+      "Edit(/.githooks/**)",
+      "Edit(/policy.toml)",
+      "Edit(/foundation.mk)",
+      "Edit(/GNUmakefile)",
+      "Edit(/.venv/**)",
+      "Edit(/.git/config)",
+      "Edit(/.git/config.worktree)",
+      "Edit(/.git/hooks/**)",
+      "Edit(/.git/info/scan-words)",
+      "Bash(make seal:*)",
+      "Bash(make reseal:*)",
+      "Bash(make unlock:*)",
+      "Bash(make lock:*)",
+      "Bash(make approve:*)",
+      "Bash(make approve-trust:*)",
+      "Bash(make add-yubikey:*)",
+      "Bash(make add-keys:*)",
+      "Bash(make recovery-key:*)",
+      "Bash(make remove-key:*)",
+      "Bash(python3 -m tools.foundation:*)",
+      "Bash(.venv/bin/python -m tools.foundation:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -S \"${CLAUDE_PROJECT_DIR}/tools/foundation/guard.py\" || exit 2",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
