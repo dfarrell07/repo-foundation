@@ -209,12 +209,13 @@ def send(config, session, text, claude, state_dir, wait=None):
     """Send `text` to the session named `session` under `config`'s account (None: the default login) and wait for that
     session's transcript to confirm PushNotification requested the mobile push. The text also goes in a notice file
     under `state_dir`/notices, a record. The receiving session pushes the words after the last `Push: ` in `text`,
-    which must not be empty (an empty one would match any push)."""
+    without the space around them, and only a push of exactly those confirms. They must not be empty."""
     if not SESSION_NAME.fullmatch(session):
         raise ValueError(f"not a session name: {session!r}")
     head, cue, push = text.rpartition(" Push: ")
-    if not cue or not push.strip():
-        return Sent(False, False, "the text needs ` Push: ` and the words for the phone")
+    push = push.strip()
+    if not cue or not push or "Push: " in push:  # a later marker: the session would push only what follows it
+        return Sent(False, False, "the text needs one ` Push: `, then the words for the phone")
     notices = Path(state_dir) / "notices"
     notices.mkdir(mode=0o700, parents=True, exist_ok=True)
     notices.chmod(0o700)
@@ -252,7 +253,7 @@ def send(config, session, text, claude, state_dir, wait=None):
         return Sent(False)
     if not took(done.stdout.splitlines(), session):
         return Sent(False)
-    return wait_push(Path(config) if config else Path.home() / ".claude", notice, push.strip(), since, wait)
+    return wait_push(Path(config) if config else Path.home() / ".claude", notice, push, since, wait)
 
 
 def wait_push(config_dir, notice, push, since, wait=None):
@@ -315,12 +316,12 @@ def _results(kind, parts, ids):
 
 
 def transcript_push(path, notice_str, push):
-    """What a session transcript says of the first PushNotification of the words `push` after `notice_str`: other
+    """What a session transcript says of the first PushNotification of exactly the words `push` after `notice_str`: other
     pushes, and any later one of these words, say nothing about this notice (a later success must not rescue an
     earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '') or ('absent', '')."""
     if not push:
-        return ("absent", "")  # an empty string is "in" every message: it would confirm any push
-    seen_notice, pushes = False, set()
+        return ("absent", "")  # a push with no words delivers nothing
+    seen_notice, call = False, None
     escaped = notice_str.replace("/", "\\/")
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
@@ -329,8 +330,9 @@ def transcript_push(path, notice_str, push):
                     seen_notice = (notice_str in line or escaped in line) and _json(line) is not None
                     continue
                 kind, parts = _parts(line)
-                pushes |= {i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))}
-                for part in _results(kind, parts, pushes):
+                if call is None:
+                    call = next((i for i, given in _calls(kind, parts, "PushNotification") if given.get("message") == push), None)
+                for part in _results(kind, parts, {call}):
                     text = _result_text(part.get("content"))
                     if not part.get("is_error") and PUSH_CONFIRMED in text:
                         return ("confirmed", "")

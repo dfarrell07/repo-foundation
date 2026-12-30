@@ -31,7 +31,8 @@ supplies its prompts, its `ALLOWED` tool list, its schedule and the name of each
 4. An alert is delivered only when `send()` returns `ok`: the receiving session's own transcript shows
    `PushNotification` answered "Mobile push requested" with no error. `reached` without `ok` means the message arrived
    but no phone push was confirmed: usually Remote Control is inactive in that session (`/remote-control`). The first push
-   of the alert's words after the notice decides; a later success never rescues an earlier failure.
+   of exactly the alert's words after the notice decides (a message that adds to them or changes them does not count);
+   a later success never rescues an earlier failure.
 5. Alert text passes through a model to a lock screen: no names, values, codes or dates; one `Push: ` marker, last.
 6. Wait once per silent session per run (`send(..., wait=0)` for the rest), so one dead session does not hold up the
    others. A session name is checked against `SESSION_NAME`, the SendMessage call must name exactly that session, and an
