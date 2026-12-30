@@ -92,6 +92,16 @@ class Codex(GuardCase):
     def test_the_folder_a_command_runs_in_counts(self):
         self.assert_blocked("exec_command", {"cmd": "rm pre-commit", "workdir": ".githooks"})
         self.assert_blocked("exec_command", {"cmd": "rm python3", "workdir": ".venv/bin"})
+        patch = "*** Begin Patch\n*** Update File:%sx\n+x\n*** End Patch\n"
+        for gap in ("  .venv/", " \t.venv/", "  policy.toml\n*** Update File: ", " .venv/", "  /../private/"):
+            self.assert_blocked("apply_patch", {"command": patch % gap})
+        self.assert_blocked("apply_patch", {"command": patch % " ", "workdir": ".githooks"})
+        inner = "apply_patch <<'EOF'\n" + patch % " " + "EOF"
+        for before in ("# *** Begin Patch\ncd .venv/bin && ", "(cd notes) && cd .venv/bin && "):
+            self.assert_blocked("exec_command", {"cmd": before + inner})
+        self.assert_blocked("NotebookEdit", {"notebook_path": "private/a.ipynb", "command": patch % " notes/"})
+        self.assert_blocked("exec_command", {"command": "true", "cmd": "rm -rf .venv"})
+        self.assert_blocked("mcp__shell__run", {"command": ["rm", "-rf", ".venv"]})
         self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
         patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: pre-commit\n+x\n*** End Patch\nEOF"
         self.assert_blocked("exec_command", {"cmd": patch, "workdir": ".githooks"})
@@ -118,7 +128,9 @@ class Files(GuardCase):
                         "install -m755 notes/a.md .venv/bin/python3", "sed -i s/a/b/ .venv/pyvenv.cfg", "find .venv -delete",
                         "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3",
                         "cd .venv/bin && echo x > python3", "cd .venv && echo x >> pyvenv.cfg", "curl -o.venv/x.pth $MIRROR",
-                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "ginstall notes/a.md .venv/bin/python3",
+                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "/bin/RM -rf .venv",
+                        "patch .venv/pyvenv.cfg < notes/p", "echo x | sponge .venv/x.pth", "shred -u .venv/bin/python3",
+                        "cd .venv && find . | xargs rm", "ginstall notes/a.md .venv/bin/python3",
                         "true\ninstall notes/a.md .venv/bin/python3", "command install notes/a.md .venv/bin/python3"):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
@@ -1316,7 +1328,7 @@ class CleanUps(unittest.TestCase):
             event = {"tool_name": "Bash", "tool_input": {"command": "rm -rf docs"}, "cwd": tmp}
             with mock.patch("sys.stderr", io.StringIO()) as err:
                 self.assertEqual(guard.main(io.StringIO(json.dumps(event)), Path(tmp)), 2)
-            self.assertIn(f"git fails in {tmp}", err.getvalue())
+            self.assertIn(f"git fails in {os.path.realpath(tmp)}", err.getvalue())
             self.assertIsNone(self.why("ls docs", Path(tmp)))
 
     def test_a_clean_up_is_judged_in_a_moment(self):
