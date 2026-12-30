@@ -1218,7 +1218,7 @@ class Shell(GuardCase):
             start = time.process_time()
             guard.said(command)
             self.assertLess(time.process_time() - start, 3, command[:40])
-        for command in ("git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;", "sed 's/x/w ", "<<E ", "<<'E'\n"):
+        for command in ("cd a ", "git -a ", "git -c ", "git -C /git ", "git rm ", "git checkout ", "copier x ", "a;", "sed 's/x/w ", "<<E ", "<<'E'\n"):
             start = time.process_time()
             guard.check_command("$X " + command * (60000 // len(command)))
             self.assertLess(time.process_time() - start, 3, command)

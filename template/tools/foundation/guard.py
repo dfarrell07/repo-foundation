@@ -318,8 +318,9 @@ SELF_WORD = re.compile(  # also bare: `cp x .claude`
     r"|(?<![\w.-])tools/foundation(?![\w.-])"  # the engine folder
     r"|(?<![\w-])(?<!\w/)tools/?(?![\w./*?\[{-])", re.I)  # and its parent (`git rm -r tools`), not tools/report.py or fix/tools
 MEASURED = re.compile(r"^(\s*(?:\S*python3?\s+-m\s+)?(?:\S*/)?pytest\s(?:.*\s)?)--cov[= ]tools(?=\s|$)", re.S)  # only reads that folder
+TO_NEXT_CD = r"(?:(?!(?<![\w.-])(?:cd|pushd)\s)[^;&|\n])*"  # linear on a long line
 SELF_DIR = re.compile(  # later words are relative to it
-    r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?:\.claude|\.codex|\.githooks|tools/foundation|\.git/+hooks)", re.I)
+    rf"(?<![\w.-])(?:cd|pushd)\s{TO_NEXT_CD}(?:\.claude|\.codex|\.githooks|tools/foundation|\.git/+hooks)", re.I)
 # After a `cd` to one of these folders, or below it, a shorter name reaches what is protected
 SELF_ABOVE = re.compile(r"(?<![\w.-])(?:cd|pushd)\s+(?:-\S+\s+)*['\"]?(?:[^\s;&|'\"]*/)?(tools|\.git)(?![\w.-])", re.I)
 SHORTER = {above: re.compile(rf"(?<![\w./-])(?:\.{{1,2}}/+)*(?={names}(?![\w.-]))", re.I)
@@ -478,7 +479,7 @@ def writes_self(text, inside=False):
 # A file command beside the name .venv, or a redirect into it. Running what is in it (python, ruff, pip) stays allowed, and so
 # does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
 VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
-VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
+VENV_DIR = re.compile(rf"(?<![\w.-])(?:cd|pushd)\s{TO_NEXT_CD}(?<![\w.-])\.venv(?![\w.-])", re.I)
 # Where a word is the command: the start, after a bracket, `!` or a `-c` quote, and behind assignments and wrappers.
 AS_COMMAND = (r"(?:^|[({`!]|(?<![\w-])-[a-z]{0,3}c\s+[\"']"
               r"|(?<![\w-])(?=(?:sudo|env|command|then|do|-exec|-execdir|xargs)\s))\s*(?:(?:\w+=\S*|sudo(?:\s+-\S+)*|env|command|time|timeout(?:\s+-\S+)*\s+\S+"
