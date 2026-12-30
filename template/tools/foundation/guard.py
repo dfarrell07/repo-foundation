@@ -405,13 +405,13 @@ def writes_self(text):
     inside = in_venv = False
     for segment in SEGMENT_END.split(text):
         inside = inside or bool(SELF_DIR.search(segment))
+        in_venv = in_venv or bool(VENV_DIR.search(segment))
         named = inside or bool(SELF_WORD.search(segment))
         for target in re.findall(r">+\|?\s*(\S+)", segment):
-            if SELF_WORD.search(target) or (inside and not target.startswith("&") and target != "/dev/null"):
+            if SELF_WORD.search(target) or ((inside or in_venv) and not target.startswith("&") and target != "/dev/null"):
                 return True
         if named and SELF_WRITING.search(SELF_RUN.sub("", segment)):
             return True
-        in_venv = in_venv or bool(VENV_DIR.search(segment))
         if VENV_REDIRECT.search(segment) or ((in_venv or VENV_WORD.search(segment)) and FILE_COMMAND.search(segment)):
             return True
         if restores_engine(segment) or (SELF_WRITING.search(segment) and glob_names_engine(segment)):
@@ -421,13 +421,13 @@ def writes_self(text):
 
 # A file command beside the name .venv, or a redirect into it. Running what is in it (python, ruff, pip) stays allowed, and so
 # does `venv --clear .venv`. Two searches, not one pattern: linear on a long line.
-VENV_WORD = re.compile(r"(?<![\w.-])\.venv(?![\w.-])", re.I)
+VENV_WORD = re.compile(r"(?:(?<![\w.-])|(?<=\s-o))\.venv(?![\w.-])", re.I)
 VENV_DIR = re.compile(r"(?<![\w.-])(?:cd|pushd)\s[^;&|\n]*(?<![\w.-])\.venv(?![\w.-])", re.I)
 FILE_COMMAND = re.compile(
-    r"(?:(?<![\w./-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget"
-    r"|(?<!pip )(?<!pip3 )(?<!make )install)(?=\s)"
+    r"(?:(?<![\w./-])|(?<=bin/))(?:tee|cp|mv|rm|ln|dd|touch|truncate|chmod|rsync|unlink|tar|unzip|curl|wget)(?=\s)"
+    r"|^\s*(?:(?:sudo|env)\s+)?(?:\S*/)?g?install(?=\s)"  # as the command: `pip install` runs from .venv
     r"|(?<!\S)-delete(?!\S)"  # find
-    r"|(?<![\w.-])sed(?=\s)(?:(?!(?<![\w.-])sed\s)[^;&|\n])*?\s(?:-[A-Za-z]*i|--in-place)")
+    r"|(?<![\w.-])g?sed(?=\s)(?:(?!(?<![\w.-])g?sed\s)[^;&|\n])*?\s(?:-[A-Za-z]*i|--in-place)")
 VENV_REDIRECT = re.compile(r">+\|?\s*[^\s;&|<>]*(?<![\w.-])\.venv/", re.I)
 AGE_DECRYPT = re.compile(r"(?<![\w.-])r?age(?=\s)(?:(?!(?<![\w.-])r?age\s)[^;&|\n])*?(?:\s--decrypt|\s-[A-Za-z]*d[A-Za-z]*)(?![\w-])", re.I)
 SKIP_HOOKS = re.compile(
@@ -934,6 +934,9 @@ def check_unrecognised(tool, tool_input, cwd, root):
     return None
 
 
+CD_TARGET = re.compile(r"""(?<![\w.-])(?:cd|pushd)\s+(['"]?)([^;&|<>\n'"]+)\1""")
+
+
 def check_patch(patch, cwd, root):
     return next(filter(None, (check_path(path, cwd, True, root) for path in PATCH_FILE.findall(patch))), None)
 
@@ -976,13 +979,16 @@ def decide(event, root=ROOT):
         found = check_search_dir(base, cwd, root)
         return found or (check_search_dir(pattern_start(pattern), base, root) if tool == "Glob" else None)
     command = text_field(tool_input, "command" if tool in ("Bash", "Monitor", "PowerShell") else typed or "command")
-    if "*** Begin Patch" in command:  # a patch handed to a shell
-        found = check_patch(command, cwd, root)
-        if found:
-            return found
     workdir = None if tool in ("Bash", "Monitor", "PowerShell") else text_field(tool_input, "workdir", required=False)
     if workdir:  # Codex: where the command runs, so judged as a `cd` there
         command = f"cd {shlex.quote(workdir)} && {command}"
+    if "*** Begin Patch" in command:  # a patch handed to a shell: its paths count from every folder the command goes through
+        folder = cwd
+        for target in ("", *(m[2].strip() for m in CD_TARGET.finditer(command))):
+            folder = os.path.join(folder, os.path.expanduser(target))
+            found = check_patch(command, folder, root)
+            if found:
+                return found
     text = command if tool == "PowerShell" else said(command)
     wrapped = WRAPPED_POWERSHELL if tool == "PowerShell" else WRAPPED
     readings = [(command, text)]

@@ -89,6 +89,11 @@ class Codex(GuardCase):
         self.assert_blocked("exec_command", {"cmd": "rm pre-commit", "workdir": ".githooks"})
         self.assert_blocked("exec_command", {"cmd": "rm python3", "workdir": ".venv/bin"})
         self.assert_allowed("exec_command", {"cmd": "rm a.md", "workdir": "notes"})
+        patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: pre-commit\n+x\n*** End Patch\nEOF"
+        self.assert_blocked("exec_command", {"cmd": patch, "workdir": ".githooks"})
+        self.assert_blocked("Bash", {"command": f"cd .githooks && {patch}"})
+        self.assert_allowed("exec_command", {"cmd": patch, "workdir": "notes"})
+        self.assert_blocked("exec_command", {"cmd": "echo x > python3", "workdir": ".venv/bin"})
 
     def test_exec_command_and_any_tool_carrying_a_command_is_a_shell(self):
         self.assert_blocked("exec_command", {"cmd": "git commit --no-verify -m x"})
@@ -106,11 +111,14 @@ class Files(GuardCase):
         for command in ("ln -sf /usr/bin/true .venv/bin/python3", "cp notes/a.md .venv/bin/python3", "rm .venv/bin/python3",
                         "echo x > .venv/x.pth", "rm -rf .venv", "/bin/cp notes/a.md .venv/bin/python3", "/bin/rm -rf .venv",
                         "install -m755 notes/a.md .venv/bin/python3", "sed -i s/a/b/ .venv/pyvenv.cfg", "find .venv -delete",
-                        "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3"):
+                        "curl -o .venv/bin/python3 $MIRROR", "cd .venv && rm bin/python3",
+                        "cd .venv/bin && echo x > python3", "cd .venv && echo x >> pyvenv.cfg", "curl -o.venv/x.pth $MIRROR",
+                        "gsed -i s/a/b/ .venv/pyvenv.cfg", "ginstall notes/a.md .venv/bin/python3"):
             with self.subTest(command=command):
                 self.assert_blocked("Bash", {"command": command})
         for command in (".venv/bin/ruff check .", "python3 -m venv --clear .venv", "make install", "ls .venv/bin > x.txt", ".venv/bin/pip install ruff",
-                        "sed -n 1p .venv/pyvenv.cfg", "cd .venv && ls"):
+                        "sed -n 1p .venv/pyvenv.cfg", "cd .venv && ls", "cd .venv && ls 2>&1",
+                        "uv pip install --python .venv/bin/python ruff"):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
