@@ -69,7 +69,7 @@ if rest.startswith(("rulesets", "actions/")):
 if rest.startswith("rules/branches/main"):
     known = json.loads((state / "settings.json").read_text())
     done([rule for key, value in known.items() if key.startswith(name + "/rulesets/") for rule in value["rules"]])
-if rest == "branches/main/protection/required_status_checks":
+if rest == "branches/main/protection":
     known = json.loads((state / "settings.json").read_text())
     done(known[name + "/protection"]) if name + "/protection" in known else sys.exit("gh: Branch not protected (HTTP 404)")
 if rest.startswith("contents/.github/workflows"):
@@ -927,17 +927,23 @@ class UpdateProjects(unittest.TestCase):
         rules[key]["rules"] = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
             {"context": name, "integration_id": 15368} for name in ("Gate", "Try 1 (2)", "plain")]
             + [{"context": "Scan of another app", "integration_id": 7}]}}]
-        rules["me/demo/protection"] = {"checks": [{"context": "Lint extra", "app_id": None}, {"context": "All Checks Pass", "app_id": 15368}]}
+        rules["me/demo/protection"] = {
+            "required_status_checks": {"strict": True, "checks": [{"context": "Lint extra", "app_id": None}, {"context": "All Checks Pass", "app_id": 15368}]},
+            "enforce_admins": {"enabled": True}, "required_linear_history": {"enabled": False}, "required_signatures": {"enabled": True},
+            "required_pull_request_reviews": {"required_approving_review_count": 1, "require_code_owner_reviews": True, "require_last_push_approval": False}}
         (self.state / "settings.json").write_text(json.dumps(rules))
         for args in ((), ("--apply",)):  # to take a rule away is for a person
             self.assertRegex(run(*args, code=1), "me/demo: a rule requires 'Gate', 'Lint extra', which no workflow here reports")
+        self.assertEqual(settings(), rules)  # nor does it lower or repeat what branch protection asks for
         sh(["git", "branch", "foundation-v0.0.2", "main"], self.state / "me" / "demo")
         self.change_by_hand(self.state / "me" / "demo", "foundation-v0.0.2", path=".github/workflows/ci.yml",
                             text="  gate:\n    name: Gate\n  lint:\n    name: Lint extra\n")
         head = {"ref": "foundation-v0.0.2", "repo": {"full_name": "me/demo"}}
         (self.state / "pulls.json").write_text(json.dumps([{"repo": "me/demo", "number": 1, "state": "open", "merged_at": None, "head": head,
                                                             "created_at": "2026-01-01T00:00:00Z"}]))
-        self.assertNotIn("me/demo", run())  # the update brings them
+        said = "me/demo: main also has branch protection, which stays as it is and asks for more: 1 approval, which nobody can give for a pull request " \
+            "of their own account, require code owner reviews, required signatures"
+        self.assertEqual([line for line in run().splitlines() if "me/demo" in line], [said])  # the update brings the checks
 
 
 class FirstMove(unittest.TestCase):

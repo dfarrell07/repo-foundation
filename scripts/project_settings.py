@@ -8,9 +8,9 @@ deleted or force-pushed. No approval is asked for: agents share the owner's acco
 their own. A release tag of the template cannot be moved or deleted, because the projects pin it. In a public repository no workflow runs
 for a pull request from outside before an owner allows it. Pushing other branches, as Dependabot and the update script do, stays free.
 The rules are in rulesets of this script's own, "foundation: main" and "foundation: releases". It lowers no value in them that somebody
-raised and touches no other ruleset; GitHub asks for all that any of them asks for. So it names a check that some rule requires and no
-workflow of the project reports, which blocks every merge; where an update is open, its workflows count. A free account has no such rules
-for a private repository: that is said and is no failure.
+raised and touches no other ruleset, nor the older branch protection; GitHub asks for all that any of them asks for. So it names what that
+protection adds, and a check that some rule requires and no workflow of the project reports, which blocks every merge; where an update is
+open, its workflows count. A free account has no such rules for a private repository: that is said and is no failure.
 """
 
 import argparse
@@ -96,14 +96,22 @@ def reported(name, ref):
                 yield ".*".join(map(re.escape, re.split(r"\$\{\{.*?\}\}", str(job.get("name", key))))) + open_end
 
 
-def blocking(repo):
+def asked_too(protection):
+    """What branch protection asks for beside the rulesets, in words; its checks are for `blocking`."""
+    reviews = protection.get("required_pull_request_reviews") or {}
+    if count := reviews.get("required_approving_review_count"):
+        yield f"{count} approval{'s' * (count > 1)}, which nobody can give for a pull request of their own account"
+    yield from (key.replace("_", " ") for part in (reviews, protection) for key, value in part.items()
+                if key.startswith("require") and (value is True or isinstance(value, dict) and value.get("enabled")))
+
+
+def blocking(repo, protection):
     """The checks from GitHub Actions, or from nobody named, that some rule or branch protection requires and no workflow reports."""
     name, branch = repo["full_name"], repo["default_branch"]
     rules = api(f"repos/{name}/rules/branches/{branch}?per_page=100")
     wanted = {(check["context"], check.get("integration_id")) for rule in rules if rule["type"] == "required_status_checks"
               for check in rule["parameters"]["required_status_checks"]}
-    protection = api(f"repos/{name}/branches/{branch}/protection/required_status_checks") or {}
-    wanted |= {(check["context"], check["app_id"]) for check in protection.get("checks", [])}
+    wanted |= {(check["context"], check["app_id"]) for check in (protection.get("required_status_checks") or {}).get("checks", [])}
     wanted = {context for context, app in wanted if app in (None, -1, GITHUB_ACTIONS)}
     if not wanted:
         return []
@@ -122,7 +130,10 @@ def settle(repo, template, with_ci, apply):
                 api(path, "--method", method, fields=fields)
             missing = not apply
             print(f"{name}: {what}{' (set now)' if apply else ''}")
-        if blocked := blocking(repo):
+        protection = api(f"repos/{name}/branches/{repo['default_branch']}/protection") or {}
+        if more := ", ".join(asked_too(protection)):
+            print(f"{name}: main also has branch protection, which stays as it is and asks for more: {more}")
+        if blocked := blocking(repo, protection):
             print(f"{name}: a rule requires {', '.join(map(repr, blocked))}, which no workflow here reports. Unless something else does, "
                   "nothing can merge: take it out of the ruleset or branch protection in GitHub's settings (`All Checks Pass` is enough)")
         return missing or bool(blocked)
