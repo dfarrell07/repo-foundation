@@ -121,6 +121,26 @@ class Spellings(GuardCase):
             with self.subTest(command=command):
                 self.assert_allowed("Bash", {"command": command})
 
+    def test_heredocs_and_find_type_d_hide_nothing(self):
+        for command in (
+            "cat <<'EOF' > /tmp/n\ndon't\nEOF\nrm pol*", "cat <<EOF\ndon't\nEOF\necho x > pol?cy.toml",
+            "bash <<'EOF'\nrm pol*\nEOF", "find . -type d -o -type f -delete", "find . ! -type d -delete",
+            "find . -type d , -type f -delete", "find . -name '*.pyc' , -delete", "find . -name x -o -type f -delete",
+            "find . \\( -name x -o -type f \\) -delete",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked("Bash", {"command": command})
+
+    def test_usual_find_cleanups_and_folder_destinations_stay_allowed(self):
+        for command in (
+            "find . -name __pycache__ -type d -prune -exec rm -rf {} +", "find . -name '*.pyc' -not -path './.venv/*' -delete",
+            "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete", "find . -name '*.pyc' -o -name '*.pyo' -delete",
+            "cp notes.txt ~", 'cp src/a.py "."', "awk -F \"/\" '{print $NF}' docs/x", 'python3 src/a.py --sep "/"',
+            'tar -czf /tmp/x.tgz -C "." src',
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed("Bash", {"command": command})
+
     def test_ordinary_cleanups_stay_allowed(self):
         for command in (
             "rm -f notes/*.md", "rm -f notes/a.{md,txt}", "rm -rf tools/oth?r", "find notes -name '*.md' -delete",
