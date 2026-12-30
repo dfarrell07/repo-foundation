@@ -816,6 +816,7 @@ PATCH_HEADER = re.compile(rb"^(diff --git|---|\+\+\+|rename to|copy to) (.+)", r
 RUNS_ANOTHER = {"sudo", "env", "time", "timeout", "nohup", "nice", "xargs", "command", "exec"}
 SHELL_WORDS = {"do", "then", "else", "if", "while", "!", "{"}
 FIND_REMOVES = re.compile(rf"(?:.* )?(?:-delete |-(?:exec|ok)\S* (?:{REMOVES}|\S*sh -c .*\brm) )", re.S)
+ONLY_READS = re.compile(r"(?:\S*/)?(?:[ef]?grep|test|cat|echo|wc|head)")
 HEREDOC_BODY = re.compile(r"(?<!sh )<<-?\s*(['\"]?)(\w+)\1(.*)\n(?:.*\n)*?\s*\2(?=\n|$)")
 HERE, TOP = re.compile(r"\$\(pwd\)|\$PWD\b|\$\{PWD\}"), "$(git rev-parse --show-toplevel)"
 VARIABLE = re.compile(r"""(?<![\w-])(\w+)(?: in ([^;\n`(]+)|=("[^"`(]*"|'[^']*'|[^\s;&|`("']+))""")  # set in the command itself
@@ -914,8 +915,8 @@ def git_clears(args, here, known, whole):
 
 def find_names(args, piped):
     """The name patterns that limit what a removing `find` takes, or none for all it walks: those that hold where it removes (or prints, for
-    `xargs`), in every part between `-o`. A test after that does not narrow it, nor does a negated one."""
-    removes = {"-delete", "-exec", "-execdir", "-ok", "-okdir"} | ({"-print", "-print0", "-printf"} if piped else set())
+    `xargs`), in every part between `-o`. A test after that does not narrow it, nor does a negated one. An `-exec grep` removes nothing."""
+    removes = {"-delete"} | ({"-print", "-print0", "-printf"} if piped else set())
     words, taken = iter(args), []
 
     def group(limit):
@@ -935,6 +936,14 @@ def find_names(args, piped):
             elif word == "(":
                 inner = group(now)
                 now = now or ([] if negated else inner)
+            elif word in ("-exec", "-execdir", "-ok", "-okdir"):
+                program = []
+                for part in words:  # its arguments are no tests: `grep -o x`
+                    if part == ";" or part == "+" and program[-1:] == ["{}"]:
+                        break
+                    program.append(part)
+                if piped or not ONLY_READS.fullmatch(" ".join(program[:1])):
+                    taken.append(now)
             elif word in removes:
                 taken.append(now)
             negated = False
