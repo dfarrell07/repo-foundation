@@ -172,8 +172,7 @@ def _blob(repo, commit, rel):
 ORIGIN_MAIN = "refs/remotes/origin/main"
 BUNDLE_FILES = ":(glob)*/*/sealed/*"  # git's pattern for the files of every bundle, whatever the units folder is called
 NO_HISTORY = ("is not sealed to the current recipients, and this clone lacks origin/main or part of its history, which would show "
-              "whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone). Before the first push of "
-              "main there is none: make seal")
+              "whether a key change waits for its seal: git fetch origin (with --unshallow in a shallow clone)")
 
 
 def merge_bases(repo, main, *heads):
