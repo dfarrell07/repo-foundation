@@ -45,8 +45,7 @@ What moved:
 - `docs/guard.md` is one table: what is refused, and what to do instead. It says plainly that a Codex session has no guard until a person
   adds `.codex/hooks.json` and trusts it there.
 - The guard goes on with a newer Python from PATH or Homebrew, not the one in `.venv`, where `python3` is older than 3.11 (a Mac's Dock or
-  launchd finds only Apple's). The hook entry stays.
-- The guard goes on with a newer Python where `python3` is older than 3.11 (a Mac's Dock or launchd finds only Apple's). The hook entry stays.
+  launchd finds only Apple's).
 - Another answer to the template's questions comes later by a pull request too: `make change-answers NAME=<project> sealed=true` in
   repo-foundation. It says whether the change loosens anything. The folder of sealed data stays once something is sealed.
 - `tools/foundation/policy.py` has the allow and deny lists of every project. `[files]` in `policy.toml` only adds to them.
@@ -114,31 +113,16 @@ Newly refused by a push and by CI:
   `#`, and a sealed phrase that wraps over a line break (the commit hook finds that one too).
 - A tag on a file or a folder: put it on a commit.
 
-Newly refused by the guard:
-- Writes into `.venv`, and what Codex's `apply_patch` and `exec_command` or any unlisted tool that carries a command would do to protected
-  files. A tool that the guard does not know counts as writing unless its name says that it reads (`mcp__fs__copy` writes).
-- A sealing or hook-skipping command wrapped over two lines, `git commit -m 'a; b' -n`, a restore of the whole tree in more spellings or
-  with a pattern that can match a protected file (`'**'`, `'p*'`), and a `file:` address of a protected file in any field.
-- `sed -i 's|a|b|' policy.toml`: a `;`, `|` or `&` in a quoted word no longer hides the rest. So is reading such a file with `python3 -c`
-  or `awk -F';'`: use `cat` or the Read tool. After a refused heredoc, write the file in a call of its own with the Write tool.
-- `git apply`, `git am` and `patch` with a patch file that changes `policy.toml`, the agent settings, a shared or a sealed file.
-- What `sh -c '...'`, `bash -lc '...'` and `eval '...'` run is checked as a command of its own.
-- A write to sealed files by a pattern (`git rm '*.age'`), and to `.git/config`, `.git/hooks/` and `.git/info/scan-words`.
-- Only while there is something to lose: a command that deletes, moves or resets files (`rm -rf units/a`, `git clean -fdx`,
-  `git worktree remove`, `git reset --hard`, `find . -delete`) and takes files in `unlocked/`, `private/` or `originals/`, or a sealed file that
-  is in no commit, with it, here or in another worktree. The refusal names the folders (`docs/guard.md`).
-  `rm -f *.toml` and `rm -rf *` are refused where they reach a file that a person changes.
-- While git is missing or slow: what needs its answer (a commit, a clean-up, an edit in another checkout). The refusal says so.
-- A recursive copy (`cp -r . /tmp/x`, `rsync -a`, `tar c`, `zip -r`) that takes files in `unlocked/`, `private/` or `originals/` along, and a command
-  that names such a folder of a copy in `/tmp` (`cat /tmp/x/private/a`). A copy of the checkout: `git worktree add` or `git clone`.
-- `git stash` where it takes a sealed file that is in no commit (commit it first), and a command that deletes, moves or copies a folder above
-  `~/.config/<project>`.
-- Where `private_files` is true, or `project.toml` does not say: `gh repo edit --visibility public`, `gh repo create --public`, `gh repo deploy-key
-  add`, and a `gh api` call that makes a repository public or adds a reader. `--visibility private` passes in every project.
+Newly refused by the guard (`docs/guard.md` has the whole table, with what to do instead):
+- Only while there is something to lose: a command that deletes, moves, resets, stashes or copies a folder (`git clean -fdx`, `rm -rf units/a`,
+  `git worktree remove`, `cp -r . /tmp/x`) and takes along files in `unlocked/`, `private/` or `originals/`, or a sealed file that is in no commit.
+- Writes into `.venv` and to Git's own settings, hooks and `scan-words`; to sealed or protected files by a pattern, by `curl -o`, `git am` or a
+  patch, or through Codex's `apply_patch` and `exec_command`. A tool that the guard does not know counts as writing unless its name says that it
+  reads (`mcp__fs__copy` writes).
+- The same through `sh -c '...'`, `eval`, a command wrapped over two lines, a `file:` address, or behind a quoted `;`, `|` or `&`.
 - `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits for the required one only): `gh pr checks --watch`, then `gh pr merge`.
-- `curl -o`, `tar`, `chown` and the like beside a path in `sealed/`, and a commit message in double quotes with a `$` that names `copier update` or an alias:
-  put it in a file.
-- The words in `scan-words`, in a web request, a commit message, a branch name and a text for `gh`.
+- Where `private_files` is true: what makes the repository public or adds a reader.
+- A private word in a web request, a commit message, a branch name or a text for `gh`. While git is missing or slow, what needs its answer.
 
 Sealing:
 - Only a typed `FORCE=1` or `DISCARD=1` counts: not `FORCE=0`, nor a variable of the shell. After `unlocked/<name>/` was deleted by hand and
