@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.foundation import __main__ as cli  # noqa: E402
-from tools.foundation import drift, history, policy, seal  # noqa: E402
+from tools.foundation import drift, guard, history, policy, seal  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = seal.units_dir(ROOT)  # the project's unit folder name
@@ -1714,6 +1714,7 @@ class Bundles(unittest.TestCase):
     def test_ctrl_c_and_a_missing_word_end_a_command_in_a_line(self):
         with mock.patch.object(cli, "need_person"), mock.patch.object(cli, "unit_dir", return_value=self.house):
             for answer, words, status, said in ((KeyboardInterrupt, ["unlock", "human"], 130, "stopped"), (EOFError, ["unlock", "human"], 130, "stopped"),
+                                                (guard.GitSilent("git did not answer"), ["unlock", "human"], 1, "error: git did not answer"),
                                                 (None, ["backup", ""], 1, "DEST=<a folder outside"),
                                                 (None, ["verify-backup", ""], 1, "DEST=<a folder outside"),
                                                 (None, ["add-yubikey", ""], 1, "say whose key it is, OWNER=<name>: policy.toml [keys] owners has alpha")):

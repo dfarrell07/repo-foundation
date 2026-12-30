@@ -564,7 +564,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         return args.run(args) or 0
-    except (seal.SealError, OSError, ValueError) as e:  # a full disk, a folder or a list of words that cannot be read
+    except (seal.SealError, guard.GitSilent, OSError, ValueError) as e:  # a full disk, a list of words that cannot be read
         print(f"error: {e}", file=sys.stderr)
         return 1
     except (KeyboardInterrupt, EOFError):  # Ctrl-C or Ctrl-D at a question
