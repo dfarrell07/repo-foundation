@@ -1,33 +1,90 @@
 """Make a project from the newest release of this template: a folder next to this checkout, and its repository on GitHub.
 
-    make new-project NAME=car [PUBLIC=1] [OWNER=<account>] [<question of copier.yml>=<answer> ...]
+    make new-project NAME=car sealed=true|false private_files=true|false [PUBLIC=1] [OWNER=<account>] [<question>=<answer> ...]
+                     [file_kinds="*.csv *.pdf"] [hosts="example.org"] [websearch=true]
+
+An agent passes only what the owner said, and asks for what is missing: an answer decides who may read what.
+- sealed: whether the project will hold data that would do harm if it were published. true: it is sealed to the owners' YubiKeys, and no
+  agent can open it. false: such data may go into no file.
+- private_files: whether its plain files hold private data that agents may read. true: the repository must stay private. false: it may be
+  public, so nothing private goes into a plain file. With PUBLIC=1 it is false.
+file_kinds, hosts and websearch are what the owner named for the start: kinds of files that may be tracked besides the shared ones, and
+where agents may read on the web. They go into policy.toml, which only a person changes later.
 
 It copies the release, installs, runs the gate, commits, creates the repository (private without PUBLIC=1; without OWNER in the account that
 `gh` is signed in to), pushes `main` and adds the GitHub settings. It writes nowhere else, and refuses when the folder or the repository
-exists. The same command finishes a run that stopped: until the end, the file .git/new-project marks the folder as unfinished.
+exists. The same command finishes a run that stopped: until the end, the file .git/new-project marks the folder as unfinished and holds its
+answers; with other answers the folder is made anew.
 """
 
+import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 from project_settings import settle
 from update_projects import TEMPLATE, UpdateError, api, drift, releases, run, sealed_off
 
 FOLDER = Path(__file__).resolve().parents[2]
+ONLY_SEALED = ("owners", "unit_word", "units_dir", "env_prefix")
+ONCE = {"file_kinds": r"\*\.[A-Za-z0-9.]+", "hosts": r"[a-z0-9-]+(\.[a-z0-9-]+)+"}
+UNSAID = {
+    "sealed": "will the project hold data that would do harm if it were published, which only the owners open with their YubiKeys and no "
+              "agent can read?",
+    "private_files": "will its plain files hold private data that agents may read, so that the repository must stay private for good?"}
 
 
-def build(root, answers, release):
+def given(words, usage):
+    """The words of the command as {name: value}. Without a NAME it ends with the usage."""
+    found = dict(word.split("=", 1) for word in words if "=" in word)
+    if len(found) != len(words) or not re.fullmatch(r"[a-z][a-z0-9-]*", found.get("NAME", "")):
+        sys.exit(usage)
+    return found
+
+
+def checked(answers, public):
+    """The answers for the template. It ends when one is missing or contradicts another."""
+    if public and answers.setdefault("private_files", "false") != "false":
+        sys.exit("new-project: private_files says that the repository must stay private, so not with PUBLIC=1")
+    unsaid = [key for key in UNSAID if answers.get(key) not in ("true", "false")]
+    if unsaid:
+        sys.exit("\n  ".join(["new-project: ask the owner, and say with true or false:", *(f"{key}= {UNSAID[key]}" for key in unsaid)]))
+    early = [key for key in ONLY_SEALED if key in answers]
+    if early and answers["sealed"] == "false":
+        sys.exit(f"new-project: {', '.join(early)}: only with sealed=true")
+    for key, shape in ONCE.items():
+        if odd := [part for part in answers.get(key, "").split() if not re.fullmatch(shape, part)]:
+            sys.exit(f"new-project: {key}: {' '.join(odd)} is not of the form {'*.csv' if key == 'file_kinds' else 'example.org'}")
+    if answers.pop("websearch", "false") == "true":
+        answers["hosts"] = f"websearch {answers.get('hosts', '')}".strip()
+    return answers
+
+
+def in_words(root):
+    """What the finished project lets go where, for the owner to read once more."""
+    answers, policy = drift.read_answers(root), tomllib.loads((root / "policy.toml").read_text())
+    sealed, private = answers["sealed"] == "true", answers["private_files"] == "true"
+    yield ("Plain files may hold private data that agents may read, and the repository must stay private." if private else
+           "Everybody may read the plain files: nothing private goes into them.")
+    yield ("What would do harm if it were published goes only into sealed bundles. Agents can neither open nor seal them: a person does."
+           if sealed else "What would do harm if it were published, as a copy of a passport, goes into no file: nothing here can seal it.")
+    kinds, hosts = (", ".join(policy[part]["allow"]) for part in ("files", "net"))
+    yield f"Files besides text and code: {kinds or 'none'}. Agents may read on the web: {hosts or 'nothing'}."
+    yield f"A person changes these lists in policy.toml; `make change-answers NAME={answers['project_name']} ...` changes the rest."
+
+
+def build(root, answers, release, marker):
     """The project as one commit in the folder `root`."""
     root.mkdir()
     run("git", "init", "--quiet", "-b", "main", cwd=root)
-    (root / ".git" / "new-project").touch()
-    given = [part for key, value in answers.items() for part in ("-d", f"{key}={value}")]
-    run(*drift.COPIER, "copy", "--trust", "--defaults", "--quiet", "--vcs-ref", release, *given, TEMPLATE, str(root))
-    unknown = answers.keys() - drift.read_answers(root).keys()
+    (root / ".git" / "new-project").write_text(marker)
+    data = [part for key, value in answers.items() for part in ("-d", f"{key}={value}")]
+    run(*drift.COPIER, "copy", "--trust", "--defaults", "--quiet", "--vcs-ref", release, *data, TEMPLATE, str(root))
+    unknown = answers.keys() - drift.read_answers(root).keys() - ONCE.keys()
     if unknown:
         raise UpdateError(f"the template does not ask for {', '.join(sorted(unknown))} (copier.yml has the questions)")
     run("make", "install", f"PYTHON={sys.executable}", cwd=root)
@@ -50,14 +107,10 @@ def publish(root, found, name, owner, public):
 
 
 def main(words):
-    if not all("=" in word for word in words):
-        sys.exit(__doc__)
-    answers = dict(word.split("=", 1) for word in words)
-    name, public, owner = answers.pop("NAME", ""), answers.pop("PUBLIC", "") == "1", answers.pop("OWNER", None)
-    if not re.fullmatch(r"[a-z][a-z0-9-]*", name):
-        sys.exit(__doc__)
-    if public and answers.setdefault("private_files", "false") != "false":
-        sys.exit("new-project: private_files says that the repository must stay private, so not with PUBLIC=1")
+    answers = given(words, __doc__)
+    name, public, owner = answers.pop("NAME"), answers.pop("PUBLIC", "") == "1", answers.pop("OWNER", None)
+    answers = checked(answers, public)
+    marker = json.dumps([public, owner, answers], sort_keys=True)
     for variable in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):  # the answers are no variables of the project's make
         os.environ.pop(variable, None)
     root = FOLDER / name
@@ -68,7 +121,8 @@ def main(words):
             owner = None if owner in (None, login) else owner
             found = api(f"repos/{owner or login}/{name}")
             unfinished = (root / ".git" / "new-project").exists()
-            committed = unfinished and not run("git", "rev-parse", "--quiet", "--verify", "HEAD", cwd=root, check=False).returncode
+            same = unfinished and (root / ".git" / "new-project").read_text() == marker
+            committed = same and not run("git", "rev-parse", "--quiet", "--verify", "HEAD", cwd=root, check=False).returncode
             if root.exists() and not unfinished:
                 raise UpdateError(f"{root} exists")
             if found and not committed:
@@ -78,16 +132,16 @@ def main(words):
                     shutil.rmtree(root)
                 template = Path(tmp) / "template"
                 run("git", "clone", "--quiet", "--bare", TEMPLATE, str(template))
-                build(root, {"project_name": name, **answers}, releases(template)[0])
+                build(root, {"project_name": name, **answers}, releases(template)[0], marker)
             repo = publish(root, found, name, owner, public)
         except UpdateError as e:
             sys.exit(f"new-project: {e}")
     (root / ".git" / "new-project").unlink()
-    print(f"{repo['full_name']} is ready, in {root}.")
+    print(f"{repo['full_name']} is ready, in {root}.", *in_words(root), sep="\n")
     if owner:
         print(f"make update-projects looks only through the repositories of {login}: updates of this one are taken by hand.")
     if (root / "docs" / "keys-runbook.md").exists():
-        print('For a person, and only if it will hold private data: docs/keys-runbook.md, "First setup".')
+        print('Before the first sealed file, a person at the computer: docs/keys-runbook.md, "First setup".')
 
 
 if __name__ == "__main__":

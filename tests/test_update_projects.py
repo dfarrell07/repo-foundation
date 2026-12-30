@@ -662,38 +662,58 @@ class UpdateProjects(unittest.TestCase):
         recipes = self.tpl / "template" / "foundation.mk.jinja"
         install = recipes.read_text().split("\ninstall:")[1].split("\n", 1)[1].split("\n\n", 1)[0]
         recipes.write_text(recipes.read_text().replace(install, f"\t{python}\n\t$(MAKE) install-git\n"))  # no download in a test
-        self.release("v0.0.2", {"notes.xyz": "x"})  # its gate fails
+        self.release("v0.0.2", {"tools/{{ package }}/bad.py": "import os"})  # its gate fails
         subprocess.run(["sh", "-c", python.replace("$$", "$")], cwd=self.tpl, check=True)
         (self.state / "settings.json").write_text("{}")
-        car = self.tmp / "car"
+        car, bare = self.tmp / "car", self.state / "me" / "car"
 
         self.assertIn("make new-project NAME=car", make("NAME=../car", code=2))
-        self.assertIn("does not ask for colour", make("NAME=car", "colour=red", code=2))
-        self.assertIn("notes.xyz: not allowed", make("NAME=car", "sealed=true", "unit_word=trip", code=2))
+        said = make("NAME=car", code=2)
+        self.assertTrue("ask the owner" in said and "\n  sealed= will the" in said and "\n  private_files= will its" in said, said)
+        said = make("NAME=car", "PUBLIC=1", "sealed=yes", code=2)
+        self.assertTrue("sealed= will the" in said and "private_files=" not in said, said)
+        plain = ("sealed=false", "private_files=false")
+        for words, why in ((("PUBLIC=1", "sealed=false", "private_files=true"), "must stay private, so not with PUBLIC=1"),
+                           ((*plain, "owners=ada"), "owners: only with sealed=true"), ((*plain, "hosts=https://example.org/x"), "is not of the form"),
+                           ((*plain, "file_kinds=*"), "* is not of the form *.csv"), ((*plain, "colour=red"), "does not ask for colour")):
+            self.assertIn(why, make("NAME=car", *words, code=2))
+        self.assertIn("F401", make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", code=2))  # what the lint found
         self.assertEqual(names(), [])
-        (self.tpl / "template" / "notes.xyz").unlink()
+        (self.tpl / "template" / "tools" / "{{ package }}" / "bad.py").unlink()
         self.release("v0.0.3", {})
         (self.state / "lose").touch()
-        self.assertIn("HTTP 502", make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", "owners=ada, bob", code=2))  # created, but the answer was lost
+        words = ("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", "owners=ada, bob", "file_kinds=*.csv *.pdf",
+                 "hosts=example.org", "websearch=true")
+        self.assertIn("HTTP 502", make(*words, code=2))  # created, but the answer was lost
         (self.state / "lose").unlink()
         self.assertEqual(names(), ["me/car"])
 
-        said = make("NAME=car", "sealed=true", "private_files=false", "unit_word=trip", "owners=ada, bob")
+        self.assertIn("me/car exists on GitHub", make(*words[:-1], code=2))  # other answers are another project
+        subprocess.run(["rm", "-r", str(bare)], check=True)
+        sh(["git", "clone", "-q", "--bare", str(self.tpl), str(bare)], self.tmp)
+        self.assertIn("me/car holds something else than this new project", make(*words, code=2))
+        subprocess.run(["rm", "-r", str(bare)], check=True)
+        sh(["git", "init", "-q", "--bare", "-b", "main", str(bare)], self.tmp)
+        said = make(*words)
         self.assertIn("me/car is ready, in", said)
+        for line in ("Everybody may read the plain files", "only into sealed bundles. Agents can neither", "besides text and code: *.csv, *.pdf. ",
+                     "on the web: websearch, example.org."):
+            self.assertIn(line, said)
         self.assertIn('"First setup"', said)
         self.assertTrue(json.loads((self.state / "repos.json").read_text())[0]["private"])
-        bare = self.state / "me" / "car"
         self.assertEqual(sh(["git", "log", "--format=%s %D", "main"], bare).stdout, "Chore: start from repo-foundation v0.0.3 HEAD -> main\n")
         self.assertEqual(sh(["git", "status", "--porcelain", "--branch"], car).stdout, "## main...origin/main\n")
-        self.assertEqual(tomllib.loads(self.show(bare, "main", "policy.toml"))["keys"]["owners"], ["ada", "bob"])
+        policy = tomllib.loads(self.show(bare, "main", "policy.toml"))
+        self.assertEqual((policy["keys"]["owners"], policy["files"]["allow"], policy["net"]["allow"]),
+                         (["ada", "bob"], ["*.csv", "*.pdf"], ["websearch", "example.org"]))
         self.assertIn("unit_word: trip", self.show(bare, "main", ".copier-answers.yml"))
         self.assertIn('"foundation: main"', (self.state / "settings.json").read_text())
         self.repos = json.loads((self.state / "repos.json").read_text())
 
-        self.assertIn("car exists", make("NAME=car", code=2))
+        self.assertIn("car exists", make(*words, code=2))
         self.other("taken", "")
         (self.tmp / "taken").rename(self.tmp / "moved")
-        self.assertIn("me/taken exists on GitHub", make("NAME=taken", code=2))
+        self.assertIn("me/taken exists on GitHub", make("NAME=taken", *plain, code=2))
         self.assertFalse((self.tmp / "taken").exists())
 
     def test_the_settings_are_compared_and_added_only_when_asked(self):

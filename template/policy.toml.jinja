@@ -1,20 +1,20 @@
-# What may be tracked. One file, used by the hook, CI and `make check`.
+# What may be tracked. One file, used by the hook, CI and `make check`.{# `hosts` and `file_kinds` are no questions: only make new-project gives them #}
 
 [repo]
 name = "{{ project_name }}"
-# The owners' GitHub accounts, whose pull requests agents may merge (AGENTS.md, rule 4). Empty: the account that the repository belongs to.
-github = [{% for name in github.split(',') | map('trim') | reject('equalto', '') %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 {% if sealed %}# Names the engine derives from the project: the environment variables <env_prefix>_CONFIG and <env_prefix>_IDENTITY, the
 # config folder ~/.config/<name>, and the word make and the docs use for a unit (UNIT_WORD=<id>).
 env_prefix = "{{ env_prefix }}"
 unit_word = "{{ unit_word }}"
 # Folder holding the units (one sub-folder per unit, each with sealed/ and unlocked/).
 units_dir = "{{ units_dir }}"
-{% endif %}
+{% endif %}# The owners' GitHub accounts, whose pull requests agents may merge (AGENTS.md, rule 4). Empty: the account that the repository belongs to.
+github = [{% for name in github.split(',') | map('trim') | reject('equalto', '') %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+
 [files]
 # Patterns of this project, on top of the lists ALLOW and DENY that every project has (tools/foundation/policy.py explains them). max_mib, the
 # largest file, is 5 where it is not set here.
-allow = []
+allow = [{% for kind in (file_kinds | default('')).split() %}"{{ kind }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 deny = []
 
 [scan]
@@ -32,7 +32,9 @@ words = []
 [net]
 # Hosts the agent may fetch (WebFetch, curl, wget); a host matches itself and its sub-domains. "websearch" allows the WebSearch tool.
 # Empty: no web access. A person edits this list.
-allow = []
+allow = [{% for host in (hosts | default('')).split() %}"{{ host }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+
+# With sealed data, the owners of its keys follow here.
 {% if sealed %}
 [keys]
 # Owners who each need a primary key in the human and inventory bundles (lowercase letters; set from the `owners` question, empty until named).

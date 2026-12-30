@@ -10,14 +10,18 @@ rendered project.
 
 ## A new project
 
-    make new-project NAME=car [PUBLIC=1] [OWNER=<account>] [<question of copier.yml>=<answer> ...]
+    make new-project NAME=car sealed=true|false private_files=true|false [PUBLIC=1] [OWNER=<account>] [<question>=<answer> ...]
 
 It copies the newest release to `../car`, installs, runs the gate, commits, creates the GitHub repository (private without `PUBLIC=1`),
-pushes and adds the settings below. An agent runs it once the owner asked for the project; the same command finishes a run that stopped.
-Only a project with sealed data still needs a person then: "First setup" in its `docs/keys-runbook.md`.
+pushes and adds the settings below; the same command finishes a run that stopped. An agent runs it once the owner asked for the project, and
+passes only what the owner said. Only a project with sealed data still needs a person then: "First setup" in its `docs/keys-runbook.md`.
 
-Two questions decide what a project gets. `sealed` (default false): data that only the owners may open, sealed to their YubiKeys. `private_files`
-(default true without `PUBLIC=1`): private data that agents may read, so a push to a public repository is refused.
+Two questions decide what a project gets, and the command wants both answered. `sealed`: it will hold data that would do harm if it were
+published, sealed to the owners' YubiKeys and closed to agents. `private_files`: its plain files hold private data that agents may read, so a
+push to a public repository is refused (always false with `PUBLIC=1`). The others are in [copier.yml](copier.yml) and have defaults. What the
+owner named for the start goes into `policy.toml` at once: `file_kinds="*.csv *.pdf"`, `hosts="example.org"`, `websearch=true`.
+
+On a free account a private repository has about 2,000 minutes of CI a month; a run takes about three.
 
 By hand: `copier copy --trust gh:dfarrell07/repo-foundation car` (copier 9.6 or newer; `--trust` lets its task run code, so only for this
 repository), in `car` `git init -b main`, `make install`, `make gate`, commit, push, and here `make project-settings APPLY=1`.

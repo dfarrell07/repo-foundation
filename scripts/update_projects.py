@@ -54,7 +54,7 @@ def run(*cmd, cwd=None, stdin=None, check=True):
     except subprocess.TimeoutExpired:  # a timer starts no second run while this one hangs
         raise UpdateError(f"{' '.join(cmd[:4])} did not finish within 600 seconds") from None
     if check and done.returncode:
-        raise UpdateError(f"{' '.join(cmd[:4])} failed: {(done.stderr or done.stdout).strip()[-600:]}")
+        raise UpdateError(f"{' '.join(cmd[:4])} failed: {(done.stdout + done.stderr).strip()[-2000:]}")  # make's checks print to either
     return done
 
 
