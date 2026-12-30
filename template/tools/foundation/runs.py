@@ -31,6 +31,8 @@ CONFIRM_POLL = 1
 SILENT = "no PushNotification confirmation within wait"
 PUSH_CONFIRMED = "Mobile push requested"
 RC_INACTIVE = "Remote Control inactive"
+OTHER_WORDS = "the session pushed other words than the alert's"
+PUSH_ASK = "Call PushNotification with exactly the words after the last `Push: `, nothing added or changed."  # sent with each alert
 RUN_LIMIT = 4 * 3600  # seconds one claude run may take
 UNLOCKED = "a bundle is unlocked on this computer"  # then no agent starts, in any project: it could read the plain files
 UNKNOWN = "nobody can tell whether a bundle is unlocked on this computer"  # nor then
@@ -197,6 +199,8 @@ class Sent(NamedTuple):
 
 
 def unconfirmed_note(why):
+    if why == OTHER_WORDS:
+        return f"reached, but the push was not confirmed ({why}: it must push them unchanged)"
     hint = (
         f"{RC_INACTIVE}: run /remote-control in that session"
         if why == RC_INACTIVE
@@ -209,12 +213,14 @@ def send(config, session, text, claude, state_dir, wait=None):
     """Send `text` to the session named `session` under `config`'s account (None: the default login) and wait for that
     session's transcript to confirm PushNotification requested the mobile push. The text also goes in a notice file
     under `state_dir`/notices, a record. The receiving session pushes the words after the last `Push: ` in `text`,
-    which must not be empty (an empty one would match any push)."""
+    without the space around them, and is told so in a line before the marker; only a push of exactly those words
+    confirms. They must not be empty."""
     if not SESSION_NAME.fullmatch(session):
         raise ValueError(f"not a session name: {session!r}")
     head, cue, push = text.rpartition(" Push: ")
-    if not cue or not push.strip():
-        return Sent(False, False, "the text needs ` Push: ` and the words for the phone")
+    push = push.strip()
+    if not cue or not push or "Push: " in push:  # a later marker: the session would push only what follows it
+        return Sent(False, False, "the text needs one ` Push: `, then the words for the phone")
     notices = Path(state_dir) / "notices"
     notices.mkdir(mode=0o700, parents=True, exist_ok=True)
     notices.chmod(0o700)
@@ -235,7 +241,7 @@ def send(config, session, text, claude, state_dir, wait=None):
     env = clean_env()
     if config:
         env["CLAUDE_CONFIG_DIR"] = str(config)
-    said = f"{head} Notice file: {notice}.{cue}{push}"
+    said = f"{head} {PUSH_ASK} Notice file: {notice}.{cue}{push}"
     prompt = (
         f'Call SendMessage once, to the session named exactly "{session}", with exactly this text, then stop:\n{said}'
     )
@@ -252,7 +258,7 @@ def send(config, session, text, claude, state_dir, wait=None):
         return Sent(False)
     if not took(done.stdout.splitlines(), session):
         return Sent(False)
-    return wait_push(Path(config) if config else Path.home() / ".claude", notice, push.strip(), since, wait)
+    return wait_push(Path(config) if config else Path.home() / ".claude", notice, push, since, wait)
 
 
 def wait_push(config_dir, notice, push, since, wait=None):
@@ -260,7 +266,7 @@ def wait_push(config_dir, notice, push, since, wait=None):
     notice_str = str(notice)
     deadline = time.monotonic() + (CONFIRM_WAIT if wait is None else wait)
     while True:
-        candidates = []
+        candidates, said = [], SILENT
         for p in Path(config_dir).glob("projects/*/*.jsonl"):
             with contextlib.suppress(OSError):
                 mtime = p.stat().st_mtime
@@ -273,9 +279,10 @@ def wait_push(config_dir, notice, push, since, wait=None):
                 return Sent(True, True)
             if status == "failed":
                 return Sent(False, True, why)
+            said = why or said  # still pending: the exact push may yet come
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return Sent(False, True, SILENT)
+            return Sent(False, True, said)
         time.sleep(min(CONFIRM_POLL, remaining))
 
 
@@ -315,12 +322,12 @@ def _results(kind, parts, ids):
 
 
 def transcript_push(path, notice_str, push):
-    """What a session transcript says of the first PushNotification of the words `push` after `notice_str`: other
+    """What a session transcript says of the first PushNotification of exactly the words `push` after `notice_str`: other
     pushes, and any later one of these words, say nothing about this notice (a later success must not rescue an
-    earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '') or ('absent', '')."""
+    earlier failure). Returns ('confirmed', ''), ('failed', why), ('pending', '' or OTHER_WORDS) or ('absent', '')."""
     if not push:
-        return ("absent", "")  # an empty string is "in" every message: it would confirm any push
-    seen_notice, pushes = False, set()
+        return ("absent", "")  # a push with no words delivers nothing
+    seen_notice, call, pushed = False, None, False
     escaped = notice_str.replace("/", "\\/")
     try:
         with Path(path).open(encoding="utf-8", errors="replace") as f:
@@ -329,15 +336,18 @@ def transcript_push(path, notice_str, push):
                     seen_notice = (notice_str in line or escaped in line) and _json(line) is not None
                     continue
                 kind, parts = _parts(line)
-                pushes |= {i for i, given in _calls(kind, parts, "PushNotification") if push in str(given.get("message", ""))}
-                for part in _results(kind, parts, pushes):
+                if call is None:
+                    calls = _calls(kind, parts, "PushNotification")
+                    pushed = pushed or bool(calls)
+                    call = next((i for i, given in calls if str(given.get("message", "")).strip() == push), None)
+                for part in _results(kind, parts, {call}):
                     text = _result_text(part.get("content"))
                     if not part.get("is_error") and PUSH_CONFIRMED in text:
                         return ("confirmed", "")
                     return ("failed", RC_INACTIVE if RC_INACTIVE in text else "push not sent")
     except OSError:
         return ("absent", "")
-    return ("pending" if seen_notice else "absent", "")
+    return ("pending" if seen_notice else "absent", OTHER_WORDS if pushed and call is None else "")
 
 
 def took(lines, session):

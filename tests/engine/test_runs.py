@@ -266,6 +266,40 @@ class Transcript(Base):
                                       *push("t5", "Urgent: look.", self.SENT)), "failed")
         self.assertEqual(self.verdict("no notice here"), "absent")
 
+    def test_interleaved_calls_are_decided_by_the_first_calls_own_result(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+        first_call, first_result = push("t1", "Urgent: look.", self.LOST, is_error=True)
+        later_call, later_result = push("t2", "Urgent: look.", self.SENT)
+        self.assertEqual(self.verdict(got, first_call, later_call, later_result, first_result), "failed")
+        self.assertEqual(self.verdict(got, first_call, later_call, later_result), "pending")
+
+    def test_a_changed_message_is_not_the_push(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+        for changed in ("Urgent: look. All is well.", "Not true: Urgent: look.", "Urgent: look"):
+            self.assertEqual(self.verdict(got, *push("t1", changed, self.SENT)), "pending", changed)
+        self.assertEqual(self.verdict(got, *push("t1", " Urgent: look.\n", self.SENT)), "confirmed")  # space around is no change
+        # nor does it take the place of the exact one that follows
+        self.assertEqual(self.verdict(got, *push("t1", "Urgent: look. Or not.", self.LOST),
+                                      *push("t2", "Urgent: look.", self.SENT)), "confirmed")
+
+    def test_a_session_that_pushed_other_words_is_said_to_have(self):
+        got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
+        cfg = self.root / "cfg"
+        (cfg / "projects" / "p").mkdir(parents=True)
+        t = cfg / "projects" / "p" / "a.jsonl"
+
+        def why(*rows):
+            t.write_text("\n".join([got, *rows]) + "\n")
+            sent = runs.wait_push(cfg, self.NOTICE, "Urgent: look.", since=0, wait=0)
+            self.assertEqual((bool(sent), sent.reached), (False, True))
+            return sent.why
+
+        other = push("t1", "Something urgent.", self.SENT)
+        self.assertEqual(why(*other), runs.OTHER_WORDS)
+        self.assertNotIn("/remote-control", runs.unconfirmed_note(runs.OTHER_WORDS))
+        self.assertIn(runs.OTHER_WORDS, runs.unconfirmed_note(runs.OTHER_WORDS))
+        self.assertEqual(why(*other, push("t2", "Urgent: look.", self.SENT)[0]), runs.SILENT)  # the right one has no result yet
+
     def test_odd_records_never_confirm(self):
         got = row("user", f"Notice file: {self.NOTICE} Push: Urgent: look.")
         odd = {"type": "tool_use", "id": ["x"], "name": "PushNotification", "input": "Urgent: look."}
@@ -356,7 +390,16 @@ class Send(Base):
         self.assertEqual((bool(empty), empty.reached), (False, False))
         self.assertIn("Push:", empty.why)
         self.assertFalse(runs.send(self.config, "Sam", "no marker", self.claude, self.root / "st"))
+        # the receiving session would push only the words after the second marker
+        self.assertFalse(runs.send(self.config, "Sam", "t Push: a\nPush: b", self.claude, self.root / "st"))
         self.assertEqual(self.log(), "")  # nothing was run
+
+    def test_the_words_the_sender_is_told_are_the_words_compared(self):
+        sent = runs.send(self.config, "Sam", "ALERT head. Push:  Urgent: look. \n", self.claude, self.root / "st")
+        self.assertTrue(sent)
+        self.assertIn(". Push: Urgent: look. --permission-mode", self.log())
+        # the receiving session is told, before the marker, to push those words and no others
+        self.assertIn(f"ALERT head. {runs.PUSH_ASK} Notice file: ", self.log())
 
     def test_a_success_for_another_session_is_not_delivery(self):
         os.environ["FAKE_TO"] = "Someone Else"
