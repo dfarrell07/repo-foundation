@@ -9,8 +9,9 @@ import tomllib
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
-from tests.test_render import COPIER, ROOT, git_init, sh, snapshot_template
+from tests.test_render import COPIER, ROOT, engine, git_init, sh, snapshot_template
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import first_move  # noqa: E402
@@ -533,7 +534,7 @@ class UpdateProjects(unittest.TestCase):
     def keeps_its_own(self, repo, ref):
         """What the edited project states itself, and nothing that it did not have or had taken out."""
         policy = tomllib.loads(self.show(repo, ref, "policy.toml"))
-        self.assertEqual(policy["files"], {"allow": ["trust/*"], "deny": ["*.glb", "*.sh"]})
+        self.assertEqual(policy["files"], {"allow": ["trust/*"], "deny": ["*.glb"], "without": ["*.sh"]})
         self.assertEqual((policy["net"], policy["spec"]), ({"allow": ["example.org"]}, {"fields": ["street"]}))
         settings = json.loads(self.show(repo, ref, ".claude/settings.json"))
         self.assertEqual(settings["permissions"]["allow"], ["Bash(ls:*)"])
@@ -982,10 +983,23 @@ class FirstMove(unittest.TestCase):
         new = old.replace('"*.md", "*.yaml"', "")
         for header in ("[files]", "[files]  # what may be tracked", "  [ files ]"):
             text, _ = first_move.own_lists(old.replace(', "*.yaml"', "").replace("[files]", header), old, new, [])
-            self.assertEqual(tomllib.loads(text)["files"], {"allow": [], "deny": ["*.yaml"]}, header)
+            self.assertEqual(tomllib.loads(text)["files"], {"allow": [], "deny": [], "without": ["*.yaml"]}, header)
         notes, odd = [], 'files = {allow = ["*.md"], deny = []}\n[repo]\nname = "x"\n[scan]\nwords = []\n'
         first_move.own_lists(odd, old, new, notes)
         self.assertIn("every project may track *.yaml now, which this one had taken out", notes[-1])
+
+    def test_a_project_that_narrowed_a_shared_pattern_keeps_its_own_files_and_the_templates(self):
+        policy = engine("policy")
+        old = '[repo]\nname = "x"\n\n[files]\nallow = ["*.md", "*.yml", "foundation.mk"]\ndeny = []\n\n[scan]\nwords = []\n'
+        new = old.replace('"*.md", "*.yml", "foundation.mk"', "")
+        text, _ = first_move.own_lists(old.replace('"*.yml", "foundation.mk"', '".github/workflows/*.yml"'), old, new, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "policy.toml").write_text(text)
+            with mock.patch.object(policy, "answers", return_value={"sealed": True}), \
+                    mock.patch.object(policy, "managed", return_value=["foundation.mk"]):  # as .foundation-managed lists it
+                files = policy.load(Path(tmp) / "policy.toml")["files"]
+        found = policy.violations([".github/workflows/ci.yml", "foundation.mk", "stray.yml"], files)
+        self.assertEqual([line.partition(":")[0] for line in found], ["stray.yml"])
 
 
 if __name__ == "__main__":

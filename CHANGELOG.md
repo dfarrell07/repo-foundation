@@ -12,6 +12,10 @@ X was dropped".
 The guard searches a `playwright-cli` command for private words too, and on a Mac a refusal names the folder of a running agent also where
 PATH lacks `/usr/sbin`.
 
+A project that had narrowed the old list of files (`.github/workflows/*.yml` in place of `*.yml`) keeps it narrow: the update lists the
+shared patterns it had left out under `[files] without`. `check_all()` no longer looks for age keys in files; `tools.foundation check` does,
+and runs before a project's own check.
+
 To do, only where it applies:
 - Keys, by a person: delete `sealed/agent.*` and the agent key in the vault (the `agent` bundle is gone: the guard never let an agent open
   it), and `identity-*.txt` in the config folder (nothing reads it now). On every computer that seals, install `age` 1.3.0

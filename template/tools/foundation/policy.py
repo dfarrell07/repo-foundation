@@ -1,5 +1,5 @@
 """Tracked-file policy: what may be committed, for the hooks, CI and `make check`. Every project has the lists below; [files] in its
-policy.toml adds its own patterns to them."""
+policy.toml adds its own patterns to them, and `without` names those of ALLOW that it does not take."""
 
 import fnmatch
 import os
@@ -24,6 +24,13 @@ def answers():
         return tomllib.load(f)
 
 
+def managed():
+    """The release's own files, which every project tracks, whatever it says in `without`."""
+    listed = Path(__file__).parents[2] / ".foundation-managed"  # none in the template itself
+    lines = listed.read_text().splitlines() if listed.exists() else []
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 def load(path):
     """policy.toml, with the lists of every project in front of its own."""
     try:
@@ -33,7 +40,7 @@ def load(path):
         from .seal import SealError
         raise SealError(f"{path} is not valid TOML: {e}") from e
     files = found.setdefault("files", {})
-    files["allow"] = [*ALLOW, *files.get("allow", [])]
+    files["allow"] = [*(a for a in ALLOW if a not in files.get("without", [])), *files.get("allow", []), *managed()]
     files["deny"] = [*DENY, *([] if answers()["sealed"] else SEALED), *files.get("deny", [])]
     files.setdefault("max_mib", MAX_MIB)
     return found
