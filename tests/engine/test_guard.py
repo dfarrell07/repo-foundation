@@ -745,7 +745,8 @@ class Shell(GuardCase):
                                  ("Bash", {"command": "git checkout -b fix/acme-corp-login"}),
                                  ("Bash", {"command": "git push origin HEAD:refs/heads/router-admin"}),
                                  ("Bash", {"command": "gh pr create --title 'x' --body 'on Elm Street'"}),
-                                 ("Bash", {"command": "git tag -a v1 -m 'keep the alarm quiet'"})):
+                                 ("Bash", {"command": "git tag -a v1 -m 'keep the alarm quiet'"}),
+                                 ("Bash", {"command": "playwright-cli open 'https://example.org/?q=alarm'"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 why = self.why(tool, tool_input)
                 self.assertIsNotNone(why)
@@ -754,7 +755,8 @@ class Shell(GuardCase):
         for tool, tool_input in (("WebSearch", {"query": "alarmist headlines"}), ("WebSearch", {"query": "python tomllib"}),
                                  ("Bash", {"command": "git commit -m 'Docs: an alarmist note'"}),
                                  ("Bash", {"command": "git checkout -b fix/login"}), ("Bash", {"command": "ls alarm"}),
-                                 ("Bash", {"command": "git diff -- alarm.md"})):
+                                 ("Bash", {"command": "git diff -- alarm.md"}),
+                                 ("Bash", {"command": "playwright-cli open https://unlisted.example/"})):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assert_allowed(tool, tool_input)
 

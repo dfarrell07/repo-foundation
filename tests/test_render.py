@@ -120,11 +120,15 @@ class Render(unittest.TestCase):
         """Nothing would watch over it there: its keys are checked nowhere, nor that a change of them reaches an owner."""
         for sealed, why in (("true", "only units/<unit id>/sealed/ holds such files"), ("false", "denied by policy")):
             dest = self.copy(f"demo-{sealed}", project_name="demo", sealed=sealed)
-            strays = ("old.recipients", "docs/a.age", "units/a/human.age", "units/a/sealed/old/human.age", "Units/a/sealed/human.AGE", "x.sealed-to")
+            strays = ("old.recipients", "docs/a.age", "units/a/human.age", "units/a/sealed/old/human.age", "x.sealed-to")
             for name in strays:
                 (dest / name).parent.mkdir(parents=True, exist_ok=True)
                 (dest / name).write_text("")
             sh(["git", "add", "-A"], dest)
+            # another case of the folder and the ending, put into the index: the disk of a Mac would fold it into units/
+            blob = sh(["git", "hash-object", "-w", "x.sealed-to"], dest).stdout.strip()
+            sh(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},Units/a/sealed/human.AGE"], dest)
+            strays = (*strays, "Units/a/sealed/human.AGE")
             done = sh(["make", "check", f"PY={sys.executable}"], dest, check=False)
             self.assertEqual(done.returncode, 2)
             for name in strays:
@@ -425,7 +429,7 @@ class Render(unittest.TestCase):
         zizmor.chmod(0o755)
         self.assertIn("found zizmor", sh(["make", "lint-extra", "CI="], work, check=False).stdout)
         said = sh(["make", "seal"], work, check=False).stderr  # only with the .venv of its own checkout
-        self.assertIn(f"the key and sealing steps run in the main checkout: {dest}.", said)
+        self.assertIn(f"the key and sealing steps run in the main checkout: {dest.resolve()}.", said)
         shutil.rmtree(dest / ".venv")
         for target in ("unlock", "gate"):
             self.assertIn("this checkout has no .venv: make install.", sh(["make", target], dest, check=False).stderr)
@@ -545,7 +549,7 @@ class Render(unittest.TestCase):
         sh(["make", "gate"], wt)
         steps = ("seal", "unlock", "remove-key")
         for target in steps:
-            self.assertIn(f"run in the main checkout: {dest}.", sh(["make", target], wt, check=False).stderr)
+            self.assertIn(f"run in the main checkout: {dest.resolve()}.", sh(["make", target], wt, check=False).stderr)
             self.assertTrue(sh(["make", "-n", target, f"PY={sys.executable}"], wt).stdout.startswith(f"{sys.executable} -I -P -S "), target)
         (wt / ".venv" / "bin").mkdir(parents=True)
         (wt / ".venv" / "bin" / "python").symlink_to(sys.executable)

@@ -34,7 +34,7 @@ for a person at a terminal (`docs/keys-runbook.md`). The rest:
 | `gh pr merge` with `--admin` (passes red checks) or `--auto` (waits only for the required check) | `gh pr checks --watch`, then `gh pr merge` |
 {% if private_files %}| `gh repo edit --visibility public`, `gh repo create --public`, and a `gh api` call that does this or adds a reader (a collaborator, team, key or page) | A person does it. `--visibility private` may stay |
 {% endif %}| WebFetch, `curl` or `wget` to a host that `[net] allow` in `policy.toml` lacks, or with a flag that the guard does not list (a proxy, `-K`, `-d`); WebSearch without `"websearch"` there; `gh gist` | A person adds the host |
-| A web request, commit, branch, tag, push or `gh` text with a word of `[scan] words` or `scan-words` (below) | Leave the word out; do not move it to a file |
+| A web request, `playwright-cli` command, commit, branch, tag, push or `gh` text with a word of `[scan] words` or `scan-words` (below) | Leave the word out; do not move it to a file |
 | A command whose text only names one of these things | See below |
 
 ## Private words
@@ -73,6 +73,8 @@ such a command a worktree under `.claude/worktrees/` is an ordinary folder too, 
 Bash is a soft boundary. The guard parses no shell: it stops the accident and the habit, not the intent. It does not stop:
 
 - a name that is built at run time or quoted apart (`pri"v"ate`), a glob or a variable that reads (`cat priv*/a`), a list from a pipe (`ls | xargs rm`);
+- a page that a browser opens (`playwright-cli`, a browser extension): no browser is held to the hosts of `[net] allow`, and only the text of
+  a `playwright-cli` command is searched for private words;
 - a `grep -r` or `rg --no-ignore` that goes through `private/` or `originals/`: such a folder may always be there, and a search from the top is daily
   work. `git grep` and `rg` leave it out. Nor another program that reads what `find` hands it;
 - a patch that comes from a pipe or from a program in the same command;

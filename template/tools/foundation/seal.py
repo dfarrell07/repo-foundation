@@ -434,7 +434,8 @@ def _folder(pid):
     with contextlib.suppress(OSError):
         return os.readlink(f"/proc/{pid}/cwd")
     with contextlib.suppress(OSError, subprocess.SubprocessError):  # macOS
-        done = subprocess.run(["lsof", "-a", "-d", "cwd", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=10)
+        lsof = shutil.which("lsof") or "/usr/sbin/lsof"  # not in every PATH
+        done = subprocess.run([lsof, "-a", "-d", "cwd", "-p", str(pid), "-Fn"], capture_output=True, text=True, timeout=10)
         if found := re.search(r"^n(/.*)", done.stdout, re.M):
             return found[1]
     return "an unknown folder"

@@ -95,13 +95,16 @@ def own_names(mine, old, new, notes):
 
 def own_lists(mine, old, new, notes):
     """policy.toml: [files] keeps the patterns that the shared lists lack. A shared pattern that the project had taken out of `allow` goes
-    into its `deny`: an update allows nothing that the project refused."""
+    into `without`, so that it stays as narrow as the project made it: an update allows nothing that the project refused."""
     mine, old = own_names(mine, old, new, notes)
     data, was = tomllib.loads(mine), tomllib.loads(old)["files"]
     files = data["files"]
     refused = [p for p in was["allow"] if p in policy.ALLOW and p not in files["allow"]]
     lists = {"allow": [p for p in files["allow"] if p not in {*policy.ALLOW, *was["allow"]}],
-             "deny": [p for p in files.get("deny", []) if p not in {*policy.DENY, *was["deny"]}] + refused}
+             "deny": [p for p in files.get("deny", []) if p not in {*policy.DENY, *was["deny"]}]}
+    lists |= {key: value for key, value in files.items() if key not in {*lists, "max_mib", "without"}}  # a key that the project reads itself
+    if refused:
+        lists["without"] = refused
     if files.get("max_mib", policy.MAX_MIB) != policy.MAX_MIB:
         lists["max_mib"] = files["max_mib"]
     empty = FILES.search(new)[0]
@@ -112,7 +115,7 @@ def own_lists(mine, old, new, notes):
         notes.append("policy.toml: [files] still repeats the shared lists of tools/foundation/policy.py; an owner may cut them")
         if refused:
             notes.append(f"policy.toml: every project may track {', '.join(refused)} now, which this one had taken out: an owner who still "
-                         "refuses that adds it to `deny`")
+                         "refuses that adds it to `without`")
         return mine, old
     notes.append("policy.toml: [files] keeps the project's own patterns; those of every project are in tools/foundation/policy.py")
     return text, FILES.sub(lambda _: empty, old, count=1)
