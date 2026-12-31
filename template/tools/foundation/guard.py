@@ -1239,7 +1239,7 @@ GH_GIST = re.compile(r"(?<![\w.-])gh\s+(?:-\S+\s+)*gist(?![\w-])", re.I)
 GH_MERGE = re.compile(  # --admin passes checks that are red; --auto waits for the required one only, not for `Key lists unchanged`
     r"(?<![\w.-])gh\s(?:(?!(?<![\w.-])gh\s)[^;&|\n])*?\smerge\s(?:(?!(?<![\w.-])gh\s)[^;&|\n])*?(?<!\S)['\"]?--(?:admin|auto)(?![\w-])")
 PUBLISHING = re.compile(
-    rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])gh(?![\w-])", re.I)
+    rf"(?<![\w.-]){GIT}(?:commit|branch|checkout|switch|push|tag|worktree)(?![\w-])|(?<![\w.-])(?:gh|playwright-cli)(?![\w-])", re.I)
 
 
 MORE_READERS = re.compile(r"/(?:collaborators|teams|keys|pages|transfer)(?:/|$)")
