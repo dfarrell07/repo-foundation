@@ -102,6 +102,7 @@ def own_lists(mine, old, new, notes):
     refused = [p for p in was["allow"] if p in policy.ALLOW and p not in files["allow"]]
     lists = {"allow": [p for p in files["allow"] if p not in {*policy.ALLOW, *was["allow"]}],
              "deny": [p for p in files.get("deny", []) if p not in {*policy.DENY, *was["deny"]}]}
+    lists |= {key: value for key, value in files.items() if key not in {*lists, "max_mib", "without"}}  # a key that the project reads itself
     if refused:
         lists["without"] = refused
     if files.get("max_mib", policy.MAX_MIB) != policy.MAX_MIB:

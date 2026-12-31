@@ -1010,6 +1010,12 @@ class FirstMove(unittest.TestCase):
         found = policy.violations(["data.age", "other.age", "x.sealed-to"], files)
         self.assertEqual([line.partition(":")[0] for line in found], ["other.age", "x.sealed-to"])
 
+    def test_a_key_of_the_projects_own_under_files_stays(self):
+        old = '[repo]\nname = "x"\n\n[files]\nallow = ["*.md"]\ndeny = []\n\n[scan]\nwords = []\n'
+        mine = old.replace("deny = []", 'deny = []\nexempt = ["tests/fixtures/x.md"]')
+        text, _ = first_move.own_lists(mine, old, old.replace('"*.md"', ""), [])
+        self.assertEqual(tomllib.loads(text)["files"], {"allow": [], "deny": [], "exempt": ["tests/fixtures/x.md"]})
+
 
 if __name__ == "__main__":
     unittest.main()
