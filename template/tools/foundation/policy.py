@@ -43,7 +43,8 @@ def load(path):
     files = found.setdefault("files", {})
     files["named"] = [a for a in files.get("allow", []) if not set("*?[") & set(a)]
     files["allow"] = [*(a for a in ALLOW if a not in files.get("without", [])), *files.get("allow", []), *managed()]
-    files["deny"] = [*DENY, *([] if answers()["sealed"] else SEALED), *files.get("deny", [])]
+    files["deny"] = [*DENY, *files.get("deny", [])]
+    files["unsealed"] = () if answers()["sealed"] else SEALED
     files.setdefault("max_mib", MAX_MIB)
     return found
 
@@ -111,6 +112,10 @@ def violations(paths, files_policy, root=None):
     allow = [a.lower() for a in files_policy["allow"]]
     cap = max_bytes(files_policy)
     named = [a.lower() for a in files_policy.get("named", [])]
+
+    def unsealed(low):
+        return () if any(_match(a, low) for a in named) else files_policy.get("unsealed", ())
+
     out = []
     for p in paths:
         low = p.lower()
@@ -118,8 +123,7 @@ def violations(paths, files_policy, root=None):
             out.append(f"{p}: denied by policy (make reads it before Makefile)")
         elif low.startswith(".venv/"):
             out.append(f"{p}: denied by policy (each checkout makes its own .venv, and what is in it runs with every command)")
-        elif hit := next((d for d in files_policy["deny"] if _match(d.lower(), low)
-                          and not (d in SEALED and any(_match(a, low) for a in named))), None):
+        elif hit := next((d for d in [*files_policy["deny"], *unsealed(low)] if _match(d.lower(), low)), None):
             out.append(f"{p}: denied by policy ({hit}): such a file stays out of git")
         elif not any(_match(a, low) for a in allow):
             kind = "*" + Path(p).suffix if Path(p).suffix else p

@@ -1009,6 +1009,8 @@ class FirstMove(unittest.TestCase):
                 files = policy.load(Path(tmp) / "policy.toml")["files"]
         found = policy.violations(["data.age", "other.age", "x.sealed-to"], files)
         self.assertEqual([line.partition(":")[0] for line in found], ["other.age", "x.sealed-to"])
+        own = {**files, "deny": [*files["deny"], "*.age"]}  # what the project itself denies stays denied, named or not
+        self.assertEqual(len(policy.violations(["data.age"], own)), 1)
 
     def test_a_key_of_the_projects_own_under_files_stays(self):
         old = '[repo]\nname = "x"\n\n[files]\nallow = ["*.md"]\ndeny = []\n\n[scan]\nwords = []\n'
