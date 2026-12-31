@@ -127,8 +127,11 @@ def age_with_passphrase(argv, passphrase, stdout_path):
         if not chunk:
             break
         if b"assphrase" in chunk and typed < 2:  # `-p` asks twice (passphrase, confirm), `-d` once
-            os.write(fd, passphrase.encode() + b"\n")
             typed += 1
+            try:
+                os.write(fd, passphrase.encode() + b"\n")
+            except OSError:  # it has ended: "incorrect passphrase" also holds the word, and macOS refuses the write
+                break
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
