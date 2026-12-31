@@ -1001,6 +1001,15 @@ class FirstMove(unittest.TestCase):
         found = policy.violations([".github/workflows/ci.yml", "foundation.mk", "stray.yml"], files)
         self.assertEqual([line.partition(":")[0] for line in found], ["stray.yml"])
 
+    def test_an_age_file_that_a_project_without_sealed_data_names_stays(self):
+        policy = engine("policy")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "policy.toml").write_text('[files]\nallow = ["data.age", "*.sealed-to"]\n')
+            with mock.patch.object(policy, "answers", return_value={"sealed": False}):
+                files = policy.load(Path(tmp) / "policy.toml")["files"]
+        found = policy.violations(["data.age", "other.age", "x.sealed-to"], files)
+        self.assertEqual([line.partition(":")[0] for line in found], ["other.age", "x.sealed-to"])
+
 
 if __name__ == "__main__":
     unittest.main()

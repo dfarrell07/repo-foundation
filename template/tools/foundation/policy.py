@@ -15,7 +15,8 @@ ALLOW = ("*.md", "*.toml", "*.py", "*.sh", "*.yml", "*.yaml", "*.age", "*.recipi
          ".foundation-managed", "requirements*.txt", "requirements*.in")
 DENY = ("**/private/**", "**/originals/**", "**/unlocked/**", "*.pem", "*.key", "**/identity*")
 MAX_MIB = 5
-SEALED = ("*.age", "*.recipients", "*.sealed-to")  # a project that holds no sealed data has no check that watches these
+# A project that holds no sealed data has no check that watches these, so no wildcard of its own allows one: `allow` names each such file.
+SEALED = ("*.age", "*.recipients", "*.sealed-to")
 
 
 def answers():
@@ -40,6 +41,7 @@ def load(path):
         from .seal import SealError
         raise SealError(f"{path} is not valid TOML: {e}") from e
     files = found.setdefault("files", {})
+    files["named"] = [a for a in files.get("allow", []) if not set("*?[") & set(a)]
     files["allow"] = [*(a for a in ALLOW if a not in files.get("without", [])), *files.get("allow", []), *managed()]
     files["deny"] = [*DENY, *([] if answers()["sealed"] else SEALED), *files.get("deny", [])]
     files.setdefault("max_mib", MAX_MIB)
@@ -108,6 +110,7 @@ def violations(paths, files_policy, root=None):
     """Problems for these repo-relative paths: not allowed, denied, or over the size cap. Case-insensitive globs."""
     allow = [a.lower() for a in files_policy["allow"]]
     cap = max_bytes(files_policy)
+    named = [a.lower() for a in files_policy.get("named", [])]
     out = []
     for p in paths:
         low = p.lower()
@@ -115,7 +118,8 @@ def violations(paths, files_policy, root=None):
             out.append(f"{p}: denied by policy (make reads it before Makefile)")
         elif low.startswith(".venv/"):
             out.append(f"{p}: denied by policy (each checkout makes its own .venv, and what is in it runs with every command)")
-        elif hit := next((d for d in files_policy["deny"] if _match(d.lower(), low)), None):
+        elif hit := next((d for d in files_policy["deny"] if _match(d.lower(), low)
+                          and not (d in SEALED and any(_match(a, low) for a in named))), None):
             out.append(f"{p}: denied by policy ({hit}): such a file stays out of git")
         elif not any(_match(a, low) for a in allow):
             kind = "*" + Path(p).suffix if Path(p).suffix else p

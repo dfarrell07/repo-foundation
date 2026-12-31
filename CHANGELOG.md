@@ -16,6 +16,8 @@ A project that had narrowed the old list of files (`.github/workflows/*.yml` in 
 shared patterns it had left out under `[files] without`. `check_all()` no longer looks for age keys in files; `tools.foundation check` does,
 and runs before a project's own check.
 
+A project without sealed data may still keep an `.age` file of its own where `[files] allow` names it (`data.age`, not `*.age`).
+
 To do, only where it applies:
 - Keys, by a person: delete `sealed/agent.*` and the agent key in the vault (the `agent` bundle is gone: the guard never let an agent open
   it), and `identity-*.txt` in the config folder (nothing reads it now). On every computer that seals, install `age` 1.3.0
